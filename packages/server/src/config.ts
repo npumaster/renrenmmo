@@ -15,6 +15,7 @@ export interface Config {
   pathWorkers: number;
   pathBatch: number;
   syncWorkers: number;
+  syncPipeline: boolean;
   saveConcurrency: number;
   databaseUrl: string;
   redisUrl: string;
@@ -38,7 +39,8 @@ export function loadConfig(): Config {
     maxPlayers: Number(process.env.MAX_PLAYERS) || 2000,
     pathWorkers: integer('PATH_WORKERS', cores >= 8 ? 4 : 2, 0, 8),
     pathBatch: integer('PATH_BATCH_SIZE', PATH_BATCH, 1, 32),
-    syncWorkers: integer('SYNC_WORKER', cores >= 12 ? 4 : cores >= 6 ? 2 : 1, 0, 4),
+    syncWorkers: integer('SYNC_WORKER', cores >= 12 ? 4 : cores >= 6 ? 2 : 1, 0, 6),
+    syncPipeline: integer('SYNC_PIPELINE', 1, 0, 1) === 1,
     saveConcurrency: integer('SAVE_CONCURRENCY', 4, 1, 8),
     databaseUrl: required('DATABASE_URL'),
     redisUrl: required('REDIS_URL'),

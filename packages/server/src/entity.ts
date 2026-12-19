@@ -107,6 +107,8 @@ export interface Player extends EntityBase {
   readonly visiblePlayers: Set<number>;
   readonly observers: Set<Player>;
   viewRevision: number;
+  /** 每个观察者至多一帧在途。与版本差一起判断是否只有单向进出。 */
+  sampledViewSize?: number;
   sentViewRevision: number;
   /** 上次采样以来有怪物进出，需独立刷新怪物段，不能让玩家增量失效。 */
   monstersChanged: boolean;

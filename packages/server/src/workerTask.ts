@@ -17,7 +17,9 @@ if (workerData.role === 'path') {
 } else {
   const planner = new SnapshotPlanner();
   port.on('message', (input: PackedFrame) => {
-    const batch = planner.build(unpackFrame(input, workerData.shard, workerData.count));
-    port.postMessage(batch, [batch.bytes.buffer as ArrayBuffer, batch.ids.buffer as ArrayBuffer]);
+    const start = performance.now();
+    const batch = planner.build(unpackFrame(input, workerData.shard, workerData.count, workerData.stride));
+    port.postMessage({ batch, elapsed: performance.now() - start },
+      [batch.bytes.buffer as ArrayBuffer, batch.ids.buffer as ArrayBuffer]);
   });
 }

@@ -5,7 +5,7 @@ import { isRelicConflict, loadRelics, relicWorldKey } from './relicStore';
 import { relocateLoot } from './relocateLoot';
 import { createServer } from 'node:http';
 import type { Server as NetServer } from 'node:net';
-import { performance } from 'node:perf_hooks';
+import { performance, PerformanceObserver } from 'node:perf_hooks';
 import { WebSocket, WebSocketServer } from 'ws';
 import {
   CHAT_VERSION,
@@ -122,8 +122,8 @@ async function main(): Promise<void> {
   const clients = new Set<Client>();
   const detached = new Set<OnlinePlayer>();
   const saveBuckets = Array.from({ length: SAVE_BUCKETS }, () => new Set<OnlinePlayer>());
-  const compute = new ComputePool(map, config.pathWorkers, config.syncWorkers, config.pathBatch);
-  const wire = { bytes: 0, skippedSnapshots: 0, slowDisconnects: 0 };
+  const compute = new ComputePool(map, config.pathWorkers, config.syncWorkers, config.pathBatch, config.syncPipeline);
+  const wire = { bytes: 0, skippedSnapshots: 0, slowDisconnects: 0, sentSnapshots: 0, controlWrites: 0, controlMessages: 0 };
   let shuttingDown = false;
   let adminServer: NetServer | undefined;
   const world = World.withRandomDrops(map, {
@@ -473,17 +473,27 @@ async function main(): Promise<void> {
   let skippedTicks = 0;
   const tickTimes = new Durations();
   const tickLag = new Durations();
+  const gc = new Durations();
+  const gcObserver = new PerformanceObserver(list => {
+    for (const entry of list.getEntries()) gc.add(entry.duration);
+  });
+  gcObserver.observe({ entryTypes: ['gc'] });
+  const chatDispatch = new Durations();
   let bytesPerSecond = 0, lastBytes = 0, wireAt = performance.now();
   const stages = {
+    ...world.phases, gc, chatDispatch,
     pathDispatch: world.pathDispatch, pathQueue: compute.pathQueue, pathCompute: compute.pathCompute,
     pathRoundTrip: compute.pathRoundTrip, pathApply: world.pathApply,
+    syncPack: compute.deliveries.pack, syncCompute: compute.deliveries.compute,
+    syncRoundTrip: compute.deliveries.roundTrip, syncQueue: compute.deliveries.queue,
     syncWait: world.syncWait, syncDelivery: world.syncDelivery,
-    transferWait: characters.transferWait, transferWrite: characters.transferWrite,
+    transferWait: characters.transferWait, transferQueue: characters.transferQueue, transferWrite: characters.transferWrite,
   };
 
   function statsSnapshot(histograms = false) {
     const w = lastWindow.ticks > 0 ? lastWindow : currentWindow;
     const cpu = process.cpuUsage();
+    const loopTime = performance.eventLoopUtilization();
     return {
       players: world.playerCount,
       waitingEntries: entryGate.queued,
@@ -497,9 +507,12 @@ async function main(): Promise<void> {
       },
       skippedTicks,
       tickDelayMs: tickLag.read(),
-      process: { cpuMs: (cpu.user + cpu.system) / 1000, rssBytes: process.memoryUsage.rss() },
+      process: { cpuMs: (cpu.user + cpu.system) / 1000, rssBytes: process.memoryUsage.rss(),
+        activeMs: loopTime.active, elapsedMs: loopTime.active + loopTime.idle, workerActiveMs: compute.workerActiveMs },
+      dbPool: { total: pool.totalCount, idle: pool.idleCount, waiting: pool.waitingCount },
       moveWaitMs: world.moveWait.read(),
-      workers: { path: config.pathWorkers, batch: config.pathBatch, sync: config.syncWorkers, saves: config.saveConcurrency },
+      workers: { path: config.pathWorkers, batch: config.pathBatch, sync: config.syncWorkers,
+        pipeline: compute.syncAlt ? 1 : 0, saves: config.saveConcurrency },
       stagesMs: Object.fromEntries(Object.entries(stages).map(([name, metric]) => [name, metric.read()])),
       ...(histograms ? { histograms: Object.fromEntries(Object.entries({
         tick: tickTimes, lag: tickLag, move: world.moveWait, ...stages,
@@ -647,7 +660,12 @@ async function main(): Promise<void> {
           if (client.player) world.party(client.player.playerId, msg, now);
           break;
         case 'chatSend':
-          if (client.player) void world.chat.send(client.player.playerId, client.player.accountId, msg, now, findChatCharacter);
+          if (client.player) {
+            const start = performance.now();
+            void world.chat.send(client.player.playerId, client.player.accountId, msg, now, findChatCharacter);
+            // 这里只计同步投递的开销，不包含离线私聊的异步查名。
+            chatDispatch.add(performance.now() - start);
+          }
           break;
         case 'moveTo':
           if (client.player) world.moveTo(client.player.playerId, msg.x, msg.z, now, msg.keyboard);
@@ -777,6 +795,7 @@ async function main(): Promise<void> {
       }
     }
     const next = startedAt + (tickIndex + 1) * TICK_MS;
+    compute.deliveries.nextTick = next;
     loopTimer = setTimeout(loop, Math.max(0, next - performance.now()));
   }
 
@@ -813,6 +832,7 @@ async function main(): Promise<void> {
     clearInterval(heartbeat);
     clearInterval(autosaveTimer);
     clearInterval(accountStatusTimer);
+    gcObserver.disconnect();
     compute.close();
 
     // 先把所有人的位置、血量和背包记下来，再断开连接、写库。

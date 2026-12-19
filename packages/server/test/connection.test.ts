@@ -5,6 +5,12 @@ import type { ChatDestination, ServerMsg } from '@mmo/shared';
 import { createConnection } from '../src/connection';
 import { World } from '../src/world';
 
+const publicMessage = { t: 'chatMessage', channel: 'world', id: 1, from: '甲', time: 1, text: '集合', faction: 'stonewatch' } as const;
+
+function isText(data: unknown, options: unknown): boolean {
+  return typeof data === 'string' || (typeof options === 'object' && options !== null && 'binary' in options && options.binary === false);
+}
+
 function peer(world: World, name: string, characterId: number) {
   const messages: ServerMsg[] = [];
   const socket = {
@@ -80,30 +86,115 @@ describe('聊天连接的发送缓冲', () => {
       expect(decodeServerPacket(out[0] as string)).toEqual([{ t: 'reloadPose', id, until: 2000 }]);
     }
   });
+  it('只为相同的公共聊天序列复用文本帧，不同阵营和不同快照边界独立合批', async () => {
+    const stats = { bytes: 0, skippedSnapshots: 0, slowDisconnects: 0 };
+    const frame = new Uint8Array([1, 2]);
+    const outputs: (string | Uint8Array)[][] = [[], [], [], []];
+    const peers = outputs.map(out => createConnection({ readyState: WebSocket.OPEN, bufferedAmount: 0, terminate() {},
+      send(data: string | Uint8Array, options?: unknown) {
+        expect(isText(data, options)).toBe(data !== frame);
+        out.push(data);
+      } }, CHAT_VERSION, stats, true));
+    const alliance = { ...publicMessage, channel: 'alliance', id: 2, text: '向东，"过桥"' } as const;
+    const end = { ...publicMessage, id: 3 };
+    for (const conn of peers) conn.send(publicMessage);
+    peers[3].sendSnapshot!(frame);
+    for (const i of [0, 1, 3]) peers[i].send(alliance);
+    for (const conn of peers) conn.send(end);
+    for (const conn of peers) conn.sendSnapshot!(frame);
+    expect(Buffer.isBuffer(outputs[0][0])).toBe(true);
+    expect(outputs[0][0]).toBe(outputs[1][0]);
+    const all = JSON.stringify([publicMessage, alliance, end]);
+    const world = JSON.stringify([publicMessage, end]);
+    const first = JSON.stringify(publicMessage);
+    const rest = JSON.stringify([alliance, end]);
+    expect(outputs.map(out => out.map(packet => packet === frame ? '快照' : String(packet)))).toEqual([
+      [all, '快照'], [all, '快照'], [world, '快照'], [first, '快照', rest, '快照'],
+    ]);
+    expect(stats).toMatchObject({ controlWrites: 5, controlMessages: 11, sentSnapshots: 5,
+      bytes: Buffer.byteLength(all + all + world + first + rest) + 5 * frame.byteLength });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    peers[0].send(publicMessage);
+    peers[0].send(alliance);
+    peers[0].send(end);
+    peers[0].sendSnapshot!(frame);
+    expect(outputs[0][2]).not.toBe(outputs[0][0]);
+    expect(String(outputs[0][2])).toBe(all);
+  });
+
+  it('回执立即调度前后的群聊段，场景消息不乱序，混合批次只写一次', async () => {
+    const packets: string[] = [];
+    const counts = { bytes: 0, skippedSnapshots: 0, slowDisconnects: 0 };
+    const conn = createConnection({ readyState: WebSocket.OPEN, bufferedAmount: 0, terminate() {},
+      send(data: unknown) { packets.push(String(data)); } }, CHAT_VERSION, counts, true,
+      { cork() {}, uncork() {} });
+    const sequence: ServerMsg[] = [publicMessage, { ...publicMessage, id: 2, channel: 'alliance' },
+      { t: 'leave', ids: [3] }, { ...publicMessage, id: 3, requestId: 9 },
+      { ...publicMessage, id: 4 }, { ...publicMessage, id: 5 }];
+    for (const msg of sequence) conn.send(msg);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(packets).toEqual([JSON.stringify(sequence)]);
+    expect(counts).toMatchObject({ controlWrites: 1, controlMessages: sequence.length, bytes: Buffer.byteLength(packets[0]) });
+  });
+
+  it('群聊仍按累计消息字节达到 64 KiB 时提交，下一批单独检查背压', () => {
+    const packets: string[] = [];
+    const stats = { bytes: 0, skippedSnapshots: 0, slowDisconnects: 0, sentSnapshots: 0, controlWrites: 0, controlMessages: 0 };
+    const ws = { readyState: WebSocket.OPEN, bufferedAmount: 0, terminate() {}, send(data: unknown) { packets.push(String(data)); } };
+    const conn = createConnection(ws, CHAT_VERSION, stats, true);
+    const size = Buffer.byteLength(JSON.stringify(publicMessage));
+    const n = Math.ceil(64 * 1024 / size);
+    for (let i = 0; i < n - 1; i++) conn.send(publicMessage);
+    expect(packets).toHaveLength(0);
+    conn.send(publicMessage);
+    expect(packets).toHaveLength(1);
+    expect(JSON.parse(packets[0])).toHaveLength(n);
+    ws.bufferedAmount = 2 << 20;
+    conn.send(publicMessage);
+    conn.send({ t: 'hit', from: 1, to: 2, damage: 1 });
+    expect(conn.sendSnapshot!(new Uint8Array(1))).toBe(false);
+    expect(packets[1]).toBe(JSON.stringify(publicMessage));
+    expect(stats).toMatchObject({ controlWrites: 2, controlMessages: n + 1, bytes: (n + 1) * size + n + 1,
+      skippedSnapshots: 1, sentSnapshots: 0 });
+  });
+
+  it('不合批时逐条记数，抛错的控制写入不计数', () => {
+    const stats = { bytes: 0, skippedSnapshots: 0, slowDisconnects: 0 };
+    let fail = false;
+    const conn = createConnection({ readyState: WebSocket.OPEN, bufferedAmount: 0, terminate() {},
+      send() { if (fail) throw new Error('写入失败'); } }, CHAT_VERSION, stats);
+    conn.send(publicMessage);
+    fail = true;
+    expect(() => conn.send(publicMessage)).toThrow('写入失败');
+    expect(stats).toMatchObject({ controlWrites: 1, controlMessages: 1, bytes: Buffer.byteLength(JSON.stringify(publicMessage)) });
+  });
+
   it('群聊可合并进快照前的写入，无快照时也会投递，发送失败仍解除合并', async () => {
     const events: string[] = [];
     let fail = false;
+    const stats = { bytes: 0, skippedSnapshots: 0, slowDisconnects: 0 };
     const ws = { readyState: WebSocket.OPEN, bufferedAmount: 0, terminate() {},
-      send(data: string | Uint8Array) {
-        if (fail && typeof data !== 'string') throw new Error('写入失败');
-        events.push(typeof data === 'string' ? decodeServerPacket(data).map(m => m.t).join(',') : '快照');
+      send(data: string | Uint8Array, options?: unknown) {
+        const text = isText(data, options);
+        if (fail && !text) throw new Error('写入失败');
+        events.push(text ? decodeServerPacket(String(data)).map(m => m.t).join(',') : '快照');
       } };
-    const conn = createConnection(ws, CHAT_VERSION, undefined, true,
+    const conn = createConnection(ws, CHAT_VERSION, stats, true,
       { cork() { events.push('开始'); }, uncork() { events.push('结束'); } });
-    const msg = { t: 'chatMessage', channel: 'world', id: 1, from: '甲', time: 1, text: '集合', faction: 'stonewatch' } as const;
-    conn.send(msg);
+    conn.send(publicMessage);
     conn.send({ t: 'enter', entities: [] });
     conn.sendSnapshot!(new Uint8Array(1));
     expect(events).toEqual(['开始', 'chatMessage,enter', '快照', '结束']);
-    conn.send({ ...msg, id: 2, channel: 'alliance' });
+    conn.send({ ...publicMessage, id: 2, channel: 'alliance' });
     await new Promise(resolve => setTimeout(resolve, 130));
     await new Promise<void>(resolve => setImmediate(resolve));
     expect(events.slice(4)).toEqual(['chatMessage']);
-    conn.send(msg);
+    conn.send(publicMessage);
     fail = true;
     expect(() => conn.sendSnapshot!(new Uint8Array(1))).toThrow('写入失败');
     fail = false;
     expect(events.at(-1)).toBe('结束');
+    expect(stats).toMatchObject({ sentSnapshots: 1, controlWrites: 3, controlMessages: 4 });
   });
 
   it('同一轮的可靠消息一起发，在二进制快照前提交，慢连接也不会丢掉后续离场消息', async () => {

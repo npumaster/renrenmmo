@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { emptyMap, STATE_IDLE } from '@mmo/shared';
+import { decodeSnapshot, emptyMap, STATE_IDLE } from '@mmo/shared';
 import { ComputePool, type PathJob } from '../src/compute';
 import { Durations } from '../src/metrics';
 import { SnapshotPlanner, type SyncBatch, type SyncInput } from '../src/snapshots';
@@ -49,6 +49,8 @@ describe('分片同步与后台寻路', () => {
     try {
       for (const seq of [1, 2, 3]) {
         const input = frame(seq);
+        // 静止的 2 号只补发一次，且能跨分片送到 1 号。
+        input.actors[1].refresh = seq === 2;
         const results: SyncBatch[] = [];
         await new Promise<void>((resolve, reject) => {
           pool.sync!.run(input, (batch, more) => {
@@ -61,6 +63,8 @@ describe('分片同步与后台寻路', () => {
         expect(pool.sync!.status).toBe('idle');
         expect(results).toHaveLength(2);
         expect(recipients(results)).toEqual(recipients([reference.build(input)]));
+        const first = decodeSnapshot(recipients(results)[0].bytes)!;
+        expect(first.entities.some(s => s[0] === 2)).toBe(seq !== 3);
       }
     } finally { pool.close(); }
   }, 15000);
@@ -82,6 +86,35 @@ describe('分片同步与后台寻路', () => {
       });
       expect(results.map(b => b.recipients.length)).toEqual([256, 12]);
       expect(recipients(results)).toEqual(recipients([new SnapshotPlanner().build(input)]));
+    } finally { pool.close(); }
+  }, 15000);
+
+  it('奇偶组可同时持有不同世界帧，组内分片各有负载，增量和完整邻居与独立基准一致', async () => {
+    const pool = new ComputePool(emptyMap(), 0, 4, 32, true);
+    const plans = [new SnapshotPlanner(), new SnapshotPlanner()];
+    try {
+      for (const seq of [1, 2, 3]) {
+        await Promise.all([pool.sync!, pool.syncAlt!].map(async (channel, phase) => {
+          const input = frame(seq);
+          input.time += phase * 50;
+          for (const actor of input.actors) {
+            if (actor.snap[0] % 2 !== phase) actor.viewer = undefined;
+            actor.snap[1] += phase;
+          }
+          const results: SyncBatch[] = [];
+          await new Promise<void>((resolve, reject) => {
+            channel.run(input, (batch, more) => {
+              if (!batch) return reject(new Error('同步线程异常退出'));
+              results.push(batch);
+              if (!more) resolve();
+            });
+            expect(() => channel.run(input, () => {})).toThrow(/尚未交付/);
+          });
+          expect(results.map(b => b.recipients.length)).toEqual([27, 27]);
+          expect(recipients(results)).toEqual(recipients([plans[phase].build(input)]));
+        }));
+      }
+      expect(pool.deliveries.compute.read().count).toBe(12);
     } finally { pool.close(); }
   }, 15000);
 

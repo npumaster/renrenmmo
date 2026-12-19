@@ -1,7 +1,7 @@
 import type { MilitaryEvent, Results } from './military';
 import { saveResults } from './militaryStore';
 import { allocationProblem, readFocus, isCharacterClass, maxMana, playerMaxHp, readMana, type AttributeAllocation } from '@mmo/shared';
-import { copyBag } from '@mmo/shared';
+import { copyBag, weekKey } from '@mmo/shared';
 import type { VillageAssets } from '@mmo/shared';
 import { writeRelicChange } from './relicStore';
 import type { RelicChange } from './relicStore';
@@ -135,8 +135,11 @@ function sharedResource(action: QueuedAction): string | undefined {
   }
 }
 
-function copyState(state: CharacterState): CharacterState {
-  const copy = { ...state, items: { ...state.items } };
+type SaveSnapshot = CharacterState & { xp: number; quests: QuestState };
+
+function copyState(state: CharacterState): SaveSnapshot {
+  const xp = sanitizeXp(state.xp);
+  const copy = { ...state, items: { ...state.items }, xp, quests: readQuestState(state.quests, levelForXp(xp)) };
   if (state.assets) copy.assets = { ...state.assets, bank: copyBag(state.assets.bank) };
   if (state.slots) copy.slots = cloneSlots(state.slots);
   if (state.equipment) copy.equipment = { ...state.equipment };
@@ -144,8 +147,6 @@ function copyState(state: CharacterState): CharacterState {
   if (state.equipmentEnhance) copy.equipmentEnhance = { ...state.equipmentEnhance };
   if (state.runes) copy.runes = { ...state.runes };
   if (state.expedition) copy.expedition = { ...state.expedition };
-  copy.xp = sanitizeXp(state.xp);
-  copy.quests = readQuestState(state.quests, levelForXp(copy.xp));
   return copy;
 }
 
@@ -158,9 +159,9 @@ function copyState(state: CharacterState): CharacterState {
 export class CharacterStore {
   onChestConflict: ((characterId: number, worldKey: string, objectId: string, discarded: MilitaryEvent[]) => void) | undefined;
   /** 还没开始写的最新状态。 */
-  private readonly dirty = new Map<number, CharacterState>();
+  private readonly dirty = new Map<number, SaveSnapshot>();
   /** 正在写的那一批。 */
-  private readonly flushing = new Map<number, CharacterState>();
+  private readonly flushing = new Map<number, SaveSnapshot>();
   private flushPromise: Promise<void> | null = null;
   /** 只跟踪正在读档的角色，避免其他角色的连续确认让一次重登无限重读。 */
   private readonly reads = new Map<number, { count: number; version: number }>();
@@ -176,6 +177,8 @@ export class CharacterStore {
   private failedSince?: number;
 
   readonly transferWait = new Durations();
+  /** 每次实际派发距首次入队的时间；重试包含此前失败的写入与等待。 */
+  readonly transferQueue = new Durations();
   readonly transferWrite = new Durations();
   private readonly concurrency: number;
 
@@ -223,9 +226,14 @@ export class CharacterStore {
   }
 
   markVitals(characterId: number, state: Vitals): void {
+    // 调用方即使传了完整角色，也不能覆盖入队时已清洗的任务和背包。
+    const { x, z, hp, mana, focus } = state;
+    const vitals: Vitals = { x, z, hp };
+    if (mana !== undefined) vitals.mana = mana;
+    if (focus !== undefined) vitals.focus = focus;
     const full = this.dirty.get(characterId);
-    if (full) Object.assign(full, state);
-    else this.vitals.set(characterId, { ...state });
+    if (full) Object.assign(full, vitals);
+    else this.vitals.set(characterId, vitals);
   }
 
   markAppearance(characterId: number, appearance: Appearance): void {
@@ -528,6 +536,7 @@ export class CharacterStore {
 
   private async attempt(action: QueuedAction): Promise<() => void> {
     const started = performance.now();
+    this.transferQueue.add(started - action.queuedAt);
     try {
       return await this.writeAction(action);
     } finally {
@@ -618,11 +627,14 @@ export class CharacterStore {
       [[...batch.keys()], rows.map(v => v.x), rows.map(v => v.z), rows.map(v => v.hp), rows.map(v => v.mana ?? 0), rows.map(v => v.focus ?? 100)]);
   }
 
-  private async writeBatch(batch: Map<number, CharacterState>): Promise<void> {
+  private async writeBatch(batch: Map<number, SaveSnapshot>): Promise<void> {
     const ids: number[] = [];
     const xs: number[] = [];
     const zs: number[] = [];
     const hps: number[] = [];
+    const mana: number[] = [];
+    const focus: number[] = [];
+    const gems: (string | null)[] = [];
     // 背包按 JSON 文本传，到库里再转成 jsonb。
     const items: string[] = [];
     const weapons: (string | null)[] = [];
@@ -634,11 +646,16 @@ export class CharacterStore {
     const runes: string[] = [];
     const xps: number[] = [];
     const quests: string[] = [];
+    // 入队时已按等级清洗任务。集中下线时只需检查这一批是否跨过了周一零点。
+    const now = Date.now(), week = weekKey(now);
     for (const [id, state] of batch) {
       ids.push(id);
       xs.push(state.x);
       zs.push(state.z);
       hps.push(state.hp);
+      mana.push(state.mana ?? 0);
+      focus.push(state.focus ?? 100);
+      gems.push(state.weaponGem ?? null);
       items.push(JSON.stringify(state.items));
       weapons.push(state.weapon);
       bags.push(JSON.stringify(state.slots ?? readBag(state.items).slots));
@@ -648,8 +665,9 @@ export class CharacterStore {
       equipmentEnhance.push(JSON.stringify(readEnhanceMap(state.equipmentEnhance, gear)));
       runes.push(JSON.stringify(readRunePouch(state.runes)));
       expeditions.push(JSON.stringify(state.expedition ?? {}));
-      xps.push(sanitizeXp(state.xp));
-      quests.push(JSON.stringify(readQuestState(state.quests, levelForXp(sanitizeXp(state.xp)))));
+      xps.push(state.xp);
+      quests.push(JSON.stringify(state.quests.weekly.week === week
+        ? state.quests : readQuestState(state.quests, levelForXp(state.xp), now)));
     }
     await this.db.query(
       `UPDATE characters AS c
@@ -661,7 +679,7 @@ export class CharacterStore {
        FROM unnest($1::int[], $2::real[], $3::real[], $4::int[], $5::text[], $6::text[], $7::text[], $8::text[], $9::text[], $10::int[], $11::text[], $12::text[], $13::float8[], $14::text[], $15::text[], $16::int[], $17::text[])
          AS v(id, x, z, hp, items, weapon, expedition, bag, gear, xp, quests, affixes, mana, runes, enhance, focus, gem)
        WHERE c.id = v.id`,
-      [ids, xs, zs, hps, items, weapons, expeditions, bags, equipment, xps, quests, equipmentAffixes, [...batch.values()].map(v => v.mana ?? 0), runes, equipmentEnhance, [...batch.values()].map(v => v.focus ?? 100), [...batch.values()].map(v => v.weaponGem ?? null)],
+      [ids, xs, zs, hps, items, weapons, expeditions, bags, equipment, xps, quests, equipmentAffixes, mana, runes, equipmentEnhance, focus, gems],
     );
   }
 }

@@ -99,7 +99,7 @@ if [ ! -f "$ENV_FILE" ]; then
     umask 077
     {
       echo "# renrenmmo 线上服务的配置。改完之后执行 systemctl restart $SERVICE 生效。"
-      grep -E '^(DATABASE_URL|REDIS_URL|MAP_SEED|MAX_PLAYERS|PATH_WORKERS|PATH_BATCH_SIZE|SYNC_WORKER|SAVE_CONCURRENCY)=' "$source_env"
+      grep -E '^(DATABASE_URL|REDIS_URL|MAP_SEED|MAX_PLAYERS|PATH_WORKERS|PATH_BATCH_SIZE|SYNC_WORKER|SYNC_PIPELINE|SAVE_CONCURRENCY)=' "$source_env"
       echo "PORT=$DEFAULT_PORT"
       echo "# 只监听本机，外面的访问都经过前面的代理（HTTPS）。"
       echo "HOST=$DEFAULT_HOST"

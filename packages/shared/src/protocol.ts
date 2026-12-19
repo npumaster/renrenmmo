@@ -180,6 +180,26 @@ export function snapshotByteLength(entityCount: number): number {
   return HEADER_BYTES + entityCount * ENTITY_BYTES;
 }
 
+/** 只处理本端编码的玩家段。跳过本人，移除离场者，按最新入场状态改写旧记录，保留怪物段。 */
+export function compactSnapshotPlayers(bytes: Uint8Array, playerBytes: number, visible: ReadonlySet<number> | undefined,
+  entered?: ReadonlyMap<number, SnapEntity>): number {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let start = snapshotByteLength(1), dst = start;
+  for (let at = start; at < playerBytes; at += ENTITY_BYTES) {
+    const id = view.getUint32(at, true);
+    if (!visible || visible.has(id)) {
+      const replacement = entered?.get(id);
+      if (replacement) writeSnapshotEntity(view, at, replacement);
+      continue;
+    }
+    if (dst !== start) bytes.copyWithin(dst, start, at);
+    dst += at - start;
+    start = at + ENTITY_BYTES;
+  }
+  if (dst !== start) bytes.copyWithin(dst, start);
+  return playerBytes - (start - dst);
+}
+
 /** 坐标用 2 厘米精度的 16 位整数。巨龙生命超过 65,535，血量独立使用 32 位。 */
 export function encodeSnapshot(frame: SnapshotFrame): Uint8Array<ArrayBuffer> {
   const bytes = new Uint8Array(snapshotByteLength(frame.entities.length));
@@ -197,13 +217,17 @@ export function writeSnapshot(view: DataView, offset: number, frame: SnapshotFra
   view.setFloat64(offset + 12, frame.time, true);
   let at = offset + HEADER_BYTES;
   for (const s of frame.entities) {
-    view.setUint32(at, s[0], true);
-    view.setUint16(at + 4, Math.round(s[1] * 50), true);
-    view.setUint16(at + 6, Math.round(s[2] * 50), true);
-    view.setUint8(at + 8, s[3]);
-    view.setUint32(at + 9, s[4], true);
+    writeSnapshotEntity(view, at, s);
     at += ENTITY_BYTES;
   }
+}
+
+function writeSnapshotEntity(view: DataView, at: number, s: SnapEntity): void {
+  view.setUint32(at, s[0], true);
+  view.setUint16(at + 4, Math.round(s[1] * 50), true);
+  view.setUint16(at + 6, Math.round(s[2] * 50), true);
+  view.setUint8(at + 8, s[3]);
+  view.setUint32(at + 9, s[4], true);
 }
 
 export function decodeSnapshot(bytes: Uint8Array): SnapshotFrame | null {

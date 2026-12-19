@@ -33,7 +33,7 @@ import {
   BATTLE_FURY_DAMAGE_MULTIPLIER, BATTLE_FURY_INTERVAL_MULTIPLIER, BATTLE_SIGIL_DROP_CHANCE,
   CHARGED_STRIKE_DAMAGE_MULTIPLIER, GUARD_DAMAGE_MULTIPLIER,
   CHESTS,
-  decodeSnapshot, encodeSnapshot, snapshotByteLength, MAX_VISIBLE_PLAYERS, SNAPSHOT_KEYFRAME_MS,
+  compactSnapshotPlayers, decodeSnapshot, encodeSnapshot, snapshotByteLength, MAX_VISIBLE_PLAYERS, SNAPSHOT_KEYFRAME_MS,
   AOI_CELL_SIZE,
   ATTACK_RANGE,
   attackProfile, firearmProblem, isPistol, isTwoHandedMelee, GAME_PROTOCOL_VERSION, PISTOL_MAGAZINE_SIZE, PISTOL_RELOAD_MS,
@@ -198,7 +198,7 @@ import { planPvpLoss } from './pvpLoss';
 import type { WorldCompute, PathJob, PathResult } from './compute';
 import { Durations } from './metrics';
 import { Parties } from './parties';
-import { SnapshotPlanner } from './snapshots';
+import { snapshotChanged, SnapshotPlanner } from './snapshots';
 import { Duels } from './duels';
 import type { DuelRequest } from '@mmo/shared';
 import type { SyncActor, SyncBatch } from './snapshots';
@@ -376,9 +376,13 @@ export class World {
   /** 每个村庄安全区的仓库管理员；和商人一样是固定位置，不是网络实体。 */
   private readonly warehouses: Point[];
   private readonly questSites: ReturnType<typeof patrolSites>;
+  private readonly patrolPoints: [PatrolSiteId, Point][];
   private readonly aoi: AoiGrid;
   /** 与 AOI 同步进出格，避免密集怪群每次索敌、闲逛都扫描其他怪物和掉落。 */
   private readonly playersByCell: Set<Player>[] = [];
+  // 玩家满员后仍须接收怪物和掉落，但无需为远处每个跨格玩家尝试占位。
+  private readonly openViews: Set<Player>[] = [];
+  private readonly nonPlayers: Set<Monster | Drop>[] = [];
   /** 驻点与怪物当前位置分开索引，追击离家后也不能让另一只怪占据它的家。 */
   private readonly monsterHomes: AoiGrid;
   private habitatPlanner?: MonsterHabitatPlanner;
@@ -405,6 +409,8 @@ export class World {
   /** 这个 tick 里每堆掉落最近的合法拾取者，以及对应的距离。 */
   private readonly nearestPickers = new Map<number, Player>();
   private readonly nearestPickerDist = new Map<number, number>();
+  private readonly plannedPickers = new Set<Player>();
+  private readonly pickupRadii = new WeakMap<Equipment, number>();
   /** 最近拾取者是按哪个时刻算的；只有同一个时刻的拾取才按距离让位。 */
   private pickPlanAt = -1;
   private pathQueue: Player[] = [];
@@ -415,16 +421,22 @@ export class World {
     stopSeq?: number;
   }>();
   private completedPaths: { paths: PathResult[]; receivedAt: number }[] = [];
-  private readonly snapshotPlanner = new SnapshotPlanner();
-  private frameSeq = 0;
+  // 每组只处理固定观察者；单线程回退也不能借用另一组的增量基线。
+  private readonly syncGroups = Array.from({ length: 2 }, () => ({
+    planner: new SnapshotPlanner(), seq: 0, pending: false, refresh: new Set<number>(),
+  }));
   private clock = 0;
   readonly moveWait = new Durations();
   readonly pathDispatch = new Durations();
   readonly pathApply = new Durations();
   readonly syncWait = new Durations();
   readonly syncDelivery = new Durations();
-  readonly syncStats = { busyFrames: 0, coalescedFrames: 0, repairedFrames: 0, monsterRepairs: 0, peakOthers: 0 };
-  private syncPending = false;
+  readonly phases = {
+    tickPaths: new Durations(), tickMonsters: new Durations(), tickPickupPlan: new Durations(),
+    tickPlayers: new Durations(), tickEvents: new Durations(), syncCollect: new Durations(),
+  };
+  readonly syncStats = { busyFrames: 0, coalescedFrames: 0, repairedFrames: 0, sentRepairedFrames: 0, monsterRepairs: 0, peakOthers: 0,
+    revisionRepairs: 0, partialRepairs: 0, invalidAdditions: 0, pinnedRepairs: 0 };
   private nextId = 1;
   private tickCount = 0;
 
@@ -460,6 +472,7 @@ export class World {
     this.merchants = this.villages.map(({ faction }) => merchantPosition(map.size, faction));
     this.warehouses = this.villages.map(({ faction }) => warehousePosition(map.size, faction));
     this.questSites = patrolSites(map);
+    this.patrolPoints = Object.entries(this.questSites) as [PatrolSiteId, Point][];
     this.storySites = map.sites?.story ?? placeStorySites(map);
     this.pathfinder = new Pathfinder(map);
     this.monsterPathfinder = new Pathfinder(withSafeZonesBlocked(map, this.villages));
@@ -715,6 +728,13 @@ export class World {
       appearance: profile?.appearance,
       nextAppearanceAt: now,
       disconnectedUntil: null,
+      // 先固定高频可选字段的布局，避免首次移动、战斗、拾取的顺序让玩家对象产生不同形状。
+      sampledViewSize: 0, keyboardAt: undefined, keyboardRemainingMs: undefined, jumpLandedAt: undefined,
+      jumpMoveTarget: undefined, targetSeq: undefined, motion: undefined, combatStanceUntil: undefined,
+      brokenArmorUntil: undefined, frostUntil: undefined, armorBreakUntil: undefined, repelUntil: undefined,
+      lootPendingSince: undefined, warehouseChange: undefined, discarded: undefined, military: undefined,
+      rationsUntil: undefined, nextRationAt: undefined, fireResistUntil: undefined, restAt: undefined,
+      partyId: undefined, mageCast: undefined, spellLifestealBudget: undefined, work: undefined,
       lastPvpAt: -Infinity,
       lastAttacker: 0, attackedAt: -Infinity, enteredWorldAt: now,
       visiblePlayers: new Set(), observers: new Set(), viewRevision: 0, sentViewRevision: -1, monstersChanged: false,
@@ -1890,8 +1910,8 @@ export class World {
 
   private tickProfession(p: Player, now: number): void {
     if (p.dead || p.disconnectedUntil !== null) return;
-    this.tickTechnique(p, now);
     const s = p.profession;
+    if (s.sequence) this.tickTechnique(p, now);
     if (s.flow && !p.lootWrites && now >= s.flow.next) {
       this.gainMana(p, maxMana(p.classId, p.level, p.activePoints) * .05);
       s.flow.next += 1000;
@@ -2820,6 +2840,7 @@ export class World {
 
   /** 推进一个固定步长（1 / TICK_RATE 秒）。now 是这个 tick 对应的服务器时间。 */
   tick(now: number): void {
+    const start = performance.now();
     if (now - this.clock > TICK_MS + .001) this.skipKeyboardTime(now - TICK_MS);
     this.clock = now;
     this.tickCount++;
@@ -2833,12 +2854,15 @@ export class World {
     }
     for (const p of this.players.values()) if (!p.dead) this.updateCombatMotion(p, now);
     this.processPathQueue(now);
+    const pathsDone = performance.now();
     this.updateDragonSchedule(now);
     this.updateBosses(now);
     this.ai.update(this.monsters, now);
     if (this.tickCount % 10 === 0) { this.pruneThreat(); this.sendThreatStates(now); }
+    const monstersDone = performance.now();
     this.dropGrid.publishDue(now);
     this.planPickUps(now);
+    const pickupsDone = performance.now();
 
     for (const p of this.players.values()) {
       if (p.disconnectedUntil === null && this.tickCount % TICK_RATE === p.id % TICK_RATE)
@@ -2850,8 +2874,9 @@ export class World {
         if (now >= p.respawnAt && p.lootWrites === 0) this.respawn(p, now);
         continue;
       }
-      this.updateSetShield(p, now);
-      this.updateDragonBlood(p, now);
+      const sets = this.effectsFor(p);
+      if (sets[4]) this.updateSetShield(p, now);
+      if (sets[5]) this.updateDragonBlood(p, now);
       if (p.setRuntime.oathShieldUntil > 0 && p.setRuntime.oathShieldUntil <= now) {
         p.setRuntime.oathShield = 0;
         p.setRuntime.oathShieldUntil = 0;
@@ -2889,13 +2914,15 @@ export class World {
       }
       p.keyboardRemainingMs = undefined;
       p.jumpLandedAt = undefined;
-      if (p.lootWrites === 0 && this.dropCount > 0) this.pickUpNearby(p, now);
-      this.updateFirearm(p, now);
+      // 本步只有计划中的胜者能捡到；仍按移动后的真实位置重新核对距离与视线。
+      if (p.lootWrites === 0 && this.plannedPickers.has(p)) this.pickUpNearby(p, now);
+      if (p.firearm.reloadUntil !== null || p.firearm.charge || isPistol(p.publishedEquipment)) this.updateFirearm(p, now);
       if (p.targetId !== 0 && (!p.manualAttack || p.manualAttackUntil > now)) this.playerAttack(p, now);
       else if (p.targetId === 0 && p.manualAttackUntil > now) this.playerMissAttack(p, now);
       if (this.tickCount % 10 === p.id % 10) this.checkPatrols(p, now);
     }
 
+    const playersDone = performance.now();
     // 本帧的所有攻击结算后再检查到期，避免恰好第六秒命中时先松手再握紧。
     for (const p of this.players.values()) {
       if (p.combatStanceUntil !== undefined && p.combatStanceUntil <= now) this.setCombatStance(p, undefined);
@@ -2917,7 +2944,13 @@ export class World {
         }
       }
     }
-    if (this.tickCount % SNAPSHOT_EVERY_TICKS === 0) this.sendSnapshots(now);
+    this.phases.tickPaths.add(pathsDone - start);
+    this.phases.tickMonsters.add(monstersDone - pathsDone);
+    this.phases.tickPickupPlan.add(pickupsDone - monstersDone);
+    this.phases.tickPlayers.add(playersDone - pickupsDone);
+    this.phases.tickEvents.add(performance.now() - playersDone);
+    const phase = this.tickCount % SNAPSHOT_EVERY_TICKS;
+    if (phase === 0 || (phase === 1 && this.compute?.syncAlt)) this.sendSnapshots(now, phase);
   }
 
   private setCombatStance(p: Player, until: number | undefined): void {
@@ -2945,7 +2978,7 @@ export class World {
 
   private checkPatrols(p: Player, now: number): void {
     let changed = false;
-    for (const [site, point] of Object.entries(this.questSites) as [PatrolSiteId, Point][]) {
+    for (const [site, point] of this.patrolPoints) {
       if (Math.hypot(point.x - p.x, point.z - p.z) > QUEST_INTERACTION_RANGE) continue;
       if (this.creditPatrolSite(p, site)) changed = true;
       if (this.creditWeekly(p, 'patrol', { site })) changed = true;
@@ -4560,11 +4593,16 @@ export class World {
   private planPickUps(now: number): void {
     this.nearestPickers.clear();
     this.nearestPickerDist.clear();
+    this.plannedPickers.clear();
     this.pickPlanAt = now;
     if (this.dropCount === 0) return;
     for (const p of this.players.values()) {
       if (p.dead || p.disconnectedUntil !== null || p.motion || p.lootWrites !== 0) continue;
-      const radius = pickupRadiusFor(p.publishedEquipment);
+      let radius = this.pickupRadii.get(p.publishedEquipment);
+      if (radius === undefined) {
+        radius = pickupRadiusFor(p.publishedEquipment);
+        this.pickupRadii.set(p.publishedEquipment, radius);
+      }
       for (const drop of this.dropGrid.near(p.x, p.z, radius, p.characterId, this.nearbyDrops)) {
         if (!this.canPickUp(p, drop, radius, now)) continue;
         const dist = Math.hypot(drop.x - p.x, drop.z - p.z);
@@ -4576,6 +4614,7 @@ export class World {
         }
       }
     }
+    for (const picker of this.nearestPickers.values()) this.plannedPickers.add(picker);
   }
 
   /** 这堆掉落现在能不能被 p 捡起来，不含“是不是离得最近的人”。 */
@@ -4724,9 +4763,9 @@ export class World {
       return;
     }
     for (const c of this.aoi.neighbors(cell)) {
-      for (const otherId of this.aoi.idsIn(c)) {
-        const observer = this.players.get(otherId);
-        if (!observer || !this.knowsPlayer(observer, id)) continue;
+      const observers = this.playersByCell[c];
+      if (!observers?.size) continue;
+      for (const observer of observers) {
         if (msg.t === 'hit' && !this.knowsPlayer(observer, msg.from)) continue;
         observer.conn.send(msg);
       }
@@ -4764,9 +4803,11 @@ export class World {
         if (p.visiblePlayers.size >= MAX_VISIBLE_PLAYERS || p.visiblePlayers.has(e.id)) return false;
         p.visiblePlayers.add(e.id);
         e.observers.add(p);
+        if (p.visiblePlayers.size === MAX_VISIBLE_PLAYERS) this.openViews[this.aoi.cellOf(p.id)!].delete(p);
       } else {
         if (!p.visiblePlayers.delete(e.id)) return false;
         e.observers.delete(p);
+        if (p.visiblePlayers.size === MAX_VISIBLE_PLAYERS - 1) this.openViews[this.aoi.cellOf(p.id)!].add(p);
       }
     }
     if (e.kind === 'player') p.viewRevision++;
@@ -4812,7 +4853,10 @@ export class World {
   /** 把实体放进 AOI：周围的玩家收到它的 enter；它自己是玩家的话，收到视野内所有实体（包括自己）。 */
   private addToView(e: Entity): void {
     const cell = this.aoi.add(e.id, e.x, e.z);
-    if (e.kind === 'player') (this.playersByCell[cell] ??= new Set()).add(e);
+    if (e.kind === 'player') {
+      (this.playersByCell[cell] ??= new Set()).add(e);
+      (this.openViews[cell] ??= new Set()).add(e);
+    } else (this.nonPlayers[cell] ??= new Set()).add(e);
     // 只为有归属限制的掉落按观察者标记资格，普通掉落和角色仍共用消息。
     const personal = e.kind === 'drop' && (e.reservedFor || e.partyEligibleIds || e.persistent);
     const selfEnter: ServerMsg | null = personal ? null : { t: 'enter', entities: [info(e)] };
@@ -4838,6 +4882,7 @@ export class World {
     const msg: ServerMsg = { t: 'leave', ids: [e.id] };
     if (e.kind === 'player') {
       this.playersByCell[cell].delete(e);
+      this.openViews[cell].delete(e);
       for (const observer of e.observers) {
         this.changeView(observer, e, false);
         observer.conn.send(msg);
@@ -4848,16 +4893,17 @@ export class World {
         for (const id of this.aoi.idsIn(c)) if (!this.players.has(id)) seen.push(id);
       }
       e.visiblePlayers.clear();
+      // 复活会一次清空整张名单，人数差不再等于逐项进出次数。旧帧必须完整重建。
+      e.sampledViewSize = undefined;
       e.viewRevision++;
       e.lastFrame = 0;
       if (seen.length) e.conn.send({ t: 'leave', ids: seen });
       return;
     }
+    this.nonPlayers[cell].delete(e);
     for (const c of this.aoi.neighbors(cell)) {
-      for (const otherId of this.aoi.idsIn(c)) {
-        const other = this.entities.get(otherId)!;
-        if (other.kind === 'player' && this.changeView(other, e, false)) other.conn.send(msg);
-      }
+      const players = this.playersByCell[c];
+      if (players?.size) for (const other of players) if (this.changeView(other, e, false)) other.conn.send(msg);
     }
   }
 
@@ -4868,54 +4914,99 @@ export class World {
       if (e.kind === 'player') {
         this.playersByCell[change.from].delete(e);
         (this.playersByCell[change.to] ??= new Set()).add(e);
+        const open = this.openViews[change.to] ??= new Set();
+        if (this.openViews[change.from].delete(e)) open.add(e);
         e.viewRevision++;
+      } else {
+        this.nonPlayers[change.from].delete(e);
+        (this.nonPlayers[change.to] ??= new Set()).add(e);
       }
       this.onCellChange(e, change);
     }
   }
 
+  private crowded(cell: number): boolean {
+    let players = 0;
+    for (const c of this.aoi.neighbors(cell)) {
+      players += this.playersByCell[c]?.size ?? 0;
+      if (players > MAX_VISIBLE_PLAYERS + 1) return true;
+    }
+    return false;
+  }
+
   /** 实体跨格后，和新进入、离开视野的实体互相通知。 */
   private onCellChange(e: Character, change: CellChange): void {
-    if (change.entered.length > 0) {
-      const selfEnter: ServerMsg = { t: 'enter', entities: [info(e)] };
-      const entered: EntityInfo[] = [];
-      for (const c of change.entered) {
-        for (const otherId of this.aoi.idsIn(c)) {
-          const other = this.entities.get(otherId);
-          if (!other || other === e) continue;
-          if (e.kind === 'player' && this.changeView(e, other, true)) entered.push(info(other, e));
-          if (other.kind === 'player' && this.changeView(other, e, true)) other.conn.send(selfEnter);
-        }
-      }
-      if (e.kind === 'player' && entered.length > 0) e.conn.send({ t: 'enter', entities: entered });
-    }
     if (change.left.length > 0) {
       const selfLeave: ServerMsg = { t: 'leave', ids: [e.id] };
       const left: number[] = [];
-      for (const c of change.left) {
-        for (const otherId of this.aoi.idsIn(c)) {
-          const other = this.entities.get(otherId);
-          if (!other || other === e) continue;
-          if (e.kind === 'player' && this.changeView(e, other, false)) left.push(otherId);
-          if (other.kind === 'player' && this.changeView(other, e, false)) other.conn.send(selfLeave);
+      if (e.kind === 'player') {
+        for (const c of change.left) {
+          const others = this.nonPlayers[c];
+          if (others?.size) for (const other of others) if (this.changeView(e, other, false)) left.push(other.id);
+        }
+        // 只查实际互见的两张名单，不能假设双方都看得见对方。
+        for (const id of e.visiblePlayers) {
+          if (change.left.includes(this.aoi.cellOf(id)!) && this.changeView(e, this.players.get(id)!, false)) left.push(id);
+        }
+        for (const other of e.observers) {
+          if (change.left.includes(this.aoi.cellOf(other.id)!) && this.changeView(other, e, false)) other.conn.send(selfLeave);
+        }
+      } else {
+        for (const c of change.left) {
+          const players = this.playersByCell[c];
+          if (players?.size) for (const other of players) if (this.changeView(other, e, false)) other.conn.send(selfLeave);
         }
       }
       if (e.kind === 'player' && left.length > 0) e.conn.send({ t: 'leave', ids: left });
     }
+    // 先扣除离场者。名单清空时从整个新九宫格补首批，包括两次视野重叠的格子。
+    // 拥挤区仍有邻居时，空位交给最近邻排名，避免远端玩家反复进出。
+    const entered: EntityInfo[] = [];
+    if (e.kind === 'player' && (!e.visiblePlayers.size || !this.crowded(change.to))) {
+      const cells = e.visiblePlayers.size ? change.entered : this.aoi.neighbors(change.to);
+      for (const c of cells) {
+        const players = this.playersByCell[c];
+        if (players?.size) for (const other of players) {
+          if (e.visiblePlayers.size >= MAX_VISIBLE_PLAYERS) break;
+          if (other !== e && this.changeView(e, other, true)) entered.push(info(other, e));
+        }
+      }
+    }
+    let selfEnter: ServerMsg | undefined;
+    for (const c of change.entered) {
+      if (e.kind === 'player') {
+        const others = this.nonPlayers[c];
+        if (others?.size) for (const other of others) if (this.changeView(e, other, true)) entered.push(info(other, e));
+      }
+      const observers = e.kind === 'player' ? this.openViews[c] : this.playersByCell[c];
+      if (e.kind === 'player' && observers?.size && this.crowded(c)) continue;
+      if (observers?.size) for (const other of observers) {
+        if (this.changeView(other, e, true)) other.conn.send(selfEnter ??= { t: 'enter', entities: [info(e)] });
+      }
+    }
+    if (e.kind === 'player' && entered.length > 0) e.conn.send({ t: 'enter', entities: entered });
   }
 
-  private sendSnapshots(now: number): void {
+  private sendSnapshots(now: number, phase: number): void {
     if (!this.players.size) return;
-    const lane = this.compute?.sync;
+    const group = this.syncGroups[phase];
+    const lane = phase ? this.compute?.syncAlt : this.compute?.sync;
     if (lane?.status === 'busy') {
       this.syncStats.busyFrames++;
-      if (this.syncPending) this.syncStats.coalescedFrames++;
-      this.syncPending = true;
+      if (group.pending) this.syncStats.coalescedFrames++;
+      group.pending = true;
       return;
     }
+    const started = performance.now();
     const actors: SyncActor[] = [];
+    const sampled = lane?.status === 'idle' ? new Map<number, SnapEntity>() : undefined;
     for (const p of this.players.values()) {
-      const actor: SyncActor = { snap: snapshot(p), cell: this.aoi.cellOf(p.id)!, player: true };
+      const actor: SyncActor = { snap: snapshot(p), cell: this.aoi.cellOf(p.id)!, player: true, refresh: group.refresh.has(p.id) };
+      sampled?.set(p.id, actor.snap);
+      actors.push(actor);
+      // 两组交错采样，但都需要完整邻居。不能提前消费另一组的怪物变更。
+      if (this.compute?.syncAlt && p.id % 2 !== phase) continue;
+      p.sampledViewSize = p.visiblePlayers.size;
       if (p.disconnectedUntil === null) actor.viewer = {
         revision: p.viewRevision, base: p.conn.sendSnapshot && now < p.nextKeyframe ? p.lastFrame : 0,
         stable: p.lastFrame !== 0 && p.sentViewRevision === p.viewRevision,
@@ -4924,26 +5015,27 @@ export class World {
         duel: this.duels.opponentId(p.id),
       };
       p.monstersChanged = false;
-      actors.push(actor);
     }
+    group.refresh.clear();
     for (const m of this.monsters) if (m.inWorld) actors.push({ snap: snapshot(m), cell: this.aoi.cellOf(m.id)!, player: false });
-    this.frameSeq = (this.frameSeq + 1) >>> 0 || 1;
-    const input = { seq: this.frameSeq, time: now, cols: this.aoi.cols, actors };
+    group.seq = (group.seq + 1) >>> 0 || 1;
+    const input = { seq: group.seq, time: now, cols: this.aoi.cols, actors };
+    this.phases.syncCollect.add(performance.now() - started);
     if (lane?.status === 'idle') {
-      const started = performance.now();
+      const submitted = performance.now();
       lane.run(input, (batch, more) => {
-        this.syncWait.add(performance.now() - started);
-        if (batch) this.deliverSnapshots(batch);
-        if (!more && this.syncPending) {
+        this.syncWait.add(performance.now() - submitted);
+        if (batch) this.deliverSnapshots(batch, group.refresh, sampled);
+        if (!more && group.pending) {
           // 线程刚错过同步时刻就发最新状态；只记一次需求，过时的世界无需排队或复制。
-          this.syncPending = false;
-          this.sendSnapshots(this.clock);
+          group.pending = false;
+          this.sendSnapshots(this.clock, phase);
         }
       });
-    } else this.deliverSnapshots(this.snapshotPlanner.build(input));
+    } else this.deliverSnapshots(group.planner.build(input), group.refresh);
   }
 
-  private deliverSnapshots(batch: SyncBatch): void {
+  private deliverSnapshots(batch: SyncBatch, refresh: Set<number>, sampled?: ReadonlyMap<number, SnapEntity>): void {
     const started = performance.now();
     const current = new Map<number, SnapEntity>(), monsters = new Map<number, SnapEntity[]>();
     const tails = new Map<number, Uint8Array>();
@@ -4954,31 +5046,43 @@ export class World {
     };
     const entities: SnapEntity[] = [];
     const additions: Player[] = [];
+    const replacements = new Map<number, SnapEntity>();
     for (const r of batch.recipients) {
       const p = this.players.get(r.id);
       if (!p || p.disconnectedUntil !== null) continue;
       let bytes = batch.bytes.subarray(r.offset, r.offset + r.length);
       // 线程计算期间可能复活、跨格或顶号。修复这一个连接，禁止旧帧复活已离场的实体。
+      let playerBytes = r.playerBytes;
       let stale = r.revision !== p.viewRevision;
+      // 每次进出都令版本加一，换人、跨格或重连都不可能满足等式。
+      const change = p.visiblePlayers.size - (p.sampledViewSize ?? p.visiblePlayers.size);
+      // 纯离场允许重选名单；纯入场仅能保留原名单的增量帧，新人已由可靠 enter 完整同步。
+      const partial = stale && (r.keep || change < 0) && Math.abs(change) === p.viewRevision - r.revision;
+      if (partial) stale = false;
+      if (stale) this.syncStats.revisionRepairs++;
       additions.length = 0;
+      let count = r.count;
       if (!stale && !r.keep) {
         for (let i = r.first; i < r.first + r.count; i++) {
           const id = batch.ids[i];
           if (p.visiblePlayers.has(id)) continue;
           const other = this.players.get(id);
           if (!other || other.enteredWorldAt > batch.time || !this.near(p, other)) {
+            if (partial) { count--; continue; }
             stale = true;
+            this.syncStats.invalidAdditions++;
             break;
           }
           additions.push(other);
         }
       }
       // 关键帧或刚修复过的连接也可能名单完全不变。只在确有离场时构建差集。
-      if (!stale && !r.keep && r.count - additions.length < p.visiblePlayers.size) {
+      if (!stale && !r.keep && count - additions.length < p.visiblePlayers.size) {
         const selected = batch.ids.subarray(r.first, r.first + r.count);
         const excludesPin = (id: number) => p.visiblePlayers.has(id) && !selected.includes(id);
         stale = excludesPin(p.targetId) || excludesPin(this.duels.opponentId(p.id)) ||
           (this.clock - p.attackedAt < REGEN_DELAY_MS && excludesPin(p.lastAttacker));
+        if (stale) this.syncStats.pinnedRepairs++;
         if (!stale) {
           const left: number[] = [], next = new Set(selected);
           for (const id of p.visiblePlayers) if (!next.has(id)) {
@@ -4988,13 +5092,36 @@ export class World {
           if (left.length) p.conn.send({ t: 'leave', ids: left });
         }
       }
+      if (replacements.size) replacements.clear();
+      if (!stale && additions.length) {
+        const entered: EntityInfo[] = [];
+        for (const other of additions) {
+          this.changeView(p, other, true);
+          entered.push(info(other));
+          // 同一编号可能在采样后离开又返回。旧坐标、血量不能覆盖刚发出的 enter。
+          if (sampled && snapshotChanged(sampled.get(other.id), read(other.id))) {
+            replacements.set(other.id, read(other.id));
+            refresh.add(other.id);
+          }
+        }
+        p.conn.send({ t: 'enter', entities: entered });
+      }
+      const trim = !stale && partial && change < 0;
+      if (trim || replacements.size) {
+        playerBytes = compactSnapshotPlayers(bytes, r.playerBytes, trim ? p.visiblePlayers : undefined,
+          replacements.size ? replacements : undefined);
+        bytes = bytes.subarray(0, playerBytes + r.length - r.playerBytes);
+      }
+      if (!stale && partial) this.syncStats.partialRepairs++;
       if (stale || p.monstersChanged) {
         const cell = this.aoi.cellOf(p.id)!;
         let nearby = monsters.get(cell);
         if (!nearby) {
-          const cells = this.aoi.neighbors(cell);
           nearby = [];
-          for (const m of this.monsters) if (m.inWorld && cells.includes(this.aoi.cellOf(m.id)!)) nearby.push(read(m.id));
+          for (const c of this.aoi.neighbors(cell)) {
+            const others = this.nonPlayers[c];
+            if (others?.size) for (const m of others) if (m.kind === 'monster' && m.inWorld) nearby.push(read(m.id));
+          }
           monsters.set(cell, nearby);
         }
         if (stale) {
@@ -5010,33 +5137,27 @@ export class World {
             tail = encodeSnapshot({ seq: batch.seq, base: 0, time: batch.time, entities: nearby }).subarray(snapshotByteLength(0));
             tails.set(cell, tail);
           }
-          const length = r.playerBytes + tail.length;
+          const length = playerBytes + tail.length;
           if (length > bytes.length) {
             const next = new Uint8Array(length);
-            next.set(bytes.subarray(0, r.playerBytes));
+            next.set(bytes.subarray(0, playerBytes));
             bytes = next;
           } else bytes = bytes.subarray(0, length);
-          bytes.set(tail, r.playerBytes);
+          bytes.set(tail, playerBytes);
           this.syncStats.monsterRepairs++;
         }
-      }
-      if (!stale && additions.length) {
-        const entered: EntityInfo[] = [];
-        for (const other of additions) {
-          this.changeView(p, other, true);
-          entered.push(info(other));
-        }
-        p.conn.send({ t: 'enter', entities: entered });
       }
       this.syncStats.peakOthers = Math.max(this.syncStats.peakOthers, p.visiblePlayers.size);
       if (p.conn.sendSnapshot) {
         if (!p.conn.sendSnapshot(bytes)) { p.lastFrame = 0; continue; }
+        if (stale) this.syncStats.sentRepairedFrames++;
       } else {
         const frame = decodeSnapshot(bytes)!;
         p.conn.send({ t: 'snap', time: frame.time, entities: frame.entities });
       }
       p.lastFrame = stale ? 0 : batch.seq;
-      p.sentViewRevision = p.viewRevision;
+      // 局部修复后线程仍持有采样时的名单，下一帧必须再核对一次。
+      p.sentViewRevision = partial ? -1 : p.viewRevision;
       if (batch.time >= p.nextKeyframe) {
         const offset = (p.id * 97) % SNAPSHOT_KEYFRAME_MS;
         p.nextKeyframe = (Math.floor((batch.time - offset) / SNAPSHOT_KEYFRAME_MS) + 1) * SNAPSHOT_KEYFRAME_MS + offset;

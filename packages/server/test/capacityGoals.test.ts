@@ -1,5 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import { meetsScenarioGoal } from '../scripts/capacityGoals';
+import { capacityDiagnostics, capacityLadder, meetsPerformanceGoal, meetsScenarioGoal, summarizeHistogram } from '../scripts/capacityGoals';
+
+describe('容量测试档位', () => {
+  it('从低到高包含目标一次，不越过目标', () => {
+    expect(capacityLadder(1)).toEqual([1]);
+    expect(capacityLadder(1000)).toEqual([50, 200, 500, 1000]);
+    expect(capacityLadder(3000)).toEqual([50, 200, 500, 1000, 2000, 2500, 3000]);
+    expect(capacityLadder(3200)).toEqual([50, 200, 500, 1000, 2000, 2500, 3000, 3200]);
+    expect(capacityLadder(4000)).toEqual([50, 200, 500, 1000, 2000, 2500, 3000, 3500, 3750, 4000]);
+  });
+
+  it.each([0, 4001, 1.5, NaN])('拒绝非法目标 %s', limit => {
+    expect(() => capacityLadder(limit)).toThrow('1–4000');
+  });
+});
 
 describe('容量测试场景验收', () => {
   const battle = { scenario: 'battle', count: 1000, atRally: 600, hits: 1, pickups: 0, pvpHits: 1 };
@@ -13,6 +27,7 @@ describe('容量测试场景验收', () => {
   it.each([
     ['battle', 500, 350],
     ['battle', 999, 700],
+    ['battle', 3000, 2100],
     ['village', 1000, 700],
   ] as const)('%s 场景 %i 人仍要求至少 %i 人集结', (scenario, count, minimum) => {
     const result = { ...battle, scenario, count, pvpHits: scenario === 'battle' ? 1 : 0 };
@@ -25,5 +40,90 @@ describe('容量测试场景验收', () => {
     expect(meetsScenarioGoal(mixed)).toBe(true);
     expect(meetsScenarioGoal({ ...mixed, hits: 0 })).toBe(false);
     expect(meetsScenarioGoal({ ...mixed, pickups: 0 })).toBe(false);
+  });
+});
+
+describe('容量测试严格性能目标', () => {
+  const hist = {
+    tick: { count: 100, p95: 20, p99: 35 }, move: { count: 100, p95: 80, p99: 200 },
+    lag: { count: 100, p95: 15, p99: 25 }, syncWait: { count: 100, p95: 100, p99: 150 },
+    transferWait: { count: 100, p95: 300, p99: 500 },
+  };
+
+  it('含边界，原验收不通过或未取整的实收快照不足 9 Hz 时不通过', () => {
+    expect(meetsPerformanceGoal(true, hist, 9, .0999)).toBe(true);
+    expect(meetsPerformanceGoal(false, hist, 9, 0)).toBe(false);
+    expect(meetsPerformanceGoal(true, hist, 8.999, 0)).toBe(false);
+    expect(meetsPerformanceGoal(true, hist, 9, .1)).toBe(false);
+    expect(meetsPerformanceGoal(true, hist, 9, null)).toBe(false);
+  });
+
+  it.each([
+    ['tick', 'p95'], ['tick', 'p99'], ['move', 'p95'], ['lag', 'p99'], ['syncWait', 'p95'], ['transferWait', 'p99'],
+  ] as const)('%s 的 %s 超限或缺样均不通过，真实零耗时仍有效', (key, metric) => {
+    const over = { ...hist[key], [metric]: hist[key][metric] + 1 };
+    expect(meetsPerformanceGoal(true, { ...hist, [key]: over }, 10, 0)).toBe(false);
+    const empty = summarizeHistogram([[10, 5]], [[10, 5]]);
+    expect(meetsPerformanceGoal(true, { ...hist, [key]: empty }, 10, 0)).toBe(false);
+    const zero = summarizeHistogram([], [[0, 1]]);
+    expect(meetsPerformanceGoal(true, { ...hist, [key]: zero }, 10, 0)).toBe(true);
+  });
+
+  it('缺少必要阶段不通过，GC 无样本不影响判定', () => {
+    const { transferWait, ...partial } = hist;
+    expect(meetsPerformanceGoal(true, partial, 10, 0)).toBe(false);
+    expect(meetsPerformanceGoal(true, { ...partial, transferWait, gc: summarizeHistogram([], []) }, 10, 0)).toBe(true);
+  });
+
+  it('分位数只计算本档增量，拒绝被重置的累计桶', () => {
+    expect(summarizeHistogram([[1, 1000], [20, 3]], [[1, 1000], [20, 98], [35, 4], [50, 1]]))
+      .toEqual({ count: 100, p95: 20, p99: 35 });
+    expect(() => summarizeHistogram([[1, 20]], [[1, 2]])).toThrow('重置');
+    expect(() => summarizeHistogram([[1, 20]], [])).toThrow('重置');
+  });
+});
+
+describe('稳态诊断', () => {
+  const start = { sampledAt: 500, network: { sentSnapshots: 300 }, process: { activeMs: 200 },
+    sync: { repairedFrames: 50, sentRepairedFrames: 40 } };
+  const end = { sampledAt: 1750, network: { sentSnapshots: 400 }, process: { activeMs: 1200 },
+    sync: { repairedFrames: 53, sentRepairedFrames: 42 } };
+  it('按实际采样间隔和服务端发送增量计算，不用累计值', () => {
+    expect(capacityDiagnostics(start, end)).toEqual({
+      sentSnapshots: 100, repairedFrames: 3, sentRepairedFrames: 2, fullRepairRatio: .02, eventLoopUtilization: .8,
+    });
+  });
+
+  it('两次修复均被丢弃，仅发送一帧普通快照，完整修复占比为零', () => {
+    expect(capacityDiagnostics(start, { ...end, network: { sentSnapshots: 301 },
+      sync: { repairedFrames: 52, sentRepairedFrames: 40 } })).toMatchObject({
+      sentSnapshots: 1, repairedFrames: 2, sentRepairedFrames: 0, fullRepairRatio: 0,
+    });
+  });
+
+  it('没有发送或缺少新字段时不虚报修复率和利用率', () => {
+    expect(capacityDiagnostics(start, start).fullRepairRatio).toBeNull();
+    expect(capacityDiagnostics(start, { ...end, sync: { repairedFrames: 53 } }).fullRepairRatio).toBeNull();
+    expect(capacityDiagnostics({ ...start, sync: { repairedFrames: 50 } }, end).fullRepairRatio).toBeNull();
+    const legacy = capacityDiagnostics({ ...start, network: {}, process: {} }, end);
+    expect(legacy.fullRepairRatio).toBeNull();
+    expect(legacy.eventLoopUtilization).toBeUndefined();
+  });
+
+  it('计数回退或已发送修复多于总发送、总修复时，拒绝该档比值', () => {
+    expect(capacityDiagnostics(start, { ...end, network: { sentSnapshots: 299 } }).fullRepairRatio).toBeNull();
+    expect(capacityDiagnostics(start, { ...end, network: { sentSnapshots: 301 } }).fullRepairRatio).toBeNull();
+    for (const sentRepairedFrames of [39, 44]) {
+      expect(capacityDiagnostics(start, { ...end, sync: { repairedFrames: 53, sentRepairedFrames } }).fullRepairRatio).toBeNull();
+    }
+  });
+
+  it('线程活跃度使用服务端时间差，回退的计数不作为有效样本', () => {
+    const before = { ...start, process: { activeMs: 200, elapsedMs: 300, workerActiveMs: { path: [100, 200] } },
+      network: { controlMessages: 10, controlWrites: 4 }, sync: { repairedFrames: 0, partialRepairs: 5 } };
+    const after = { ...end, process: { activeMs: 1200, elapsedMs: 1300, workerActiveMs: { path: [420, 100] } },
+      network: { controlMessages: 70, controlWrites: 9 }, sync: { repairedFrames: 0, partialRepairs: 12 } };
+    expect(capacityDiagnostics(before, after)).toMatchObject({ workerUtilization: { path: [.32, null] },
+      eventLoopUtilization: 1, controlMessages: 60, controlWrites: 5, partialRepairs: 7 });
   });
 });

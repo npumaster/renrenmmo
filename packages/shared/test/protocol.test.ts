@@ -5,10 +5,13 @@ import {
   AVATAR_MODELS,
   appearanceAvailable,
   BODY_TYPES,
+  compactSnapshotPlayers,
   decodeClientMsg,
   decodeServerMsg,
+  decodeSnapshot,
   defaultAppearance,
   encode,
+  encodeSnapshot,
   FACTIONS,
   MAP_LAYOUT_VERSION,
   MAX_CONTRACT_OFFER_ID,
@@ -16,9 +19,28 @@ import {
   MAX_TOKEN_LENGTH,
   MAX_TRADE_COUNT,
   sanitizeName,
+  snapshotByteLength,
 } from '../src/index';
 
 describe('protocol', () => {
+  it('压紧玩家段时保留本人、怪物、基线和相邻连接的字节', () => {
+    const frame = encodeSnapshot({ seq: 2, base: 1, time: 200,
+      entities: Array.from({ length: 9 }, (_, i) => [i + 1, 15, 20, 0, 80000]) });
+    const packet = new Uint8Array(frame.length * 3).fill(255);
+    const bytes = packet.subarray(frame.length, frame.length * 2);
+    bytes.set(frame);
+    const size = compactSnapshotPlayers(bytes, snapshotByteLength(7), new Set([3, 6]),
+      new Map([[3, [3, 15.12, 20.4, 2, 0]]]));
+    expect(size).toBe(snapshotByteLength(3));
+    const out = decodeSnapshot(bytes.subarray(0, size + frame.length - snapshotByteLength(7)))!;
+    expect(out).toMatchObject({ seq: 2, base: 1, time: 200 });
+    expect(out.entities.map(s => s[0])).toEqual([1, 3, 6, 8, 9]);
+    expect(out.entities[1]).toEqual([3, 15.12, 20.4, 2, 0]);
+    expect(out.entities[2]).toEqual([6, 15, 20, 0, 80000]);
+    expect(packet.subarray(0, frame.length).every(n => n === 255)).toBe(true);
+    expect(packet.subarray(frame.length * 2).every(n => n === 255)).toBe(true);
+  });
+
   it('键盘移动只接受真实标记，停步确认包含序号、采样时间和坐标', () => {
     const move = { t: 'moveTo', x: 8, z: 7, keyboard: true } as const;
     expect(decodeClientMsg(JSON.stringify({ ...move, duration: 1000, speed: 50 }))).toEqual(move);

@@ -28,6 +28,27 @@ function recorder() {
 }
 const profile = (characterId: number, faction: Faction = 'stonewatch') => ({ characterId, faction, appearance: defaultAppearance('male') });
 
+function delayedWorld() {
+  const planner = new SnapshotPlanner();
+  let pending: (() => void) | undefined;
+  const workers: WorldCompute = { hasPaths: false, pathCapacity: 0, submit() {}, sync: {
+    get status() { return pending ? 'busy' : 'idle'; },
+    run(input, done) {
+      const batch = planner.build(input);
+      pending = () => done(batch);
+    },
+  } };
+  return {
+    w: new World(emptyMap(), () => .5, undefined, workers),
+    release() {
+      const deliver = pending;
+      pending = undefined;
+      if (!deliver) throw new Error('没有等待投递的帧');
+      deliver();
+    },
+  };
+}
+
 describe('单世界同步', () => {
   it('格子中心涌入人群后，站在自己脚边的老邻居还能留下', () => {
     const planner = new SnapshotPlanner(), cols = Math.ceil(256 / AOI_CELL_SIZE);
@@ -97,6 +118,191 @@ describe('单世界同步', () => {
     expect(a.frames).toHaveLength(0);
     expect(b.frames[0].entities.map(s => s[0])).toEqual([self]);
     expect(b.frames[0].base).toBe(0);
+  });
+
+  it('采样后单向进出仅修补增量帧，同轮换人仍发完整帧', () => {
+    const planner = new SnapshotPlanner();
+    let release!: () => void;
+    const workers: WorldCompute = { hasPaths: false, pathCapacity: 0, submit() {},
+      sync: { status: 'idle', run(input, done) {
+        const batch = planner.build(input);
+        release = () => done(batch);
+      } } };
+    const w = new World(emptyMap(), () => .5, undefined, workers), a = recorder();
+    const at = { x: 70, z: 70 };
+    const self = w.join('观察者', a.conn, 0, at);
+    const other = w.join('离场者', { send() {} }, 0, at);
+    const step = (n: number) => { w.tick(n - 50); w.tick(n); };
+    step(100); release();
+    w.moveTo(other, 73, 70);
+    step(200);
+    w.leave(other);
+    const wolf = w.spawnMonster(97, 97);
+    release();
+    expect(a.frames[1].base).toBe(a.frames[0].seq);
+    expect(a.frames[1].entities.map(s => s[0])).toEqual([self, wolf]);
+    step(300); release();
+    step(400);
+    const newcomer = w.join('新人', { send() {} }, 401, at);
+    release();
+    expect(a.known.has(newcomer)).toBe(true);
+    expect(a.frames[3].base).toBe(a.frames[2].seq);
+    expect(w.syncStats.partialRepairs).toBe(2);
+    step(500); release();
+    step(600);
+    w.leave(newcomer);
+    const replacement = w.join('替换者', { send() {} }, 601, at);
+    release();
+    expect(a.frames[5].base).toBe(0);
+    expect(a.frames[5].entities.map(s => s[0])).toContain(replacement);
+    expect(w.syncStats.revisionRepairs).toBe(1);
+  });
+
+  it('名单重选后有玩家离开，仍能同步有效的新邻居并让下一帧核对名单', () => {
+    const planner = new SnapshotPlanner();
+    let release!: () => void;
+    const workers: WorldCompute = { hasPaths: false, pathCapacity: 0, submit() {},
+      sync: { status: 'idle', run(input, done) {
+        const batch = planner.build(input);
+        release = () => done(batch);
+      } } };
+    const w = new World(emptyMap(), () => .5, undefined, workers), a = recorder();
+    const at = { x: 70, z: 70 };
+    const id = w.join('观察者', a.conn, 0, at);
+    const departing = w.join('离场者', { send() {} }, 0, at);
+    for (let i = 1; i < MAX_VISIBLE_PLAYERS; i++) w.join('邻人', { send() {} }, 0, { x: 78, z: 70 });
+    const nearby = w.join('脚边', { send() {} }, 0, at);
+    expect(a.known.has(nearby)).toBe(false);
+    w.tick(50); w.tick(100);
+    w.leave(departing);
+    release();
+    expect(a.known.has(departing)).toBe(false);
+    expect(a.known.has(nearby)).toBe(true);
+    expect(a.frames[0].entities.map(s => s[0])).toContain(nearby);
+    expect(a.frames[0].entities).toHaveLength(MAX_VISIBLE_PLAYERS);
+    expect(a.frames[0].entities[0][0]).toBe(id);
+    w.tick(150); w.tick(200); release();
+    expect(a.frames[1].base).toBe(a.frames[0].seq);
+    expect(a.known.size).toBe(MAX_VISIBLE_PLAYERS + 1);
+    expect(w.syncStats.partialRepairs).toBeGreaterThan(0);
+  });
+
+  it('满员观察者跨格后只移除真正离场的人，空出名额后可重新接收跨格玩家', () => {
+    const w = new World(emptyMap()), a = recorder(), b = recorder();
+    const x = 2 * AOI_CELL_SIZE, z = 70;
+    const self = w.join('观察者', a.conn, 0, { x: x + 1, z });
+    const other = w.join('边缘', b.conn, 0, { x: x + 2 * AOI_CELL_SIZE - .1, z });
+    for (let i = 1; i < MAX_VISIBLE_PLAYERS; i++) w.join('邻人', { send() {} }, 0, { x: x + 2, z });
+    const drop = w.spawnDrop('potion', 1, x + 2, z + 5, 0);
+    expect(a.known.has(drop)).toBe(true);
+    expect(a.known.has(other)).toBe(true);
+    w.moveTo(other, x + 2 * AOI_CELL_SIZE + 1, z);
+    w.tick(50);
+    expect(a.known.has(other)).toBe(false);
+    expect(b.known.has(self)).toBe(false);
+    expect(b.known.has(drop)).toBe(false);
+    w.moveTo(other, x + 2 * AOI_CELL_SIZE - 1, z);
+    w.tick(100);
+    expect(a.known.has(other)).toBe(true);
+    expect(b.known.has(self)).toBe(true);
+    expect(b.known.has(drop)).toBe(true);
+    expect(a.known.size).toBe(MAX_VISIBLE_PLAYERS + 2);
+  });
+
+  it('密集区的空位留给近邻排名，不会先通知刚跨格的远处玩家再挤掉', () => {
+    const w = new World(emptyMap()), a = recorder(), conn = { send() {} };
+    const x = 2 * AOI_CELL_SIZE, z = 70;
+    const at = { x: x + 1, z };
+    w.join('观察者', a.conn, 0, at);
+    const leaving = w.join('旧邻居', conn, 0, at);
+    for (let i = 1; i < MAX_VISIBLE_PLAYERS; i++) w.join('邻人', conn, 0, at);
+    const nearby = w.join('新邻居', conn, 0, at);
+    const other = w.join('远处', conn, 0, { x: x + 2 * AOI_CELL_SIZE + .1, z });
+    w.leave(leaving);
+    w.moveTo(other, x + 2 * AOI_CELL_SIZE - 1, z);
+    w.tick(50);
+    expect(a.known.has(other)).toBe(false);
+    w.tick(100);
+    expect(a.known.has(nearby)).toBe(true);
+    expect(a.known.has(other)).toBe(false);
+    expect(a.known.size).toBe(MAX_VISIBLE_PLAYERS + 1);
+  });
+
+  it('跨格先移除最后一名旧邻居，同一步就能看到密集区首批玩家，不等后台投递', () => {
+    const { w, release } = delayedWorld(), a = recorder(), conn = { send() {} };
+    const x = 3 * AOI_CELL_SIZE, z = 70;
+    const self = w.join('观察者', a.conn, 0, { x: x - .1, z });
+    const old = w.join('旧邻居', conn, 0, { x: x - AOI_CELL_SIZE - 1, z });
+    for (let i = 0; i < MAX_VISIBLE_PLAYERS + 2; i++) w.join('新人', conn, 0, { x: x + AOI_CELL_SIZE + .1, z });
+    w.tick(50); w.tick(100);
+    expect(a.known).toEqual(new Set([self, old]));
+    a.controls.length = 0;
+    w.moveTo(self, x + 1, z);
+    w.tick(150);
+    expect(a.controls.filter(m => m.t === 'leave' || m.t === 'enter').map(m => m.t)).toEqual(['leave', 'enter']);
+    expect(a.known.has(old)).toBe(false);
+    expect(a.known.size).toBe(MAX_VISIBLE_PLAYERS + 1);
+    release();
+    expect(a.frames[0].entities).toHaveLength(MAX_VISIBLE_PLAYERS + 1);
+  });
+
+  it('跨出后原编号返回密集区并阵亡，延迟快照不能覆盖重新入场的血量和位置', () => {
+    const { w, release } = delayedWorld(), a = recorder(), conn = { send() {} };
+    const x = 4 * AOI_CELL_SIZE, z = 70;
+    w.join('观察者', a.conn, 0, { x: x - AOI_CELL_SIZE - .1, z });
+    const target = w.join('边缘', conn, 0, { x: x - .1, z }, 1, undefined, undefined, profile(2));
+    const enemy = w.join('敌人', conn, 0, { x: x - 1.4, z }, 100, undefined, undefined, profile(3, 'tidebound'));
+    for (let i = 0; i < MAX_VISIBLE_PLAYERS + 2; i++) w.join('邻居', conn, 0, { x: AOI_CELL_SIZE + 1, z });
+    w.tick(50); w.tick(100);
+    w.moveTo(target, x + .1, z);
+    w.tick(150);
+    expect(a.known.has(target)).toBe(false);
+    w.moveTo(target, x - 2, z);
+    w.tick(200); w.tick(250);
+    w.setTarget(enemy, target); w.tick(300);
+    expect(w.getPlayer(target)!.dead).toBe(true);
+    release();
+    const entries = a.controls.flatMap(m => m.t === 'enter' ? m.entities : []).filter(e => e.id === target);
+    expect(entries).toHaveLength(2);
+    const entry = entries[1];
+    expect(entry).toMatchObject({ hp: 0, state: STATE_DEAD });
+    expect(a.frames[0].entities.find(s => s[0] === target)).toEqual([target, entry.x, z, STATE_DEAD, 0]);
+    release();
+    expect(a.frames[1].entities.find(s => s[0] === target)).toEqual([target, entry.x, z, STATE_DEAD, 0]);
+  });
+
+  it('新邻居在投递时移动、下次采样前返回原位，增量仍补发一次原位', () => {
+    const { w, release } = delayedWorld(), a = recorder(), conn = { send() {} };
+    const at = { x: 70, z: 70 };
+    w.join('观察者', a.conn, 0, at);
+    for (let i = 0; i < MAX_VISIBLE_PLAYERS; i++) w.join('远处', conn, 0, { x: 78, z: 70 });
+    const other = w.join('脚边', conn, 0, at);
+    expect(a.known.has(other)).toBe(false);
+    w.tick(50); w.tick(100);
+    w.moveTo(other, 70.2, 70);
+    w.tick(150); release();
+    expect(a.frames[0].entities.find(s => s[0] === other)?.[1]).toBe(70.2);
+    w.moveTo(other, 70, 70);
+    w.tick(200); release();
+    expect(a.frames[1].base).toBe(a.frames[0].seq);
+    expect(a.frames[1].entities.find(s => s[0] === other)?.[1]).toBe(70);
+    w.tick(250); w.tick(300); release();
+    expect(a.frames[2].entities.some(s => s[0] === other)).toBe(false);
+  });
+
+  it('被慢连接拒绝的完整修复只计尝试，恢复后再独立建立关键帧', () => {
+    const { w, release } = delayedWorld(), a = recorder(), b = recorder();
+    const self = w.join('甲', a.conn, 0, { x: 70, z: 70 });
+    const other = w.join('乙', b.conn, 0, { x: 71, z: 70 });
+    w.tick(50); w.tick(100);
+    w.requestKeyframe(self); w.requestKeyframe(other);
+    a.socket.blocked = true;
+    release();
+    expect(w.syncStats).toMatchObject({ repairedFrames: 2, sentRepairedFrames: 1 });
+    a.socket.blocked = false;
+    w.tick(150); w.tick(200); release();
+    expect(a.frames[0].base).toBe(0);
+    expect(w.syncStats).toMatchObject({ repairedFrames: 2, sentRepairedFrames: 1 });
   });
 
   it('后台采样后怪物入场只换怪物段，保留玩家增量且下一轮重新同步怪物', () => {
@@ -226,6 +432,56 @@ describe('单世界同步', () => {
     release!();
     expect(a.frames.map(s => s.seq)).toEqual([1, 2]);
     expect(w.syncStats).toMatchObject({ busyFrames: 2, coalescedFrames: 1 });
+  });
+
+  it('一组阻塞时另一组仍按 10 Hz 投递，不消费另一组的怪物变更或跳过帧基线', () => {
+    const plans = [new SnapshotPlanner(), new SnapshotPlanner()];
+    const release: (() => void)[] = [];
+    const workers: WorldCompute = { hasPaths: false, pathCapacity: 0, submit() {},
+      sync: { status: 'idle', run(input, done) { done(plans[0].build(input)); } },
+      syncAlt: {
+        get status() { return release.length ? 'busy' : 'idle'; },
+        run(input, done) { release.push(() => done(plans[1].build(input))); },
+      } };
+    const w = new World(emptyMap(), () => .5, undefined, workers), a = recorder(), b = recorder();
+    const at = { x: 70, z: 70 };
+    const id = w.join('甲', a.conn, 0, at);
+    const other = w.join('乙', b.conn, 0, at);
+    const [odd, even] = id % 2 ? [a, b] : [b, a];
+    // 避开首个玩家在 97 ms 的错峰关键帧。
+    w.tick(1050);
+    const monster = w.spawnMonster(97, 97);
+    for (let now = 1100; now <= 1300; now += 50) w.tick(now);
+    expect(even.frames.map(f => f.time)).toEqual([1100, 1200, 1300]);
+    expect(even.frames[0].entities.map(e => e[0])).toEqual(expect.arrayContaining([id, other, monster]));
+    expect(odd.frames).toHaveLength(0);
+    release.shift()!();
+    expect(odd.frames[0].entities.map(e => e[0])).toContain(monster);
+    release.shift()!();
+    expect(odd.frames[1].entities.map(e => e[0])).toContain(monster);
+    expect(odd.frames[1].base).toBe(odd.frames[0].seq);
+    expect(w.syncStats).toMatchObject({ busyFrames: 2, coalescedFrames: 1 });
+  });
+
+  it('本人复活时清空两名邻居，即使人数差恰等于版本差也不能复用尸体快照', () => {
+    const planner = new SnapshotPlanner();
+    let release!: () => void;
+    const workers: WorldCompute = { hasPaths: false, pathCapacity: 0, submit() {},
+      sync: { status: 'idle', run(input, done) {
+        const batch = planner.build(input);
+        release = () => done(batch);
+      } } };
+    const w = new World(emptyMap(), () => .5, undefined, workers), a = recorder(), at = { x: 111.5, z: 111.5 };
+    const self = w.join('守卫', a.conn, 0, at, 1, undefined, undefined, profile(301));
+    w.join('邻人', { send() {} }, 0, at);
+    const enemy = w.join('对手', { send() {} }, 0, at, 100, undefined, undefined, profile(302, 'tidebound'));
+    w.setTarget(enemy, self); w.tick(50); w.tick(100);
+    expect(w.getPlayer(self)!.dead).toBe(true);
+    w.tick(50 + PLAYER_RESPAWN_MS);
+    release();
+    expect(a.frames[0].entities.map(s => s[0])).toEqual([self]);
+    expect(a.frames[0].entities[0][3]).not.toBe(STATE_DEAD);
+    expect(a.frames[0].time).toBe(50 + PLAYER_RESPAWN_MS);
   });
 
   it('后台刚选中的陌生人已用同一 id 回村时，旧帧的尸体不会覆盖新造型', () => {

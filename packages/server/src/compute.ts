@@ -10,11 +10,14 @@ export interface PathResult extends PathJob { path: Point[] | null }
 export const PATH_BATCH = 32;
 type PathDone = (batch: PathJob[], result: PathResult[] | null) => void;
 type SyncDone = (out: SyncBatch | null, more?: boolean) => void;
+type SyncResult = { batch: SyncBatch; elapsed: number };
+interface SyncChannel { readonly status: Status; run(input: SyncInput, done: SyncDone): void }
 type Status = 'idle' | 'busy' | 'offline';
 export interface WorldCompute {
   readonly pathCapacity: number;
   readonly hasPaths: boolean;
-  readonly sync?: { readonly status: Status; run(input: SyncInput, done: SyncDone): void };
+  readonly sync?: SyncChannel;
+  readonly syncAlt?: SyncChannel;
   submit(jobs: PathJob[], done: PathDone, valid?: (job: PathJob) => boolean): void;
 }
 
@@ -26,13 +29,14 @@ class Lane<I, O> {
   private retry?: NodeJS.Timeout;
 
   constructor(private readonly role: 'path' | 'sync', private readonly map?: GameMap,
-    private readonly shard = 0, private readonly count = 1) { this.start(); }
+    private readonly shard = 0, private readonly count = 1, private readonly stride = 1) { this.start(); }
 
   get status(): Status { return !this.worker ? 'offline' : this.done ? 'busy' : 'idle'; }
+  get activeMs(): number { return this.worker?.performance.eventLoopUtilization().active ?? 0; }
 
   private start(): void {
     const worker = new Worker(new URL('./worker.mjs', import.meta.url), {
-      workerData: { role: this.role, map: this.map, shard: this.shard, count: this.count },
+      workerData: { role: this.role, map: this.map, shard: this.shard, count: this.count, stride: this.stride },
     });
     this.worker = worker;
     worker.on('message', (result: O) => {
@@ -65,16 +69,61 @@ class Lane<I, O> {
   }
 }
 
+/** 两组采样和编码可以重叠，但投递必须共享主线程时间，按分片轮转。 */
+class Deliveries {
+  private readonly ready: ((limit: number) => number)[] = [];
+  private scheduled?: NodeJS.Immediate;
+  private stopped = false;
+  private perRecipient = 0;
+  nextTick = Infinity;
+  readonly compute = new Durations();
+  readonly roundTrip = new Durations();
+  readonly queue = new Durations();
+  readonly pack = new Durations();
+
+  enqueue(part: (limit: number) => number): void {
+    if (this.stopped) return;
+    this.ready.push(part);
+    this.scheduled ??= setImmediate(this.drain);
+  }
+
+  private readonly drain = () => {
+    let start = performance.now();
+    // 每轮先推进一个完整批次。若首批也按剩余时间缩小，持续高负载会让快照饿死。
+    const deadline = Math.min(start + 15, this.nextTick);
+    let limit = 256;
+    do {
+      const next = this.ready.shift()!;
+      const remaining = next(limit);
+      const end = performance.now();
+      if (remaining > 0) {
+        this.ready.push(next);
+        const cost = (end - start) / limit;
+        this.perRecipient = this.perRecipient ? this.perRecipient * .75 + cost * .25 : cost;
+      }
+      start = end;
+      limit = Math.min(256, Math.floor((deadline - start) / (this.perRecipient || .02)));
+    } while (this.ready.length && limit >= 64);
+    this.scheduled = this.ready.length && !this.stopped ? setImmediate(this.drain) : undefined;
+  };
+
+  close(): void {
+    this.stopped = true;
+    clearImmediate(this.scheduled);
+    this.ready.length = 0;
+  }
+}
+
 class SyncPool {
-  private readonly lanes: Lane<PackedFrame, SyncBatch>[];
+  private readonly lanes: Lane<PackedFrame, SyncResult>[];
   private readonly buffer = new FrameBuffer();
   private active = false;
-  private stopped = false;
-  private delivery?: NodeJS.Immediate;
 
-  constructor(count: number) {
-    this.lanes = Array.from({ length: count }, (_, shard) => new Lane('sync', undefined, shard, count));
+  constructor(count: number, private readonly deliveries: Deliveries, stride: number) {
+    this.lanes = Array.from({ length: count }, (_, shard) => new Lane('sync', undefined, shard, count, stride));
   }
+
+  get activeMs(): number[] { return this.lanes.map(lane => lane.activeMs); }
 
   get status(): Status {
     // 任一分片还在读取时，即使另一线程已退出也不能提前切到下一帧。
@@ -83,49 +132,37 @@ class SyncPool {
   }
 
   run(input: SyncInput, done: SyncDone): void {
+    if (this.status !== 'idle') throw new Error('同步分组尚未交付完成');
     this.active = true;
+    const start = performance.now();
     const frame = this.buffer.pack(input);
+    const sent = performance.now();
+    this.deliveries.pack.add(sent - start);
     let remaining = this.lanes.length;
-    // 多个分片常在同一次事件循环里同时返回。共用一个发送预算，给寻路、存档和模拟留出轮次。
-    const ready: SyncBatch[] = [];
-    let offset = 0;
-    const sendPart = () => {
-      const batch = ready[0];
-      if (!batch) {
-        this.active = false;
-        done(null, false);
-        return false;
+    for (const lane of this.lanes) lane.run(frame, result => {
+      const received = performance.now();
+      if (result) {
+        this.deliveries.compute.add(result.elapsed);
+        this.deliveries.roundTrip.add(received - sent);
       }
-      const end = Math.min(offset + 256, batch.recipients.length);
-      const part = offset === 0 && end === batch.recipients.length
-        ? batch : { ...batch, recipients: batch.recipients.slice(offset, end) };
-      offset = end;
-      if (offset === batch.recipients.length) {
-        ready.shift();
-        offset = 0;
-      }
-      this.active = remaining > 0 || ready.length > 0;
-      done(part, this.active);
-      return ready.length > 0 && !this.stopped;
-    };
-    const deliver = () => {
-      this.delivery = undefined;
-      // 第一批尚未用掉 15 ms 时可接续一批，避免每次都和整轮控制消息争抢事件循环。
-      const start = performance.now();
-      if (!sendPart()) return;
-      if (performance.now() - start < 15 && !sendPart()) return;
-      this.delivery = setImmediate(deliver);
-    };
-    for (const lane of this.lanes) lane.run(frame, batch => {
-      remaining--;
-      if (batch) ready.push(batch);
-      if (!this.delivery && (ready.length || !remaining)) this.delivery = setImmediate(deliver);
+      let offset = 0;
+      this.deliveries.enqueue(limit => {
+        const batch = result?.batch;
+        this.deliveries.queue.add(performance.now() - received);
+        const size = batch?.recipients.length ?? 0;
+        const end = Math.min(offset + limit, size);
+        const part = !batch || (offset === 0 && end === size)
+          ? batch : { ...batch, recipients: batch.recipients.slice(offset, end) };
+        offset = end;
+        if (end === size) remaining--;
+        this.active = remaining > 0;
+        if (part || !this.active) done(part ?? null, this.active);
+        return size - end;
+      });
     });
   }
 
   close(): void {
-    this.stopped = true;
-    clearImmediate(this.delivery);
     for (const lane of this.lanes) lane.close();
   }
 }
@@ -145,10 +182,15 @@ export class ComputePool implements WorldCompute {
   readonly pathQueue = new Durations();
   readonly pathCompute = new Durations();
   readonly pathRoundTrip = new Durations();
+  readonly deliveries = new Deliveries();
   readonly sync?: SyncPool;
-  constructor(map: GameMap, pathCount: number, syncCount: number, private readonly batchSize = PATH_BATCH) {
+  readonly syncAlt?: SyncPool;
+  constructor(map: GameMap, pathCount: number, syncCount: number, private readonly batchSize = PATH_BATCH, stagger = false) {
     this.paths = Array.from({ length: pathCount }, () => new Lane('path', map));
-    if (syncCount) this.sync = new SyncPool(syncCount);
+    if (stagger && syncCount >= 2) {
+      this.sync = new SyncPool(Math.ceil(syncCount / 2), this.deliveries, 2);
+      this.syncAlt = new SyncPool(Math.floor(syncCount / 2), this.deliveries, 2);
+    } else if (syncCount) this.sync = new SyncPool(syncCount, this.deliveries, 1);
   }
   get pathCapacity(): number {
     // 每个在线线程至多预留两批，避免快线程算完还要等下一个 50ms 模拟步。
@@ -156,6 +198,9 @@ export class ComputePool implements WorldCompute {
     return Math.max(0, slots * this.batchSize - this.waiting);
   }
   get hasPaths(): boolean { return this.paths.some(lane => lane.status !== 'offline'); }
+  get workerActiveMs() {
+    return { path: this.paths.map(lane => lane.activeMs), sync: this.sync?.activeMs ?? [], syncAlt: this.syncAlt?.activeMs ?? [] };
+  }
   submit(jobs: PathJob[], done: PathDone, valid?: (job: PathJob) => boolean): void {
     this.waiting += jobs.length;
     this.pending.push({ jobs, next: 0, done, valid, queuedAt: performance.now() });
@@ -192,5 +237,10 @@ export class ComputePool implements WorldCompute {
       }
     }
   }
-  close(): void { this.sync?.close(); for (const lane of this.paths) lane.close(); }
+  close(): void {
+    this.deliveries.close();
+    this.sync?.close();
+    this.syncAlt?.close();
+    for (const lane of this.paths) lane.close();
+  }
 }

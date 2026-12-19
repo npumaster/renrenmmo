@@ -5,6 +5,8 @@ export interface SyncActor {
   snap: SnapEntity;
   cell: number;
   player: boolean;
+  /** 上次投递曾用比采样更新的入场状态，本次即使回到原值也要重新对齐。 */
+  refresh?: boolean;
   viewer?: { revision: number; base: number; stable?: boolean; fullMonsters?: boolean; target: number; attacker: number; duel?: number };
 }
 export interface SyncInput { seq: number; time: number; cols: number; actors: SyncActor[] }
@@ -58,6 +60,10 @@ function include(list: Candidate[], actor: Candidate, id: number): void {
   list.push(actor);
 }
 
+export function snapshotChanged(old: SnapEntity | undefined, s: SnapEntity): boolean {
+  return !old || old[1] !== s[1] || old[2] !== s[2] || old[3] !== s[3] || old[4] !== s[4];
+}
+
 /** 只读一帧的世界。只在已提交的基线上生成增量，慢连接能独立切回关键帧。 */
 export class SnapshotPlanner {
   private prev = new Map<number, Candidate>();
@@ -68,7 +74,7 @@ export class SnapshotPlanner {
     const cells = new Map<number, Candidate[]>(), byId = new Map<number, Candidate>();
     for (const actor of actors) {
       const s = actor.snap, id = s[0], old = this.prev.get(id)?.snap;
-      const changed = !old || old[1] !== s[1] || old[2] !== s[2] || old[3] !== s[3] || old[4] !== s[4];
+      const changed = actor.refresh || snapshotChanged(old, s);
       const candidate = { snap: s, cell: actor.cell, player: actor.player, changed, knownBy: 0, includedBy: 0, score: 0 };
       byId.set(id, candidate);
       let cell = cells.get(actor.cell);

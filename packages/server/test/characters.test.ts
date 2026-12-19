@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { Client } from 'pg';
 import { defaultAppearance, bridgeById, villagePosition, DROP_LIFETIME_MS, generateMap, isWalkable, maxMana, playerMaxHp, readQuestState, SPAWN_RADIUS, Terrain, totalXpForLevel } from '@mmo/shared';
@@ -216,6 +216,47 @@ describe('CharacterStore', () => {
     expect((await store.load(1))?.quests).toEqual(expected);
     await store.flush();
     expect((await new CharacterStore(db).load(1))?.quests).toEqual(expected);
+  });
+
+  it('下线批次的法力、专注和宝石按角色对齐，周期状态不能改写已冻结的经验与任务', async () => {
+    const writes: unknown[][] = [];
+    const store = new CharacterStore({ async query(_sql, params) {
+      writes.push(params);
+      return { rows: [] };
+    } });
+    const quests = readQuestState({ xpRemainder: 123 }, 1);
+    store.markDirty(8, { ...state(1, 2, 70), xp: 9, quests, focus: 0, mana: 12.5, weaponGem: 'gem_blue_2' });
+    store.markDirty(3, { ...state(3, 4, 60), mana: undefined, xp: -1 });
+    const latest = { ...state(5, 6, 50), xp: 20, quests: readQuestState(undefined, 1), mana: 13.75 };
+    store.markVitals(8, latest);
+    await store.flushOnShutdown();
+    expect(writes).toHaveLength(1);
+    const [params] = writes;
+    expect(params[0]).toEqual([8, 3]);
+    expect(params[1]).toEqual([5, 3]);
+    expect(params[9]).toEqual([9, 0]);
+    expect(JSON.parse((params[10] as string[])[0])).toEqual(quests);
+    expect(params[12]).toEqual([13.75, 0]);
+    expect(params[15]).toEqual([0, 100]);
+    expect(params[16]).toEqual(['gem_blue_2', null]);
+  });
+
+  it('下线快照等到北京时间周一零点才写入时仍刷新周悬赏', async () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-20T23:59:59+08:00'));
+    try {
+      const quests = readQuestState(undefined, 1);
+      const store = new CharacterStore({ async query(_sql, params) {
+        const saved = JSON.parse((params[10] as string[])[0]);
+        expect(saved.weekly.week).toBe('2026-12-21');
+        expect(saved).toEqual(readQuestState(quests, 1));
+        return { rows: [] };
+      } });
+      store.markDirty(1, { ...state(1, 2, 70), quests });
+      clock.mockReturnValue(Date.parse('2026-12-21T00:00:00+08:00'));
+      await store.flush();
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it('读档与周期存档都按永久点、穿戴和主手宝石保留有效生命与小数法力', async () => {

@@ -5,8 +5,31 @@ import type { Connection } from './entity';
 
 const SNAPSHOT_DROP_BYTES = 1 << 20;
 const DISCONNECT_BYTES = 8 << 20;
+const TEXT_FRAME = { binary: false } as const;
+
 // 同一条广播发给很多玩家时只序列化一次。
-const encoded = new WeakMap<ServerMsg, { text: string; size: number }>();
+interface Encoded { text: string; size: number; publicChat: boolean }
+const encoded = new WeakMap<ServerMsg, Encoded>();
+
+// 同步广播时，只有前缀和本条消息都相同的收件人才能共享这一段。混合批次仍按原顺序拼接。
+interface ChatRun { text: string; packet?: Buffer }
+const chatRuns = new Map<Encoded, Map<ChatRun | undefined, ChatRun>>();
+function appendChat(prefix: ChatRun | undefined, message: Encoded): ChatRun {
+  let runs = chatRuns.get(message);
+  if (!runs) {
+    // 只在本轮事件循环中查找前缀。后续仅由尚未发送的连接保留各自需要的段。
+    if (!chatRuns.size) setImmediate(() => chatRuns.clear());
+    runs = new Map();
+    chatRuns.set(message, runs);
+  }
+  let run = runs.get(prefix);
+  if (!run) {
+    run = { text: prefix ? prefix.text + ',' + message.text : message.text };
+    runs.set(prefix, run);
+  }
+  return run;
+}
+
 const pendingFlushes = new Set<() => void>();
 let flushScheduled = false;
 const broadcasts = new Set<() => void>();
@@ -14,7 +37,6 @@ let broadcastTimer: NodeJS.Timeout | undefined;
 
 // 群聊和非回执的场景广播可随下一条控制消息或快照发出。无快照时最多聚合一个快照周期。
 function scheduleBroadcast(flush: () => void): void {
-  if (pendingFlushes.has(flush)) return;
   broadcasts.add(flush);
   broadcastTimer ??= setTimeout(() => {
     broadcastTimer = undefined;
@@ -43,7 +65,14 @@ function flushControls(): void {
   else flushScheduled = false;
 }
 
-export interface WireStats { bytes: number; skippedSnapshots: number; slowDisconnects: number }
+export interface WireStats {
+  bytes: number;
+  skippedSnapshots: number;
+  slowDisconnects: number;
+  sentSnapshots?: number;
+  controlWrites?: number;
+  controlMessages?: number;
+}
 
 export function createConnection(
   ws: Pick<WebSocket, 'readyState' | 'bufferedAmount' | 'terminate' | 'send'>,
@@ -53,17 +82,33 @@ export function createConnection(
   socket?: Pick<import('node:net').Socket, 'cork' | 'uncork'>,
 ): Connection {
   const pending: string[] = [];
+  let chatTail: ChatRun | undefined;
+  let count = 0;
   let queued = 0;
+  function recordControls(messages: number, bytes: number): void {
+    if (!stats) return;
+    stats.bytes += bytes;
+    stats.controlWrites = (stats.controlWrites ?? 0) + 1;
+    stats.controlMessages = (stats.controlMessages ?? 0) + messages;
+  }
   function flush(): void {
     // 快照会主动提前提交该连接的控制消息，删除已排队回调，避免重复占用发送额度。
     pendingFlushes.delete(flush);
     broadcasts.delete(flush);
     if (!pending.length) return;
     if (ws.readyState === WebSocket.OPEN) {
-      ws.send(pending.length === 1 ? pending[0] : '[' + pending.join(',') + ']');
-      if (stats) stats.bytes += queued + (pending.length === 1 ? 0 : pending.length + 1);
+      if (chatTail && pending.length === 1) {
+        // 公共群聊整批只编码一次 UTF-8；明确指定文本帧，不能让客户端当作二进制快照。
+        chatTail.packet ??= Buffer.from(count === 1 ? chatTail.text : '[' + chatTail.text + ']');
+        ws.send(chatTail.packet, TEXT_FRAME);
+      } else {
+        ws.send(count === 1 ? pending[0] : '[' + pending.join(',') + ']');
+      }
+      recordControls(count, queued + (count === 1 ? 0 : count + 1));
     }
     pending.length = 0;
+    chatTail = undefined;
+    count = 0;
     queued = 0;
   }
   function canSend(): boolean {
@@ -89,7 +134,10 @@ export function createConnection(
           return false;
         }
         ws.send(bytes);
-        if (stats) stats.bytes += bytes.byteLength;
+        if (stats) {
+          stats.bytes += bytes.byteLength;
+          stats.sentSnapshots = (stats.sentSnapshots ?? 0) + 1;
+        }
         return true;
       } finally {
         stream?.uncork();
@@ -103,21 +151,32 @@ export function createConnection(
       let data = encoded.get(msg);
       if (data === undefined) {
         const text = encode(msg);
-        data = { text, size: Buffer.byteLength(text) };
+        const publicChat = msg.t === 'chatMessage' && msg.requestId === undefined &&
+          (msg.channel === 'world' || msg.channel === 'alliance');
+        data = { text, size: Buffer.byteLength(text), publicChat };
         encoded.set(msg, data);
       }
       if (batchControls) {
-        pending.push(data.text);
+        if (data.publicChat) {
+          const run = appendChat(chatTail, data);
+          if (chatTail) pending[pending.length - 1] = run.text;
+          else pending.push(run.text);
+          chatTail = run;
+        } else {
+          chatTail = undefined;
+          pending.push(data.text);
+        }
+        count++;
         queued += data.size;
         if (queued >= 64 * 1024) flush();
-        else if ((msg.t === 'chatMessage' && msg.requestId === undefined && (msg.channel === 'world' || msg.channel === 'alliance')) ||
-          (socket && (msg.t === 'enter' || msg.t === 'leave' || msg.t === 'combatTarget' || msg.t === 'monsterTarget' ||
-            msg.t === 'threatState'))) {
-          scheduleBroadcast(flush);
+        else if (data.publicChat || (socket && (msg.t === 'enter' || msg.t === 'leave' || msg.t === 'combatTarget' ||
+          msg.t === 'monsterTarget' || msg.t === 'threatState'))) {
+          // 队列非空时已有广播或更早的普通调度，不必为每条群聊再次入队。
+          if (count === 1) scheduleBroadcast(flush);
         } else scheduleFlush(flush);
       } else {
         ws.send(data.text);
-        if (stats) stats.bytes += data.size;
+        recordControls(1, data.size);
       }
     },
   };

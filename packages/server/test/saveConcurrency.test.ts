@@ -1,5 +1,5 @@
 import { setImmediate } from 'node:timers/promises';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { CharacterStore } from '../src/characters';
 import type { LootTransfer } from '../src/pvpLoot';
 
@@ -27,12 +27,36 @@ describe('背包事务有界并行', () => {
     const writing = store.flush();
     expect(active).toBe(expected);
     expect(store.pendingLootCount).toBe(12);
+    expect(store.transferQueue.read().count).toBe(expected);
     pause.release();
     await writing;
     expect(peak).toBe(expected);
     expect(store.pendingCount).toBe(0);
+    expect(store.transferQueue.read().count).toBe(12);
     expect(store.transferWait.read().count).toBe(12);
     expect(store.transferWrite.read().count).toBe(12);
+  });
+
+  it('派发计时包含同角色的前序等待和失败重试，写入按次、确认按成功计时', async () => {
+    let now = 0, calls = 0;
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
+    try {
+      const store = new CharacterStore({ async query() {
+        now += 5;
+        if (++calls === 2) throw new Error('写入失败');
+        return receipt;
+      } });
+      for (let i = 0; i < 2; i++) store.queueLoot(1, state, inventory, () => {});
+      now = 10;
+      await expect(store.flush()).rejects.toThrow('写入失败');
+      now = 40;
+      await store.flush();
+      expect(store.transferQueue.histogram()).toEqual([[10, 1], [15, 1], [40, 1]]);
+      expect(store.transferWrite.histogram()).toEqual([[5, 3]]);
+      expect(store.transferWait.histogram()).toEqual([[15, 1], [45, 1]]);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it('同角色按序确认，空出的名额先让给其他角色，迟到的确认不清新快照或重试凭据', async () => {

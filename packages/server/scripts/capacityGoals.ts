@@ -1,3 +1,12 @@
+export const MAX_CAPACITY_COUNT = 4000;
+
+export function capacityLadder(limit: number): number[] {
+  if (!Number.isInteger(limit) || limit < 1 || limit > MAX_CAPACITY_COUNT) {
+    throw new Error(`请检查人数（1–${MAX_CAPACITY_COUNT}）。`);
+  }
+  return [...[50, 200, 500, 1000, 2000, 2500, 3000, 3500, 3750].filter(n => n < limit), limit];
+}
+
 interface ScenarioResult {
   scenario: string;
   count: number;
@@ -12,4 +21,76 @@ export function meetsScenarioGoal({ scenario, count, atRally, hits, pickups, pvp
   if (scenario === 'mixed') return hits > 0 && pickups > 0;
   const requiredPercent = scenario === 'battle' && count === 1000 ? 60 : 70;
   return atRally * 100 >= count * requiredPercent && (scenario !== 'battle' || pvpHits > 0);
+}
+
+type Histogram = [number, number][];
+interface Summary { count: number; p95: number; p99: number }
+
+/** 直方图是进程累计值。保留本档样本数，区分零毫秒和没有采样。 */
+export function summarizeHistogram(before: Histogram, after: Histogram): Summary {
+  const old = new Map(before);
+  let count = 0;
+  const samples = after.map(([ms, n]) => {
+    const delta = n - (old.get(ms) ?? 0);
+    if (delta < 0) throw new Error('测试期间服务统计重置');
+    old.delete(ms);
+    count += delta;
+    return [ms, delta] as const;
+  });
+  if (old.size) throw new Error('测试期间服务统计重置');
+  function percentile(fraction: number) {
+    let rank = Math.ceil(count * fraction);
+    if (!rank) return 0;
+    for (const [ms, n] of samples) if ((rank -= n) <= 0) return ms;
+    throw new Error('测试期间服务统计异常');
+  }
+  return { count, p95: percentile(.95), p99: percentile(.99) };
+}
+
+export function meetsPerformanceGoal(ok: boolean, hist: Record<string, Summary>, snapshotsPerPlayerSecond: number,
+  fullRepairRatio: number | null): boolean {
+  return ok && fullRepairRatio !== null && fullRepairRatio >= 0 && fullRepairRatio < .1 &&
+    ['tick', 'move', 'lag', 'syncWait', 'transferWait'].every(k => hist[k]?.count > 0) &&
+    hist.tick.p95 <= 20 && hist.tick.p99 <= 35 && hist.move.p95 <= 80 && hist.lag.p99 <= 25 &&
+    snapshotsPerPlayerSecond >= 9 && hist.syncWait.p95 <= 100 && hist.transferWait.p99 <= 500;
+}
+
+export interface Sample {
+  sampledAt: number;
+  network: { sentSnapshots?: number; controlWrites?: number; controlMessages?: number };
+  process: { activeMs?: number; elapsedMs?: number; workerActiveMs?: Record<string, number[]> };
+  sync: { repairedFrames: number; sentRepairedFrames?: number; partialRepairs?: number; revisionRepairs?: number;
+    invalidAdditions?: number; pinnedRepairs?: number };
+}
+
+export function capacityDiagnostics(start: Sample, end: Sample) {
+  const delta = (first?: number, last?: number) => first !== undefined && last !== undefined ? last - first : undefined;
+  const repairedFrames = end.sync.repairedFrames - start.sync.repairedFrames;
+  const sentRepairedFrames = delta(start.sync.sentRepairedFrames, end.sync.sentRepairedFrames);
+  const sentSnapshots = delta(start.network.sentSnapshots, end.network.sentSnapshots);
+  // 发送失败仍计入修复开销，但不能计入实际送出的完整修复占比。
+  const fullRepairRatio = sentSnapshots !== undefined && sentSnapshots > 0 && sentRepairedFrames !== undefined &&
+    sentRepairedFrames >= 0 && sentRepairedFrames <= sentSnapshots && sentRepairedFrames <= repairedFrames
+    ? sentRepairedFrames / sentSnapshots : null;
+  const activeMs = end.process.activeMs !== undefined && start.process.activeMs !== undefined
+    ? end.process.activeMs - start.process.activeMs : undefined;
+  const elapsedMs = end.process.elapsedMs !== undefined && start.process.elapsedMs !== undefined
+    ? end.process.elapsedMs - start.process.elapsedMs : end.sampledAt - start.sampledAt;
+  const workerUtilization = end.process.workerActiveMs && elapsedMs > 0
+    ? Object.fromEntries(Object.entries(end.process.workerActiveMs).map(([pool, times]) => [
+      pool, times.map((ms, i) => {
+        const before = start.process.workerActiveMs?.[pool]?.[i];
+        return before !== undefined && ms >= before ? Number(((ms - before) / elapsedMs).toFixed(3)) : null;
+      }),
+    ])) : undefined;
+  return {
+    repairedFrames, sentRepairedFrames, sentSnapshots, fullRepairRatio, workerUtilization,
+    controlWrites: delta(start.network.controlWrites, end.network.controlWrites),
+    controlMessages: delta(start.network.controlMessages, end.network.controlMessages),
+    partialRepairs: delta(start.sync.partialRepairs, end.sync.partialRepairs),
+    revisionRepairs: delta(start.sync.revisionRepairs, end.sync.revisionRepairs),
+    invalidAdditions: delta(start.sync.invalidAdditions, end.sync.invalidAdditions),
+    pinnedRepairs: delta(start.sync.pinnedRepairs, end.sync.pinnedRepairs),
+    eventLoopUtilization: activeMs !== undefined && activeMs >= 0 && elapsedMs > 0 ? activeMs / elapsedMs : undefined,
+  };
 }
