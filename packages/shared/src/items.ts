@@ -138,7 +138,7 @@ export interface ItemDef {
   readonly sparkBonus?: number;
   readonly staffWeapon?: StaffWeaponSpec;
   readonly armor?: number;
-  /** 仅在主动营火休息时每秒额外恢复的生命。 */
+  /** 本村或营火休息时每秒额外恢复的生命。 */
   readonly regen?: number;
   readonly heal?: number;
   readonly manaRestore?: number;
@@ -404,7 +404,7 @@ function defineItems(): Record<ItemId, ItemDef> {
       description: '拾荒者套装：3 件拾取半径 +2 米；5 件每拾取 6 次掉落获得 1 枚战技徽记和 5 金币。',
     });
   }
-  // 战士从二阶起每件提供 0.4 点主动休息加成，避免近战失血拖长连续练级。
+  // 战士从二阶起每件提供 0.4 点休息加成，避免近战失血拖长连续练级。
   const setArmor = [
     { set: 'pioneer', material: 'cloth', quality: 'common', tier: 1, parts: ['兜帽', '旅装', '护手', '长裤', '软靴'],
       armorTotal: 60, regen: 0.2, buy: [20, 35, 20, 30, 20], sell: [10, 15, 10, 12, 10] },

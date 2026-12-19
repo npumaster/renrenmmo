@@ -57,6 +57,12 @@ export interface SetRuntime {
   sundrakeReadyAt: number;
 }
 
+/** 休息只按整秒结算，百分之一点的余量不跨次保留。 */
+export interface RestRecovery {
+  nextHeal: number;
+  healRemainder?: number;
+}
+
 export interface Player extends EntityBase {
   attributes: AttributeAllocation;
   /** 只在进场、装备或永久点确认时重算；未确认的换装不能参与战斗。 */
@@ -92,6 +98,7 @@ export interface Player extends EntityBase {
   socket: import('@mmo/shared').WeaponSocket;
   publishedGem?: import('@mmo/shared').GemId;
   restAt?: Point;
+  villageRest?: RestRecovery;
   readonly kind: 'player';
   conn: Connection;
   readonly characterId: number;

@@ -200,7 +200,7 @@ const effectsByKey: Partial<Record<ArmorSeriesId, readonly SetEffectDef[]>> = {
   ],
   dawn: [
     { pieces: 2, name: '初显', text: '护甲 +15%。' },
-    { pieces: 4, name: '共鸣', text: '营火休息时生命回复 +4/秒。' },
+    { pieces: 4, name: '共鸣', text: '休息时生命回复 +4/秒。' },
     { pieces: 5, name: '觉醒', text: '守护誓言和神圣壁垒吸收量 +20%。' },
   ],
   dragonvow: [

@@ -579,8 +579,8 @@ export class World {
       reachable: (p, o) => this.pathfinder.lineOfSight(p.x, p.z, o.at.x, o.at.z),
       broadcast: msg => this.broadcastAll(msg),
       notice: text => this.broadcastAll(this.chat.systemNotice(text)),
-      rest: (p, object) => {
-        p.restAt = object ? { x: object.x, z: object.z } : undefined;
+      rest: (p, facing) => {
+        p.restAt = facing ? { x: facing.x, z: facing.z } : undefined;
         this.broadcastNear(p.id, { t: 'restPose', id: p.id, at: p.restAt ?? null });
       },
       transfer: (p, change, now, done) => {
@@ -853,6 +853,7 @@ export class World {
     if (!p) return;
     this.duels.interrupt(id, 'disconnected', now);
     // 顶号会直接替换连接，可能没有经过 disconnect。
+    this.interactions.endVillageRest(p);
     this.cancelTechnique(p, now);
     this.cancelReload(p);
     p.firearm.charge = 0;
@@ -1082,7 +1083,8 @@ export class World {
       this.rejectTarget(p, targetId);
       return false;
     }
-    this.interactions.cancel(p);
+    // WASD 停步会重发原目标。锁定本身只中断主动交互，不重置本村休息计时。
+    this.interactions.cancelAction(p);
     this.relics.cancel(p);
     this.setPlayerTarget(p, targetId);
     if (p.manualAttack !== manual) p.manualAttackUntil = 0;
@@ -1102,7 +1104,7 @@ export class World {
     if (direction) p.attackDirection = direction;
     if (p.targetId && !p.manualAttack) {
       // 右键选中的目标仍自动攻击；左键只尝试提前出手一次，不改变持续攻击状态。
-      this.interactions.cancel(p);
+      this.interactions.cancelAction(p);
       this.relics.cancel(p);
       this.playerAttack(p, now);
       return;
@@ -1110,7 +1112,7 @@ export class World {
     const wasHeld = p.manualAttackUntil > now;
     p.manualAttackUntil = now + MANUAL_ATTACK_TIMEOUT_MS;
     if (wasHeld) return;
-    this.interactions.cancel(p);
+    this.interactions.cancelAction(p);
     this.relics.cancel(p);
     if (p.targetId) this.playerAttack(p, now);
     else this.playerMissAttack(p, now);
@@ -1321,7 +1323,7 @@ export class World {
 
   private canHandleFirearm(p: Player, now: number): boolean {
     return p.classId === 'archer' && !p.dead && p.disconnectedUntil === null && isPistol(p.publishedEquipment)
-      && !p.motion && !p.mageCast && !p.restAt
+      && !p.motion && !p.mageCast
       && !this.interactions.busy(p.id) && now >= p.firearmBlockedUntil;
   }
 
@@ -1331,6 +1333,7 @@ export class World {
     const gun = p?.publishedEquipment.mainHand && ITEMS[p.publishedEquipment.mainHand].weapon;
     if (!p || p.lootWrites || !this.canHandleFirearm(p, now) || now < p.nextAttackAt
       || p.firearm.reloadUntil !== null || p.firearm.rounds >= (gun?.magazineSize ?? PISTOL_MAGAZINE_SIZE)) return false;
+    this.interactions.endVillageRest(p);
     p.firearm.reloadUntil = now + (gun?.reloadMs ?? PISTOL_RELOAD_MS);
     this.stats.reloadsStarted++;
     this.sendFirearmState(p);
@@ -1972,6 +1975,7 @@ export class World {
     const staffBonusRange = staffSpec(p.publishedEquipment)?.spellRange ?? 0;
     if (skill === 'manaFlow') {
       if (p.mana >= maxMana(p.classId, p.level, p.activePoints)) return reject('manaFull');
+      this.interactions.endVillageRest(p);
       p.profession.flow = { next: now + 1000, remaining: 5 };
       p.spellReadyAt = now + MAGE.globalCooldownMs;
       p.skillCooldowns[skill] = now + def.cooldownMs;
@@ -2926,6 +2930,7 @@ export class World {
     // 本帧的所有攻击结算后再检查到期，避免恰好第六秒命中时先松手再握紧。
     for (const p of this.players.values()) {
       if (p.combatStanceUntil !== undefined && p.combatStanceUntil <= now) this.setCombatStance(p, undefined);
+      this.interactions.tickVillageRest(p, now, this.villages);
     }
     this.duels.tick(now);
     this.relics.tick(now);
@@ -3485,6 +3490,8 @@ export class World {
     const reach = attackProfile(p.publishedEquipment, p.level).range + (target.kind === 'monster' ? target.combatRadius : 0);
     if (Math.hypot(target.x - p.x, target.z - p.z) > reach) return;
     if (!this.pathfinder.lineOfSight(p.x, p.z, target.x, target.z)) return;
+    // 通过射程、视线与冷却校验才算出手，起身通知要先于命中或落空。
+    this.interactions.endVillageRest(p);
     // 第三方出手先结束切磋，再施加本次破甲；结束时清理旧破甲不能吞掉外来攻击的效果。
     this.duels.beforeDamage(p, target, now);
     const pvpTarget = target.kind === 'player';
@@ -3575,6 +3582,7 @@ export class World {
     if ((staff || bow) && p.lootWrites) return;
     const interval = p.stats.interval * (p.battleFuryUntil > now ? BATTLE_FURY_INTERVAL_MULTIPLIER : 1) *
       (this.dragonBloodActive(p, now) ? SET_DRAGON_BLOOD_INTERVAL_MULTIPLIER : 1);
+    this.interactions.endVillageRest(p);
     p.nextAttackAt = now + interval;
     if (pistol && !dry) this.spendRound(p, now);
     this.broadcastMiss(p, interval, { ...p.attackDirection }, undefined, dry);

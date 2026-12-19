@@ -1653,7 +1653,7 @@ export class EntityView {
     }).catch(() => { /* 下载失败时仍显示读条，下一次采矿再加载。 */ });
   }
 
-  /** 服务器确认的营火状态驱动坐姿；移动和战斗可以立即抢占，不等待起身动画。 */
+  /** 服务器确认的休息状态驱动坐姿；移动和战斗可以立即抢占，不等待起身动画。 */
   setResting(resting: boolean, interrupted = false): void {
     if (resting && (this.dead || this.moving || this.punching)) return;
     if (this.resting === resting) return;

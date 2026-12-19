@@ -102,7 +102,7 @@ export interface CharacterInfo {
   motion?: CombatMotion;
   /** 进场时恢复装填进度，避免从头播放。 */
   reloadUntil?: number;
-  /** 服务端确认的营火朝向点；仅用于休息姿态，不参与移动。 */
+  /** 服务端确认的休息朝向点（村中心或营火），不参与移动。 */
   restAt?: Point;
   work?: WorkPose;
   /** 当前攻击目标仅用于战斗朝向；伤害仍由服务器判定。 */
