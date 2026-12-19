@@ -1,7 +1,7 @@
 import {
   forestWorldKey, HEARTH_BURN_MS, TIMBER_REGROW_MS, prepareForestry,
   CORE_VEIN_ID, MINING_MS, WORK_STANCE_RANGE, MINES, miningReward, mineWorldKey,
-  campHealPerSecond,
+  campHealPerSecond, protectedVillage,
   CHESTS,
   CHEST_OPEN_MS,
   CHEST_EXCLUSIVE_MS,
@@ -21,11 +21,11 @@ import type {
   CampAction, ForestryAction, ChestState,
   InteractionState,
   InteractionError,
-  WorldObject,
+  Point, Village, WorldObject,
   EnhanceProblem,
   ServerMsg,
 } from '@mmo/shared';
-import type { Player } from './entity';
+import type { Player, RestRecovery } from './entity';
 import type { LootStack, LootTransfer } from './pvpLoot';
 
 const CORE_WARNING_MS = 60_000;
@@ -41,16 +41,23 @@ export interface InteractionHost {
   broadcast(message: ServerMsg): void;
   transfer(p: Player, change: LootTransfer, now: number, done: (id: string, at: number) => void): void;
   drops(stacks: LootStack[], id: string, at: number): void;
-  rest(p: Player, object: WorldObject | null): void;
+  rest(p: Player, facing: Point | null): void;
   chestOpened?(p: Player): void;
 }
-interface Action {
+interface Action extends RestRecovery {
   p: Player;
   object: WorldObject;
   state: InteractionState;
-  nextHeal: number;
-  healRemainder?: number;
 }
+
+function recoverAtRest(p: Player, rest: RestRecovery, now: number): void {
+  if (now < rest.nextHeal) return;
+  const heal = Math.round(campHealPerSecond(p.maxHp, p.stats.campHealBonus) * 100) + (rest.healRemainder ?? 0);
+  p.hp = Math.min(p.maxHp, p.hp + Math.floor(heal / 100));
+  rest.healRemainder = heal % 100;
+  rest.nextHeal = now + 1000;
+}
+
 /** 场景物的同步状态机。所有落库工作都经宿主的事务队列完成。 */
 export class WorldInteractions {
   readonly forest = new Map<string, ChestState>();
@@ -104,10 +111,13 @@ export class WorldInteractions {
     if (this.sharedMines.has(state.id)) this.host.broadcast(message);
     else p.conn.send(message);
   }
+  private occupied(p: Player): boolean {
+    return !!(p.motion || p.mageCast || p.profession.sequence || p.firearm.reloadUntil !== null ||
+      p.queued || p.pathJobSeq !== null || this.host.blocked?.(p));
+  }
   private workProblem(p: Player, now: number): InteractionError | null {
     if (now - p.lastCombatAt < REGEN_DELAY_MS || now - p.lastPvpAt < PVP_DISCONNECT_MS) return 'combat';
-    if (p.motion || p.mageCast || p.profession.sequence || p.firearm.reloadUntil !== null ||
-        p.queued || p.pathJobSeq !== null || this.host.blocked?.(p)) return 'busy';
+    if (this.occupied(p)) return 'busy';
     return null;
   }
   private startMining(p: Player, object: WorldObject, now: number): boolean {
@@ -125,9 +135,9 @@ export class WorldInteractions {
     state.until = now + MINING_MS;
     map.set(object.id, state);
     this.publishMine(p, state);
-    this.host.work?.(p, object, now);
     const progress: InteractionState = { objectId: object.id, phase: 'mining', until: state.until };
-    this.actions.set(p.id, { p, object, state: progress, nextHeal: 0 });
+    this.beginAction({ p, object, state: progress, nextHeal: 0 });
+    this.host.work?.(p, object, now);
     p.conn.send({ t: 'interaction', state: { ...progress } });
     return true;
   }
@@ -176,7 +186,7 @@ export class WorldInteractions {
     const state:InteractionState = { objectId:object.id, until:now+MINING_MS,
       phase:job==='chop' ? 'chopping' : job==='split' ? 'splitting' : 'settling' };
     const action = {p,object,state,nextHeal:0};
-    this.actions.set(p.id,action);
+    this.beginAction(action);
     if (job==='light') {
       this.finishWork(action,job,preview,now);
       return true;
@@ -272,9 +282,16 @@ export class WorldInteractions {
     p.conn.send({ t: 'interactionError', reason });
     return false;
   }
-  private valid(p: Player, object: WorldObject, splitting = false): InteractionError | null {
+  private idleProblem(p: Player): InteractionError | null {
     if (p.dead || p.disconnectedUntil !== null) return 'dead';
-    if (p.lootWrites || p.moving || p.path || p.pendingTarget || p.targetId) return 'busy';
+    if (p.lootWrites || p.moving || p.path || p.pendingTarget) return 'busy';
+    return null;
+  }
+  private valid(p: Player, object: WorldObject, splitting = false): InteractionError | null {
+    const problem = this.idleProblem(p);
+    if (problem) return problem;
+    // 场景交互仍要求取消锁定；本村自动休息只看是否真的出手。
+    if (p.targetId) return 'busy';
     if (
       Math.hypot(p.x - object.at.x, p.z - object.at.z) > (object.mine || object.kind==='timber' || splitting ? WORK_STANCE_RANGE : INTERACTION_RANGE) ||
       !this.host.reachable(p, object)
@@ -305,7 +322,7 @@ export class WorldInteractions {
       phase: object.kind === 'chest' ? 'opening' : 'resting',
       until: object.kind === 'chest' ? now + CHEST_OPEN_MS : 0,
     };
-    this.actions.set(p.id, { p, object, state, nextHeal: now + 1000 });
+    this.beginAction({ p, object, state, nextHeal: now + 1000 });
     if (state.phase === 'resting') this.host.rest(p, object);
     p.conn.send({ t: 'interaction', state: { ...state } });
     return true;
@@ -314,7 +331,40 @@ export class WorldInteractions {
     const node=this.forest.get(object.id);
     return node?.phase==='cooldown' && node.until>now;
   }
+  private beginAction(action: Action): void {
+    this.endVillageRest(action.p);
+    this.actions.set(action.p.id, action);
+  }
+
+  /** 自动休息不占用场景操作条，也不能阻止玩家主动换弹或交互。 */
+  tickVillageRest(p: Player, now: number, villages: readonly Village[]): void {
+    if (p.hp >= p.maxHp || now - p.lastCombatAt < REGEN_DELAY_MS || this.idleProblem(p) ||
+        (!p.targetId && p.manualAttackUntil > now) || now < p.nextAttackAt || now < p.firearmBlockedUntil ||
+        now < p.spellReadyAt || p.trialId !== undefined || this.busy(p.id) || this.occupied(p)) {
+      return this.endVillageRest(p);
+    }
+    const home = protectedVillage(villages, p);
+    if (!home) return this.endVillageRest(p);
+    if (!p.villageRest) {
+      p.villageRest = { nextHeal: now + 1000 };
+      this.host.rest(p, home);
+    }
+    recoverAtRest(p, p.villageRest, now);
+    if (p.hp >= p.maxHp) this.endVillageRest(p);
+  }
+
+  endVillageRest(p: Player): void {
+    if (!p.villageRest) return;
+    p.villageRest = undefined;
+    this.host.rest(p, null);
+  }
+
   cancel(p: Player): void {
+    this.endVillageRest(p);
+    this.cancelAction(p);
+  }
+
+  cancelAction(p: Player): void {
     const action = this.actions.get(p.id);
     if (!action || action.state.phase === 'settling') return;
     this.actions.delete(p.id);
@@ -370,7 +420,7 @@ export class WorldInteractions {
     };
     p.runeOffer = offer;
     const state: InteractionState = { objectId: id, phase: 'settling', until: 0 };
-    this.actions.set(p.id, { p, object, state, nextHeal: 0 });
+    this.beginAction({ p, object, state, nextHeal: 0 });
     p.conn.send({ t: 'interaction', state });
     this.host.transfer(p, { kind: 'inventory' }, now, () => {
       this.actions.delete(p.id);
@@ -428,13 +478,7 @@ export class WorldInteractions {
           this.cancel(p);
           continue;
         }
-        if (now >= action.nextHeal) {
-          // 生命快照只发整数。零头按百分之一点累计，仅在本次休息期间有效。
-          const heal = Math.round(campHealPerSecond(p.maxHp, p.stats.campHealBonus) * 100) + (action.healRemainder ?? 0);
-          p.hp = Math.min(p.maxHp, p.hp + Math.floor(heal / 100));
-          action.healRemainder = heal % 100;
-          action.nextHeal = now + 1000;
-        }
+        recoverAtRest(p, action, now);
         if (p.hp >= p.maxHp) this.cancel(p);
         continue;
       }

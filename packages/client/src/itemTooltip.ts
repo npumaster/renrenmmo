@@ -206,7 +206,7 @@ export function buildItemTooltip(
     }
   }
   if (def.armor) stats.push({ label: '护甲', value: `+${Math.round(def.armor * (1 + bonus.armor))}` });
-  if (def.regen) stats.push({ label: '营火休息加成', value: `+${number(def.regen, 2)}/秒` });
+  if (def.regen) stats.push({ label: '休息加成', value: `+${number(def.regen, 2)}/秒` });
   if (def.sparkBonus) {
     stats.push({ label: '星火过载', value: `普攻造成伤害积 1 层，持续 ${SPARK_LIFETIME_MS / 1000} 秒。满 ${SPARK_MAX_STACKS} 层后下一次射击技能伤害 +${Math.round(def.sparkBonus * 100)}%` });
   }
@@ -257,7 +257,7 @@ export function buildItemTooltip(
           format: (value: number) => `${number(value)}%`, suffix: '%', lowerIsBetter: false,
         },
         {
-          label: '营火休息加成', before: before.campHealBonus, after: after.campHealBonus,
+          label: '休息加成', before: before.campHealBonus, after: after.campHealBonus,
           format: (value: number) => `${number(value, 2)}/秒`, suffix: '/秒', lowerIsBetter: false,
         },
       ];

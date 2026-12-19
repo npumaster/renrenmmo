@@ -803,7 +803,7 @@ export class InteractionView {
     return false;
   }
   progression(level: number): void {
-    this.forgePanel.progression(level);
+    this.forgePanel.progression(level, this.hud.militaryRank);
   }
   receive(state: InteractionState | null): void {
     if (state && state.objectId === this.selected?.id) this.lastUi = 0;

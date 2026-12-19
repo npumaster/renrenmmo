@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   emptyMap,
   defaultAppearance,
+  FACTIONS, REGEN_DELAY_MS, SAFE_ZONE_RADIUS, TICK_MS, villagePosition,
   playerMaxHp,
   totalXpForLevel,
   CHEST_OPEN_MS,
@@ -71,6 +72,164 @@ function join(
   });
   return { id, messages };
 }
+describe('本村自动休息', () => {
+  it.each(FACTIONS)('%s 走回本村圈内站定才开始休息，离村即停，敌方不享受回复', faction => {
+    const w = setup();
+    const { x, z } = villagePosition(w.map.size, faction);
+    const outside = x + SAFE_ZONE_RADIUS + .5, inside = outside - 2;
+    const a = join(w, outside, z, {}, 50, faction);
+    const enemy = join(w, inside, z, {}, 50, faction === 'stonewatch' ? 'tidebound' : 'stonewatch');
+    const p = w['players'].get(a.id)!;
+    w.tick(6000); w.tick(8000);
+    expect(p.hp).toBe(50);
+    expect(p.restAt).toBeUndefined();
+    expect(w.moveTo(a.id, inside, z, 8000)).toBe(true);
+    for (let now = 8050; now <= 9000; now += 50) {
+      w.tick(now);
+      if (p.moving) expect(p.restAt).toBeUndefined();
+    }
+    expect(p.restAt).toEqual({ x, z });
+    expect(w.interactions.busy(a.id)).toBe(false);
+    expect(enemy.messages).toContainEqual({ t: 'restPose', id: a.id, at: { x, z } });
+    w.tick(10000);
+    const healed = 50 + Math.floor(p.maxHp * .02);
+    expect(w.getVitals(a.id)?.hp).toBe(healed);
+    expect(w.moveTo(a.id, outside, z, 10000)).toBe(true);
+    expect(p.restAt).toBeUndefined();
+    for (let now = 10050; now <= 12000; now += 50) w.tick(now);
+    expect(p.hp).toBe(healed);
+    expect(w.getPlayer(enemy.id)!.hp).toBe(50);
+    expect(a.messages.filter(m => m.t === 'restPose')).toHaveLength(2);
+  });
+
+  it.each([false, true])('WASD 回村保留村外怪物锁定仍按时回血，停步重发不重置计时（手动出手：%s）', manual => {
+    const w = setup(), { x, z } = villagePosition(w.map.size, 'stonewatch');
+    const edge = x + SAFE_ZONE_RADIUS;
+    const { id, messages } = join(w, edge + .5, z + .5, {}, 30);
+    const monster = w.spawnMonster(edge + 12.5, z + .5);
+    const p = w['players'].get(id)!;
+    expect(w.setTarget(id, monster, 1, true, manual)).toBe(true);
+    expect(w.moveTo(id, edge - 3.5, z + .5, 0, true)).toBe(true);
+    for (let now = TICK_MS; now < 600; now += TICK_MS) w.tick(now);
+    expect(w.setTarget(id, monster, 2, true, manual, 600)).toBe(true);
+    for (let now = 600; now <= REGEN_DELAY_MS; now += TICK_MS) w.tick(now);
+    expect(p.restAt).toEqual({ x, z });
+    w.tick(REGEN_DELAY_MS + 900);
+    expect(w.setTarget(id, monster, 3, true, manual)).toBe(true);
+    w.attackInput(id, true, REGEN_DELAY_MS + 950);
+    w.tick(REGEN_DELAY_MS + 1000);
+    expect(p.hp).toBe(30 + Math.floor(p.maxHp * .02));
+    expect(p.targetId).toBe(monster);
+    expect(p.manualAttack).toBe(manual);
+    expect(messages.filter(m => m.t === 'restPose')).toHaveLength(1);
+  });
+
+  it('脱战满六秒才坐下，整秒回复，满血自动起身且不超过上限', () => {
+    const w = setup(), { x, z } = villagePosition(w.map.size, 'stonewatch');
+    const hp = playerMaxHp(10, 'adventurer') - 1;
+    const { id, messages } = join(w, x + 1, z, {}, hp);
+    w.tick(REGEN_DELAY_MS - 1);
+    expect(w.getPlayer(id)!.hp).toBe(hp);
+    expect(messages.some(m => m.t === 'restPose')).toBe(false);
+    w.tick(REGEN_DELAY_MS);
+    expect(messages).toContainEqual({ t: 'restPose', id, at: { x, z } });
+    w.tick(REGEN_DELAY_MS + 999);
+    expect(w.getPlayer(id)!.hp).toBe(hp);
+    w.tick(REGEN_DELAY_MS + 1000);
+    expect(w.getSaveState(id)!.hp).toBe(hp + 1);
+    w.tick(20000);
+    expect(messages.filter(m => m.t === 'restPose')).toEqual([
+      { t: 'restPose', id, at: { x, z } }, { t: 'restPose', id, at: null },
+    ]);
+  });
+
+  it('本村交战打断回复，断线和重新接管均不沿用旧计时', () => {
+    const w = setup(), { x, z } = villagePosition(w.map.size, 'stonewatch');
+    const { id, messages } = join(w, x, z, {}, 50);
+    const enemy = join(w, x + 1, z, {}, 100, 'tidebound');
+    const p = w['players'].get(id)!;
+    w.tick(6000);
+    expect(w.setTarget(id, enemy.id)).toBe(true);
+    expect(p.restAt).toBeDefined();
+    w.tick(6900);
+    expect(p.restAt).toBeUndefined();
+    const rise = messages.findIndex(m => m.t === 'restPose' && m.at === null);
+    expect(rise).toBeGreaterThanOrEqual(0);
+    expect(messages.findIndex(m => m.t === 'hit' && m.from === id)).toBeGreaterThan(rise);
+    w.setTarget(id, 0);
+    w.tick(12899);
+    expect(p.restAt).toBeUndefined();
+    w.tick(12900);
+    expect(p.restAt).toBeDefined();
+    w.disconnect(id, 13000);
+    w.tick(15000);
+    expect(p.restAt).toBeUndefined();
+    w.reconnect(id, { send() {} }, 15000);
+    w.tick(15000);
+    w.reconnect(id, { send() {} }, 15900);
+    w.tick(16000);
+    expect(p.hp).toBe(50);
+    w.tick(17000);
+    expect(p.hp).toBeGreaterThan(50);
+  });
+
+  it('手动锁定近处入侵者仍可休息，恰好到回血时间按下普攻则先出手', () => {
+    const w = setup(), { x, z } = villagePosition(w.map.size, 'stonewatch');
+    const { id } = join(w, x, z, {}, 50);
+    const enemy = join(w, x + 1, z, {}, 100, 'tidebound');
+    const p = w['players'].get(id)!;
+    expect(w.setTarget(id, enemy.id, 1, false, true)).toBe(true);
+    w.tick(6000);
+    w.tick(7000);
+    const hp = p.hp;
+    expect(hp).toBeGreaterThan(50);
+    w.attackInput(id, true, 8000);
+    expect(p.restAt).toBeUndefined();
+    expect(w.getPlayer(enemy.id)!.hp).toBeLessThan(100);
+    w.tick(8000);
+    expect(p.hp).toBe(hp);
+  });
+
+  it('换弹可以抢占自动休息，装填期间不回血', () => {
+    const w = setup(), { x, z } = villagePosition(w.map.size, 'stonewatch');
+    const id = w.join('游侠', { send() {} }, 0, { x, z }, 50, {}, null, {
+      characterId: 1, faction: 'stonewatch', appearance: defaultAppearance('male'), classId: 'archer',
+      xp: totalXpForLevel(10), equipment: { mainHand: 'pistol_1' },
+    });
+    const p = w['players'].get(id)!;
+    p.firearm.rounds = 2;
+    w.tick(6000);
+    expect(p.restAt).toBeDefined();
+    expect(w.reload(id, 6500)).toBe(true);
+    expect(p.restAt).toBeUndefined();
+    w.tick(7000);
+    expect(p.hp).toBe(50);
+    expect(p.restAt).toBeUndefined();
+    w.tick(10000);
+    expect(p.firearm.rounds).toBe(8);
+    expect(p.restAt).toBeDefined();
+  });
+
+  it('自动休息让位给主动营火，不能叠加两次回复', () => {
+    const map = emptyMap(), { x, z } = villagePosition(map.size, 'stonewatch');
+    const camp = { ...objects[1]!, x: x + 2, z, at: { x, z } };
+    const w = new World({ ...map, sites: { objects: [camp], props: [] } });
+    const { id } = join(w, x, z, {}, 50);
+    const p = w['players'].get(id)!;
+    w.tick(6000);
+    const monster = w.spawnMonster(x + SAFE_ZONE_RADIUS + 5, z);
+    expect(w.setTarget(id, monster)).toBe(true);
+    expect(w.interact(id, camp.id, 6400)).toBe(false);
+    expect(p.restAt).toEqual({ x, z });
+    w.setTarget(id, 0);
+    expect(w.interact(id, camp.id, 6500)).toBe(true);
+    w.tick(7000);
+    expect(p.hp).toBe(50);
+    w.tick(7500);
+    expect(p.restAt).toEqual({ x: x + 2, z });
+    expect(p.hp).toBe(50 + Math.floor(p.maxHp * .02));
+  });
+});
 describe('世界交互', () => {
   it('同时抢箱只能一人读条，成功后扣一把钥匙并产生持久化奖励', () => {
     const w = setup(),
@@ -134,10 +293,11 @@ describe('世界交互', () => {
     w.tick(20_000);
     expect(w.getPlayer(a.id)!.hp).toBe(after);
   });
-  it('装备和尉官四件的回复只在主动休息时生效，小数只在本次休息内累积', () => {
+  it.each(['营火', '本村'])('%s休息计入装备和尉官四件的回复，小数只在本次休息内累积', place => {
     const w = setup();
     w.military.ledger.restore({ totals: [{ id: 1, total: 3000, combat: 2120 }], results: [], open: [], recent: [] });
-    const id = w.join('骑士', { send() {} }, 0, { x: 60, z: 52 }, 10, {}, null, {
+    const pos = place === '营火' ? { x: 60, z: 52 } : villagePosition(w.map.size, 'stonewatch');
+    const id = w.join('骑士', { send() {} }, 0, pos, 10, {}, null, {
       characterId: 1, faction: 'stonewatch', appearance: defaultAppearance('male'), classId: 'knight',
       xp: totalXpForLevel(25), equipment: {
         head: 'mil_knight_3_head', chest: 'mil_knight_3_chest', hands: 'mil_knight_3_hands', legs: 'mil_knight_3_legs',
@@ -145,7 +305,7 @@ describe('世界交互', () => {
     });
     w.tick(20_000);
     expect(w.getPlayer(id)!.hp).toBe(10);
-    expect(w.interact(id, 'camp_test', 20_000)).toBe(true);
+    if (place === '营火') expect(w.interact(id, 'camp_test', 20_000)).toBe(true);
     const base = Math.floor(playerMaxHp(25, 'knight') * .02);
     // 四件各加 0.2 点，套装再加 4 点。第五秒刚好累计 24 点额外回复。
     for (let i = 1; i <= 5; i++) {
@@ -155,7 +315,8 @@ describe('世界交互', () => {
     w.tick(26_000);
     w.cancelInteraction(id);
     const before = w.getPlayer(id)!.hp;
-    expect(w.interact(id, 'camp_test', 30_000)).toBe(true);
+    if (place === '营火') expect(w.interact(id, 'camp_test', 30_000)).toBe(true);
+    else w.tick(30_000);
     w.tick(31_000);
     expect(w.getPlayer(id)!.hp).toBe(before + base + 4);
   });

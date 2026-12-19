@@ -140,7 +140,7 @@ export function itemNote(item: ItemId, enhance = 0, level = 1, classId?: Charact
     def.manaRestore && `恢复 ${def.manaRestore} 点法力 · 仅法师`,
     def.heal && `${item === 'bandage' ? '脱战站定后' : ''}恢复 ${def.heal} 点生命`,
     def.armor && `护甲 +${Math.round(def.armor * (1 + bonus.armor))}`,
-    def.regen && `营火休息时生命回复 +${def.regen}/秒`,
+    def.regen && `休息时生命回复 +${def.regen}/秒`,
     def.description,
   ].filter(Boolean).join(' · ');
 }

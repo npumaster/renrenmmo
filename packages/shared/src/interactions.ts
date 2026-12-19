@@ -7,7 +7,7 @@ export const CHEST_OPEN_MS = 3000;
 export const CHEST_EXCLUSIVE_MS = 30_000;
 export const CHEST_LOOT_LIFETIME_MS = 120_000;
 export const CAMP_HEAL_FRACTION = 0.02;
-/** 主动休息每秒的回复量。基础值先取整，装备加成保留到百分之一点。 */
+/** 本村和营火休息每秒的回复量。基础值先取整，装备加成保留到百分之一点。 */
 export function campHealPerSecond(maxHp: number, bonus: number): number {
   return Math.max(1, Math.floor(maxHp * CAMP_HEAL_FRACTION)) + Math.round(bonus * 100) / 100;
 }

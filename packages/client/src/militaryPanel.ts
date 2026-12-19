@@ -230,7 +230,7 @@ export class MilitaryPanel {
   private armory(): void {
     const rank = this.rank, role = this.role;
     const index = this.grade ?? MILITARY_GRADES.reduce((chosen, g, i) =>
-      rank !== undefined && rank >= g.rank && this.level >= g.level ? i : chosen, 0);
+      rank !== undefined && rank >= g.rank ? i : chosen, 0);
     const grade = MILITARY_GRADES[index]!, set = EQUIPMENT_SETS[CLASS_SETS[role][index]!];
     const item = set.items[this.slot], allowed = canEquip(role, this.level, item, rank);
     const selectGrade = node('select', 'uniform-select');
@@ -238,7 +238,7 @@ export class MilitaryPanel {
     selectGrade.disabled = this.pending !== undefined;
     CLASS_SETS[role].forEach((id, i) => {
       const def = EQUIPMENT_SETS[id];
-      const option = node('option', '', def.name + ' · ' + MILITARY_RANKS[def.requiredRank].name + '起 · ' + def.requiredLevel + '级');
+      const option = node('option', '', def.name + ' · ' + MILITARY_RANKS[def.requiredRank].name + '起');
       option.value = String(i);
       option.selected = i === index;
       selectGrade.append(option);
@@ -260,8 +260,7 @@ export class MilitaryPanel {
       node('div', 'military-note uniform-totals', [`全套护甲 ${set.armorTotal}`,
         ...totals.map(({ label, value }) => `${label} ${value}`)].join(' · ')));
     const form = node('div', 'uniform-form');
-    form.append(node('div', allowed ? 'uniform-ready' : 'level-warning',
-      grade.level + ' 级 · ' + rankRequirement(item, rank)));
+    form.append(node('div', allowed ? 'uniform-ready' : 'level-warning', rankRequirement(item, rank)));
     const parts = node('div', 'uniform-parts');
     for (const slot of SET_PIECE_SLOTS) {
       const part = set.items[slot];
@@ -322,8 +321,12 @@ export class MilitaryPanel {
     const cost = order && militaryQuote(item, original?.item);
     const result = order && craftMilitary({ bag: this.bag, merit: this.merit, classId: role, level: this.level, rank }, order);
     const materials = node('div', 'uniform-cost');
-    if (cost?.action === '改制') materials.append(node('b', '', '消耗原件 · 免费改制'));
-    else if (cost) {
+    if (cost?.action === '改制' && original) {
+      materials.append(node('b', '', '消耗原件 · 免费改制'));
+      const before = ITEMS[original.item].armor, after = ITEMS[item].armor;
+      if (source.value !== 'invalid' && before !== undefined && after !== undefined && before > after)
+        materials.append(node('strong', 'level-warning', `基础护甲：原件 ${before} → 新件 ${after}（降低 ${before - after}）`));
+    } else if (cost) {
       for (const [name, have, need] of [['钢锭', bagTotals(this.bag).military_steel ?? 0, cost.steel],
         ['功勋', this.merit, cost.merit], ['金币', this.bag.gold, cost.gold]] as const) {
         const line = node('span', have < need ? 'level-warning' : '', name + ' ' + have + '/' + need);
@@ -408,7 +411,7 @@ export class MilitaryPanel {
     const details = node('details', 'military-ranks');
     details.open = expanded;
     details.append(node('summary', '', '全部军衔与击杀规则'),
-      node('p', '', '军衔只看累计军功及其中的对战军功。角色升级不授衔，套装另有穿戴等级。'),
+      node('p', '', '军衔只看累计军功及其中的对战军功。角色升级不授衔。军装制作、升阶、改制和穿戴只看职业和军衔，不限角色等级。'),
       node('p', '', `同衔主攻击杀 +10，对手每高一衔多得 2，每低一衔少得 2，最低 4、最高 20。未授衔按比列兵低一衔计分。角色等级高出对手超过 ${MILITARY_LEVEL_GAP} 级时，击杀和助攻都不得分。`),
       node('p', '', '倒地前 15 秒内实扣伤害最高且达到对手生命上限 10% 的为主攻。对手需有反击或正在携货。复活后 30 秒不计，同一对手双向间隔 30 分钟，每日最多 2 次。'));
     MILITARY_RANKS.forEach((r, i) => {

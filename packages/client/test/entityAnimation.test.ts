@@ -1,6 +1,9 @@
+import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
-import { defaultAppearance, JUMP_AIRBORNE_FROM_MS, JUMP_AIRBORNE_UNTIL_MS, JUMP_HEIGHT, SKILLS } from '@mmo/shared';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { defaultAppearance, JUMP_AIRBORNE_FROM_MS, JUMP_AIRBORNE_UNTIL_MS, JUMP_HEIGHT, MONSTERS, MONSTER_AMBIENT, SKILLS } from '@mmo/shared';
+import { creatureLook } from '../src/creatureLooks';
 import { CharacterAssets, EntityView } from '../src/entities';
 import { BowEffects } from '../src/bowEffects';
 import { KeyboardMovement } from '../src/keyboardMovement';
@@ -77,6 +80,99 @@ function fixture(creature = false, skeleton?: THREE.Object3D) {
   }
   return { view, assets, bone, leg: shownLeg, current, advance };
 }
+
+describe('地面怪物按实际步幅行进', () => {
+  async function creature(kind: 'wolf' | 'bull' | 'mushroom' | 'demon' | 'slime', level: number) {
+    const look = creatureLook(kind, level);
+    const bytes = readFileSync(new URL(`../public/models/monster_${look.model ?? kind}.glb`, import.meta.url));
+    const { scene, animations } = await new GLTFLoader().register(parser => {
+      parser.loadTextureImage = async () => new THREE.Texture();
+      return { name: 'test-texture' };
+    }).parseAsync(Uint8Array.from(bytes).buffer, '');
+    const assets = new CharacterAssets();
+    vi.spyOn(assets, 'cachedCreature').mockReturnValue({ scene, animations, height: 1 });
+    const view = new EntityView({ id: 3, kind: 'monster', monsterKind: kind, level, name: '步态', hp: 1, maxHp: 1 },
+      false, assets, {});
+    views.push(view);
+    view.place(0, 0);
+    return view;
+  }
+
+  it.each([
+    ['wolf', 1], ['wolf', 3], ['bull', 10], ['bull', 12], ['mushroom', 9], ['demon', 19], ['demon', 28],
+  ] as const)('%s %i 级实物：行进一个周期的距离与支撑脚后划匹配', async (kind, level) => {
+    const view = await creature(kind, level);
+    const names = kind === 'bull' || kind === 'wolf' ? ['FFL', 'FFR', 'FFBL', 'FFBR'] : ['FootL', 'FootR'];
+    const feet = names.map(name => view.root.getObjectByName(name)!);
+    const scale = creatureLook(kind, level).scale;
+    for (const walk of [true, false]) {
+      const speed = MONSTERS[kind].speed * (walk ? MONSTER_AMBIENT[kind].speed : 1);
+      view.setPose(0, view.root.position.z, false);
+      view.update(.2);
+      view.setPose(0, view.root.position.z + speed / 60, true);
+      view.update(1 / 60);
+      const action = view['current']!;
+      expect(action.getClip().name).toBe(walk ? 'Walk' : 'Move');
+      const period = action.getClip().duration / action.getEffectiveTimeScale();
+      // 用真实骨骼独立反推每循环的最佳行程，不让步幅表与模型一起失配。
+      const n = 120, mixer = view['mixer']!;
+      mixer.stopAllAction();
+      action.reset().setEffectiveTimeScale(1).play();
+      const frames = Array.from({ length: n }, (_, i) => {
+        mixer.setTime(i * action.getClip().duration / n);
+        view.root.updateMatrixWorld(true);
+        return feet.map(foot => foot.getWorldPosition(new THREE.Vector3()));
+      });
+      let sum = 0, squared = 0;
+      for (let k = 0; k < feet.length; k++) {
+        const floor = Math.min(...frames.map(f => f[k]!.y));
+        for (let i = 0; i < n; i++) {
+          const v = (frames[(i+n-1)%n]![k]!.z - frames[(i+1)%n]![k]!.z) * n / 2;
+          if (frames[i]![k]!.y - floor < .022 * scale && v > .08 * scale) {
+            sum += v;
+            squared += v * v;
+          }
+        }
+      }
+      expect(sum).toBeGreaterThan(0);
+      expect(Math.abs(speed * period - squared / sum)).toBeLessThan(.025);
+    }
+  });
+
+  it('停包时不踏步，起跑和减速按支撑脚接续，重新放置不快进', async () => {
+    const view = await creature('bull', 10);
+    const step = (speed: number, dt: number) => {
+      view.setPose(0, view.root.position.z + speed * dt, true);
+      view.update(dt);
+      const a = view['current']!;
+      return a.time / a.getClip().duration;
+    };
+    const walk = step(1.92, .15);
+    expect(step(0, .1)).toBeCloseTo(walk);
+    const run = step(3.2, .1);
+    expect(view['current']).toBe(view['run']);
+    expect(run).toBeCloseTo((walk + .38 + .32 / (2.13 * .95)) % 1);
+    expect(step(1.92, .1)).toBeCloseTo((run + 1 - .38 + .192 / (1.39 * .95)) % 1);
+    expect(view['current']).toBe(view['walk']);
+    view.setPose(0, view.root.position.z - .01, false);
+    view.update(.2);
+    expect(view.root.rotation.y).toBeCloseTo(0);
+    view.place(0, 200);
+    expect(step(3.2, .01)).toBeCloseTo(.032 / (2.13 * .95));
+    expect(view['current']).toBe(view['run']);
+  });
+
+  it.each([['slime', 5], ['mushroom', 8]] as const)('%s 弹跳缓冲只作用于移动模型，停步后归零', async (kind, level) => {
+    const view = await creature(kind, level);
+    view.setPose(0, .32, true);
+    view.update(.16);
+    expect(view['model']!.position.z).toBeLessThan(-.02);
+    expect(view.root.position.z).toBe(.32);
+    view.setPose(0, .32, false);
+    view.update(.2);
+    expect(Math.abs(view['model']!.position.z)).toBe(0);
+  });
+});
 
 describe('角色单次动作衔接', () => {
   it('持弓起手时重复同步装备不打断，相同武器类型换弓、死亡和复位会取消待发的箭', () => {

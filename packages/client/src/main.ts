@@ -20,6 +20,7 @@ import { AuthAttempt } from './authState';
 import type { AuthInput, AuthMode } from './authState';
 import { loadItemAssets } from './drops';
 import type { CharacterEditor } from './characterEditor';
+import { ControlIntro } from './controlIntro';
 import { CharacterAssets } from './entities';
 import type { Game } from './game';
 import { GameMenu } from './gameMenu';
@@ -40,6 +41,8 @@ const authAttempt = new AuthAttempt();
 const creationRoot = document.getElementById('character-creation') as HTMLElement;
 const menu = new GameMenu(document.querySelector<HTMLDialogElement>('#game-menu')!);
 const hud = new Hud(document.getElementById('hud') as HTMLElement, document.getElementById('banner') as HTMLElement, menu);
+const controlIntro = new ControlIntro(document.querySelector<HTMLDialogElement>('#control-intro')!,
+  open => hud.setExternalPanel(open), controlMode => changeSettings({ controlMode }));
 const characters = new CharacterAssets();
 let settings = loadSettings();
 // 声音从登录页就准备着：浏览器要等用户点过、按过键才让出声，登录的那一下正好算数。
@@ -151,6 +154,7 @@ function returnToLogin(text?: string, name = '', tone: 'info' | 'error' = 'error
   const previous = connection;
   connection = null;
   previous?.close();
+  controlIntro.close();
   hud.chat.reset();
   game?.stop();
   game = null;
@@ -184,6 +188,7 @@ function enterWorld(): void {
   connection = net;
   let startupFailed = false;
   let loading = false;
+  let creating = false;
   const buffered: ServerMsg[] = [];
 
   function failStartup(error: unknown, explanation: string): void {
@@ -197,6 +202,7 @@ function enterWorld(): void {
   net.onMessage = (msg) => {
     if (connection !== net) return;
     if (msg.t === 'createCharacter') {
+      creating = !msg.reshape;
       void import('./characterEditor').then(({ CharacterEditor }) => {
         if (connection !== net) return;
         creator ??= new CharacterEditor(creationRoot, characters);
@@ -227,6 +233,8 @@ function enterWorld(): void {
       else if (loading && msg.t !== 'snap' && msg.t !== 'hit' && msg.t !== 'heal') buffered.push(msg);
       return;
     }
+    // 服务器确认新建成功后再登记，加载场景期间断线也能在下次入场继续确认。
+    if (creating) controlIntro.markNew(name);
     if (msg.chatVersion === CHAT_VERSION) hud.chat.start(name, request => net.send(request));
     else hud.chat.reset();
     show('resume');
@@ -249,6 +257,7 @@ function enterWorld(): void {
         buffered.length = 0;
         net.send({ t: 'syncReady' });
         auth.hide();
+        controlIntro.showIfPending(name);
       } catch (err) {
         failStartup(err, err instanceof WebGLContextError ? err.message : '游戏场景初始化失败，请重新进入。');
       }
@@ -260,6 +269,7 @@ function enterWorld(): void {
     if (connection !== net) return;
     connection = null;
     const entered = game !== null;
+    controlIntro.close();
     hud.chat.reset();
     game?.stop();
     game = null;

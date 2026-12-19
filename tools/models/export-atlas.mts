@@ -50,7 +50,8 @@ const classes = CHARACTER_CLASSES.map(id => ({
     return { id: key, name, items };
   }),
   sets: CLASS_SETS[id].map(key => {
-    const { name, items, requiredRank, requiredLevel, tier } = EQUIPMENT_SETS[key];
+    // 第二版图鉴要求套装与部件使用同一数字下限，1 表示从建角起即可按军衔穿戴。
+    const { name, items, requiredRank, requiredLevel = 1, tier } = EQUIPMENT_SETS[key];
     return { id: key, name, items, tier, requiredLevel, requiredRank, rank: MILITARY_RANKS[requiredRank].name };
   }),
 }));

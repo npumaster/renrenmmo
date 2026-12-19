@@ -9,10 +9,7 @@ assets=packages/client/dist/assets
 
 # 单独记录本版自己构建的文件，避免旧文件被每一版继续向后传递。硬链接不重复占用磁盘。
 cp -al "$release/$assets" "$release/built-assets"
-parents=("$(dirname "$release")")
-# 服务更名时新旧发布目录不同，仍需要保留旧目录中的前两版资源。
-if [[ -d "$current" && "$(dirname "$current")" != "${parents[0]}" ]]; then parents+=("$(dirname "$current")"); fi
-mapfile -t previous < <(find "${parents[@]}" -mindepth 1 -maxdepth 1 -type d ! -path "$release" ! -path "$current" | LC_ALL=C sort -r)
+mapfile -t previous < <(find "$(dirname "$release")" -mindepth 1 -maxdepth 1 -type d ! -path "$release" ! -path "$current" | LC_ALL=C sort -r)
 if [[ -d "$current" ]]; then previous=("$current" "${previous[@]}"); fi
 for old in "${previous[@]:0:$((keep - 1))}"; do
   source_assets="$old/built-assets"

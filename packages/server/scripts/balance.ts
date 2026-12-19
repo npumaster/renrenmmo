@@ -1,8 +1,10 @@
 import { printAttributeBalance } from './attributeBalance';
 import {
+  ARMOR_SERIES, CHARACTER_CLASSES, CLASS_NAMES, CLASS_SERIES, CLASS_SETS, EMPTY_ALLOCATION, EQUIPMENT_SETS,
+  combatStats, equipmentAttributes, playerMaxHp,
   INGOT_COSTS, MINES, ORE_PER_INGOT, ingotCost, MILITARY_GRADES, MILITARY_RANKS, STEEL_DROPS, SET_PIECE_SLOTS, ITEMS, MERIT_OFFERS, XP_SCALE, duplicateSeriesChance, equipmentDrop, rollMageWeaponDrop,
 } from '@mmo/shared';
-import type { CharacterClass, ItemId } from '@mmo/shared';
+import type { CharacterClass, Equipment, ItemId } from '@mmo/shared';
 import { encounter, expectedCost, regularDps, routeEconomy, simulate } from './growthModel';
 import type { Route } from './growthModel';
 import { fieldSummary } from './fieldGrowth';
@@ -91,9 +93,23 @@ console.table(routes.map(route => fieldSummary(route)));
 console.log('军装五件直接制作总价，升阶只补差价。护甲按战士、骑士、法师、游侠排列，未计职业和套装加成。');
 const pieces = SET_PIECE_SLOTS.length;
 console.table(MILITARY_GRADES.map(g => ({
-  军衔: MILITARY_RANKS[g.rank].name, 等级: g.level, 钢锭: pieces * g.steel,
-  功勋: pieces * g.merit, 金币: pieces * g.gold, 护甲: g.armor.join(' / '),
+  军衔: MILITARY_RANKS[g.rank].name, 累计军功: MILITARY_RANKS[g.rank].total, 其中对战军功: MILITARY_RANKS[g.rank].combat,
+  钢锭: pieces * g.steel, 功勋: pieces * g.merit, 金币: pieces * g.gold, 护甲: g.armor.join(' / '),
 })));
+console.log('1 级五件防具的理论承伤量：生命上限 × (1 + 实际护甲 / 100)，含职业与套装护甲，不计盾牌、强化、技能和逐击取整。');
+console.table(CHARACTER_CLASSES.map(role => {
+  function endurance(gear: Equipment) {
+    const hp = playerMaxHp(1, role, equipmentAttributes(role, EMPTY_ALLOCATION, gear));
+    const { armor } = combatStats(gear, {}, {}, role, 1);
+    return +(hp * (1 + armor / 100)).toFixed(2);
+  }
+  const series = CLASS_SERIES[role];
+  return { 职业: CLASS_NAMES[role], 一阶散件: endurance(ARMOR_SERIES[series[0]].items),
+    ...Object.fromEntries(CLASS_SETS[role].map(id => {
+      const set = EQUIPMENT_SETS[id];
+      return [MILITARY_RANKS[set.requiredRank].name, endurance(set.items)];
+    })) };
+}));
 console.log('标准路线各等级段的军用钢锭期望产出，按全部拾取计算。');
 console.table(STEEL_DROPS.map(({ min, max, chance, count }) => {
   const kills = base.kills.filter(level => level >= min && level <= max).length;

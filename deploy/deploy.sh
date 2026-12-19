@@ -11,8 +11,7 @@
 #   3. 把 /opt/renrenmmo/current 指向新版本，重启服务；
 #   4. 检查服务是否正常；普通更新失败时切回上一个版本。世界坐标或法力格式变化时保留兼容版本。
 #
-# 第一次运行时会创建 /etc/renrenmmo/env（数据库和 Redis 的连接信息、端口），
-# 内容取自仓库里的 packages/server/.env。之后要改配置就直接改这个文件，再重启服务。
+# 首次部署前准备 /etc/renrenmmo/env。部署只使用这份生产配置，不导入开发环境。
 #
 # 重启服务时在线的玩家会断线（位置和血量会先保存），怪物全部重新生成。
 
@@ -23,13 +22,6 @@ APP_DIR=/opt/renrenmmo
 ENV_DIR=/etc/renrenmmo
 ENV_FILE="$ENV_DIR/env"
 UNIT_FILE="/etc/systemd/system/$SERVICE.service"
-# 旧安装只用于首次迁移和失败回退；不能从开发配置覆盖线上连接信息。
-LEGACY_SERVICE=renrengame
-LEGACY_APP_DIR=/opt/renrengame
-LEGACY_ENV_FILE=/etc/renrengame/env
-# 第一次部署时写进配置文件的默认值。
-DEFAULT_PORT=5173
-DEFAULT_HOST=::1
 KEEP_RELEASES=3
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -67,56 +59,40 @@ install -d -m 700 "$ENV_DIR"
 exec 9>"$ENV_DIR/deploy.lock"
 flock -n 9 || die "另一个部署正在执行。"
 
-legacy_current="$(readlink -f "$LEGACY_APP_DIR/current" 2>/dev/null || true)"
-migrating=0
-legacy_active=0
-legacy_enabled=0
-if [ ! -e "$APP_DIR/current" ] && [ ! -L "$APP_DIR/current" ] && [ -d "$legacy_current" ]; then
-  migrating=1
-fi
-if systemctl is-active --quiet "$LEGACY_SERVICE"; then
-  legacy_active=1
-  [ "$migrating" = 1 ] || die "旧服务 $LEGACY_SERVICE 仍在运行，请先确认两个安装的状态。"
-  systemctl is-active --quiet "$SERVICE" && die "新旧服务同时运行，不能自动迁移。"
-fi
-if systemctl is-enabled --quiet "$LEGACY_SERVICE"; then legacy_enabled=1; fi
+[ -f "$ENV_FILE" ] || die "请先准备生产配置 $ENV_FILE，不能使用开发配置代替。"
+# 与备份脚本一样按配置文件解析引号和重复键，只把健康检查用的地址和端口传给 shell。
+endpoint="$(node --input-type=module - "$ENV_FILE" <<'JS'
+import { readFileSync } from 'node:fs';
+import { parseEnv } from 'node:util';
 
-if [ "$migrating" = 1 ]; then
-  [ -f "$LEGACY_ENV_FILE" ] || die "旧安装缺少线上配置 $LEGACY_ENV_FILE，不能使用开发配置代替。"
-  if [ -f "$ENV_FILE" ]; then
-    cmp -s "$LEGACY_ENV_FILE" "$ENV_FILE" || die "新旧线上配置不一致，请核对后再迁移。"
-  else
-    install -m 600 "$LEGACY_ENV_FILE" "$ENV_FILE"
-  fi
-  say "迁移旧安装：沿用原有线上配置，构建完成后切换服务。"
-fi
-
-if [ ! -f "$ENV_FILE" ]; then
-  source_env="$REPO_DIR/packages/server/.env"
-  [ -f "$source_env" ] || die "没有 $ENV_FILE，也没有 $source_env 可以用来生成它。"
-  install -d -m 700 "$ENV_DIR"
-  (
-    umask 077
-    {
-      echo "# renrenmmo 线上服务的配置。改完之后执行 systemctl restart $SERVICE 生效。"
-      grep -E '^(DATABASE_URL|REDIS_URL|MAP_SEED|MAX_PLAYERS|PATH_WORKERS|PATH_BATCH_SIZE|SYNC_WORKER|SYNC_PIPELINE|SAVE_CONCURRENCY)=' "$source_env"
-      echo "PORT=$DEFAULT_PORT"
-      echo "# 只监听本机，外面的访问都经过前面的代理（HTTPS）。"
-      echo "HOST=$DEFAULT_HOST"
-    } > "$ENV_FILE"
-  )
-  grep -q '^DATABASE_URL=' "$ENV_FILE" && grep -q '^REDIS_URL=' "$ENV_FILE" \
-    || { rm -f "$ENV_FILE"; die "$source_env 里缺少 DATABASE_URL 或 REDIS_URL。"; }
-  say "创建了 $ENV_FILE（只有 root 能读）。"
-fi
-
-env_value() { grep -E "^$1=" "$ENV_FILE" | tail -n 1 | cut -d= -f2-; }
-port="$(env_value PORT)"; port="${port:-8080}"
-host="$(env_value HOST)"; host="${host:-127.0.0.1}"
+function invalid(message) {
+  console.error(`[deploy] 失败：生产配置${message}。`);
+  process.exit(1);
+}
+// 防止等号后只有空格时，解析器把下一行当成当前值。
+const config = parseEnv(readFileSync(process.argv[2], 'utf8').replace(/[ \t]+$/gm, ''));
+for (const key of ['DATABASE_URL', 'REDIS_URL', 'HOST', 'PORT']) {
+  if (!config[key]?.trim()) invalid(`缺少 ${key} 或值为空`);
+}
+const { HOST, PORT } = config;
+if (/\s/.test(HOST)) invalid('中的 HOST 不能含空白');
+if (!/^\d+$/.test(PORT) || Number(PORT) < 1 || Number(PORT) > 65535) invalid('中的 PORT 必须是 1–65535 的整数');
+console.log(HOST, Number(PORT));
+JS
+)"
+read -r host port <<< "$endpoint"
 case "$host" in *:*) health_url="http://[$host]:$port/stats" ;; *) health_url="http://$host:$port/stats" ;; esac
 
-# 服务还没在跑、端口却被别的程序占着（比如开发服务器），启动一定会失败，提前说清楚。
-if ! systemctl is-active --quiet "$SERVICE" && [ "$legacy_active" = 0 ] && [ -n "$(ss -ltnH "sport = :$port")" ]; then
+# 不能把损坏的发布链接当成首次安装，否则会跳过存档兼容检查。
+rollback_target=""
+if [ -e "$APP_DIR/current" ] || [ -L "$APP_DIR/current" ]; then
+  rollback_target="$(readlink -e "$APP_DIR/current")" || die "当前发布链接失效，请先核对 $APP_DIR/current。"
+  [ -d "$rollback_target" ] && [ "$(dirname "$rollback_target")" = "$APP_DIR/releases" ] \
+    || die "当前发布目录必须位于 $APP_DIR/releases 下。"
+fi
+if systemctl is-active --quiet "$SERVICE"; then
+  [ -n "$rollback_target" ] || die "服务正在运行但缺少 $APP_DIR/current，请先核对当前发布。"
+elif [ -n "$(ss -ltnH "sport = :$port")" ]; then
   die "端口 $port 已经被别的程序占用（开发服务器还开着？）。先把它停掉，或者改 $ENV_FILE 里的 PORT。"
 fi
 
@@ -129,16 +105,14 @@ install -d -m 755 "$APP_DIR" "$APP_DIR/releases" "$release"
 discard_release=1
 switched=0
 incompatible_migration=""
-previous="$(readlink -f "$APP_DIR/current" 2>/dev/null || true)"
 switch_to() {
   ln -sfn "$1" "$APP_DIR/current.new"
   mv -T "$APP_DIR/current.new" "$APP_DIR/current"
 }
 healthy() {
-  local service="${1:-$SERVICE}"
   for _ in $(seq 1 30); do
     sleep 1
-    systemctl is-active --quiet "$service" || continue
+    systemctl is-active --quiet "$SERVICE" || continue
     curl -fsS -m 2 -o /dev/null "$health_url" 2>/dev/null && return 0
   done
   return 1
@@ -160,16 +134,8 @@ cleanup() {
       say "无法停止新服务，已保留新目录，请检查 systemd 状态。"
       exit "$status"
     fi
-    if [ "$migrating" = 1 ]; then
-      systemctl disable --quiet "$SERVICE"
-      rm -f "$APP_DIR/current"
-      if [ "$legacy_enabled" = 1 ]; then systemctl enable --quiet "$LEGACY_SERVICE"; fi
-      if [ "$legacy_active" = 1 ]; then
-        systemctl start "$LEGACY_SERVICE"
-        healthy "$LEGACY_SERVICE" && say "旧服务已恢复。" || say "旧服务恢复失败，请检查日志。"
-      fi
-    elif [ -n "$previous" ] && [ -d "$previous" ]; then
-      if ! switch_to "$previous"; then
+    if [ -n "$rollback_target" ] && [ -d "$rollback_target" ]; then
+      if ! switch_to "$rollback_target"; then
         say "无法恢复旧版本链接，已保留新目录，请检查目录权限。"
         exit "$status"
       fi
@@ -189,8 +155,6 @@ trap 'exit 143' TERM
 
 git -C "$REPO_DIR" archive --format=tar "$commit" | tar -x -C "$release"
 echo "$commit" > "$release/REVISION"
-rollback_target="$previous"
-if [ "$migrating" = 1 ]; then rollback_target="$legacy_current"; fi
 # 游戏内容有变动时检查小版本号。同一提交、回退到祖先提交和单独补记上线时间沿用原版本号。
 # 经明确确认的同版本更新可单次设置 RENRENMMO_ALLOW_SAME_VERSION=1，其他发布检查照常执行。
 version_file=packages/shared/src/constants.ts
@@ -316,9 +280,7 @@ say "安装依赖、检查、构建…"
   quiet pnpm build || die "客户端构建失败。"
 )
 [ -f "$release/packages/client/dist/index.html" ] || die "构建没有产出 index.html。"
-asset_previous="$previous"
-if [ "$migrating" = 1 ]; then asset_previous="$legacy_current"; fi
-bash "$REPO_DIR/deploy/retain-client-assets.sh" "$release" "$KEEP_RELEASES" "$asset_previous"
+bash "$REPO_DIR/deploy/retain-client-assets.sh" "$release" "$KEEP_RELEASES" "$rollback_target"
 
 # ---- systemd 服务 ----
 
@@ -375,8 +337,7 @@ check_old_saves() {
 
 # 旧服关停时写库失败仍会退出。首次切换前跨两个自动存档周期检查，不能靠重启清除积压。
 old_running=0
-if [ -n "$incompatible_migration" ] &&
-   { systemctl is-active --quiet "$SERVICE" || [ "$legacy_active" = 1 ]; }; then
+if [ -n "$incompatible_migration" ] && systemctl is-active --quiet "$SERVICE"; then
   old_running=1
   say "检查旧服存档是否已经写入…"
   for round in 1 2 3; do
@@ -412,14 +373,9 @@ fi
 switch_to "$release"
 switched=1
 systemctl enable --quiet "$SERVICE"
-if [ "$legacy_active" = 1 ]; then systemctl stop "$LEGACY_SERVICE"; fi
 systemctl restart "$SERVICE"
 
 if healthy; then
-  if [ "$migrating" = 1 ]; then
-    if [ "$legacy_enabled" = 1 ]; then systemctl disable --quiet "$LEGACY_SERVICE"; fi
-    say "已停用旧服务的开机启动；旧目录和配置保留作迁移备份。"
-  fi
   discard_release=0
   switched=0
   say "服务正常：$(curl -fsS -m 2 "$health_url")"

@@ -31,7 +31,7 @@ function setup({ total = 880, level = 25, gear = {}, slots = [], far = false }:
 }
 
 describe('战团导师和军装存档', () => {
-  it('四职业分别在七档最低等级和军衔下制作并穿齐五件，费用和激活档位与重连后一致', () => {
+  it('四职业 1 级达到各档最低军衔即可制作并穿齐五件，费用和激活档位与重连后一致', () => {
     for (const role of CHARACTER_CLASSES) for (const grade of MILITARY_GRADES) {
       const world = new World(emptyMap(256), () => .99);
       const total = MILITARY_RANKS[grade.rank].total;
@@ -41,9 +41,10 @@ describe('战团导师和军装存档', () => {
       const id = world.join('军装试制', conn, 0, mentorPosition(world.map.size, 'stonewatch'), undefined,
         { gold: grade.gold * 5, military_steel: grade.steel * 5 }, null, {
           characterId: 5, appearance: defaultAppearance('male'), classId: role, faction: 'stonewatch',
-          xp: totalXpForLevel(grade.level), assets: { ...newVillageAssets(), merit: grade.merit * 5, earned: 500 },
+          xp: 0, assets: { ...newVillageAssets(), merit: grade.merit * 5, earned: 500 },
         });
       const p = world['players'].get(id)!;
+      expect(p.publishedLevel).toBe(1);
       expect(p.military?.rank).toBe(grade.rank);
       for (const [i, slot] of SET_PIECE_SLOTS.entries()) {
         const item = gear[slot], requestId = i + 1;
@@ -55,10 +56,13 @@ describe('战团导师和军装存档', () => {
       }
       expect(bagTotals(p.bag)).toEqual({});
       expect(p.publishedMerit).toEqual({ balance: 0, earned: 500 });
+      const { armor } = p.stats;
       messages.length = 0;
       world.reconnect(id, { send: conn.send }, 12000);
       expect(messages.find(m => m.t === 'inv')).toMatchObject({ equipment: gear, gold: 0 });
       expect(messages.find(m => m.t === 'militaryStatus')).toMatchObject({ status: { total, rank: grade.rank } });
+      expect(p.stats.armor).toBe(armor);
+      expect(activeSetBonuses(p.publishedEquipment)).toEqual([2, 4, 5].map(pieces => ({ set, pieces })));
     }
   });
 
@@ -92,61 +96,78 @@ describe('战团导师和军装存档', () => {
     expect(s.player.publishedEquipment.head).toBe(craft.item);
   });
 
-  it('未达军衔的单件不能穿戴，不能靠未确认等级、改制或离开导师绕过门槛', () => {
-    const slots: BagStack[] = [{ item: craft.item, count: 1 }, { item: 'dragonspawn_head', count: 1, enhance: 5, affixes: [rune] }];
-    for (const config of [{ total: 879 }, { level: 24 }, { level: 14 }]) {
-      const s = setup({ ...config, slots });
-      s.player.level = 30;
-      expect(s.world.equip(s.id, craft.item, 0, 1)).toBe(false);
-      expect(s.messages.at(-1)).toMatchObject({ t: 'equipError', requestId: 1 });
-      s.world.militaryCraft(s.id, { ...craft, source: militarySource(slots[1], 1) }, 10000);
-      expect(s.messages.at(-1)).toMatchObject({ t: 'militaryCraftResult', ok: false });
-      expect(s.transfers).toHaveLength(0);
-      if (config.total) expect(s.world.equip(s.id, 'dragonspawn_head', 1, 2)).toBe(true);
+  it.each([
+    { total: 879, item: craft.item, series: 'dragonspawn_head', lower: 'mil_adventurer_1_head', reason: '少校' },
+    { total: 3000, item: 'mil_mage_4_head', series: 'sundrake_head', lower: 'mil_mage_1_head', reason: '职业' },
+  ] as const)('满级也不能绕过 $reason 要求穿戴、制作、改制或升阶 $item', ({ total, item, series, lower, reason }) => {
+    const slots: BagStack[] = [{ item, count: 1 }, { item: series, count: 1, enhance: 5, affixes: [rune] },
+      { item: lower, count: 1 }, { item: 'military_steel', count: 6 }];
+    const s = setup({ level: 30, total, slots });
+    expect(s.world.equip(s.id, item, 0, 1)).toBe(false);
+    expect(s.messages.at(-1)).toMatchObject({ t: 'equipError', requestId: 1, reason: 'unavailable' });
+    const sources = [undefined, militarySource(slots[1], 1), militarySource(slots[2], 2)];
+    for (const [i, source] of sources.entries()) {
+      const requestId = i + 1;
+      s.world.militaryCraft(s.id, { ...craft, item, requestId, source }, 10000);
+      const reply = s.messages.at(-1);
+      expect(reply).toMatchObject({ t: 'militaryCraftResult', requestId, ok: false, text: expect.stringContaining(reason) });
+      if (reply?.t === 'militaryCraftResult') expect(reply.text).not.toMatch(/等级|\d+\s*级/);
     }
+    expect(s.player.bag.slots.slice(0, slots.length)).toEqual(slots);
+    expect(s.player.bag.gold).toBe(1000);
+    expect(s.player.assets.merit).toBe(50);
+    expect(s.transfers).toHaveLength(0);
+  });
+
+  it('达到军衔仍须在本村导师旁站定才能改制', () => {
+    const slots: BagStack[] = [{ item: 'dragonspawn_head', count: 1 }];
     for (const far of [false, true]) {
-      const s = setup({ far, slots });
+      const s = setup({ level: 1, far, slots });
       if (!far) s.player.moving = true;
-      s.world.militaryCraft(s.id, { ...craft, source: militarySource(slots[1], 1) }, 10000);
+      s.world.militaryCraft(s.id, { ...craft, source: militarySource(slots[0], 0) }, 10000);
       expect(s.messages.at(-1)).toMatchObject({ t: 'militaryCraftResult', ok: false,
         text: expect.stringContaining(far ? '导师' : '站定') });
       expect(s.transfers).toHaveLength(0);
     }
   });
 
-  it('免费改制、补差升阶按同一原件操作，原格强化和符文不变', () => {
-    const s = setup({ slots: [{ item: 'breaker_head', count: 1, enhance: 10, affixes: [rune] },
+  it('1 级可将尚不能穿戴的散件免费改制、补差升阶，原格强化和符文不变', () => {
+    const s = setup({ level: 1, slots: [{ item: 'breaker_head', count: 1, enhance: 10, affixes: [rune] },
       { item: 'military_steel', count: 5 }] });
+    expect(s.world.equip(s.id, 'breaker_head', 0, 1)).toBe(false);
     s.world.militaryCraft(s.id, { ...craft, item: 'mil_adventurer_1_head',
       source: militarySource(s.player.bag.slots[0]!, 0) }, 10000);
     s.confirm();
-    expect(s.player.bag.gold).toBe(1000);
+    expect(bagTotals(s.player.bag)).toEqual({ gold: 1000, military_steel: 5, mil_adventurer_1_head: 1 });
+    expect(s.player.publishedMerit.balance).toBe(50);
     expect(s.player.bag.slots[0]?.item).toBe('mil_adventurer_1_head');
     s.world.militaryCraft(s.id, { ...craft, requestId: 2, source: militarySource(s.player.bag.slots[0]!, 0) }, 10001);
     s.confirm();
     expect(s.player.bag.gold).toBe(770);
-    expect(s.world.growth.totals['adventurer:20-29']).toEqual({
+    expect(s.player.publishedMerit.balance).toBe(40);
+    expect(s.world.growth.totals['adventurer:1-9']).toEqual({
       'items.militaryCraft': 2, 'gear.militaryCraft.1': 1, 'gear.militaryCraft.4': 1, 'goldOut.militaryCraft': 230,
     });
     expect(s.player.bag.slots[0]).toEqual({ item: craft.item, count: 1, enhance: 10, affixes: [rune] });
     expect(s.player.bag.slots[1]).toBeNull();
+    expect(s.world.equip(s.id, craft.item, 0, 2)).toBe(true);
+    s.confirm();
+    expect(s.player.publishedEquipment.head).toBe(craft.item);
   });
 
-  it('满级未授衔和低等级已授衔都不能制作或穿戴列兵套装', () => {
+  it.each([1, 30])('%i 级未授衔不能制作或穿戴列兵套装', level => {
     const item = 'mil_adventurer_1_head';
-    for (const config of [{ level: 30, total: 0 }, { level: 14, total: 1 }, { level: 1, total: 3000 }]) {
-      const s = setup({ ...config, slots: [{ item, count: 1 }, { item: 'military_steel', count: 5 }] });
-      expect(s.world.equip(s.id, item, 0, 1)).toBe(false);
-      s.world.militaryCraft(s.id, { ...craft, item }, 10000);
-      expect(s.messages.at(-1)).toMatchObject({ t: 'militaryCraftResult', ok: false });
-      expect(s.transfers).toHaveLength(0);
-    }
+    const s = setup({ level, total: 0, slots: [{ item, count: 1 }, { item: 'military_steel', count: 5 }] });
+    expect(s.world.equip(s.id, item, 0, 1)).toBe(false);
+    s.world.militaryCraft(s.id, { ...craft, item }, 10000);
+    expect(s.messages.at(-1)).toMatchObject({ t: 'militaryCraftResult', ok: false, text: expect.stringContaining('列兵') });
+    expect(s.transfers).toHaveLength(0);
   });
 
-  it('原来依靠等级穿戴的列兵军装退回后，首笔军功确认即可重新穿戴', () => {
+  it('1 级未授衔的列兵军装退回后，首笔军功确认即可重新穿戴', () => {
     const item = 'mil_adventurer_1_head';
-    const s = setup({ level: 15, total: 0, gear: { head: item } });
-    const hp = playerMaxHp(15);
+    const s = setup({ level: 1, total: 0, gear: { head: item } });
+    const hp = playerMaxHp(1);
     expect(s.player).toMatchObject({ hp, maxHp: hp });
     expect(s.messages.find(m => m.t === 'attributeState')).toMatchObject({ maxHp: hp, equipment: { strength: 0 } });
     expect(s.transfers[0][1].hp).toBe(hp);
@@ -163,13 +184,29 @@ describe('战团导师和军装存档', () => {
   });
 
   it.each([
-    { total: 40, item: craft.item },
-    { total: 0, item: 'mil_adventurer_1_head' as const },
-    { total: 0, item: 'scavenger_head' as const },
-  ])('$total 军功退回 $item，满包转待领，重连不重复发放', ({ total, item }) => {
+    { item: 'dragonspawn_head', level: 25, total: 0 },
+    { item: 'dragon_mail', level: 30, total: 0 },
+    { item: 'scavenger_head', level: 25, total: 1 },
+  ] as const)('$item 新穿戴仍需已确认的 $level 级，军衔和未发布的升级不能代替等级', ({ item, level, total }) => {
+    const slots = [{ item, count: 1 }];
+    const low = setup({ level: level - 1, total: 3000, slots });
+    low.player.level = level;
+    expect(low.world.equip(low.id, item, 0, 1)).toBe(false);
+    expect(low.transfers).toHaveLength(0);
+    const ready = setup({ level, total, slots });
+    expect(ready.world.equip(ready.id, item, 0, 1)).toBe(true);
+  });
+
+  it.each([
+    { level: 30, total: 40, item: craft.item },
+    { level: 30, total: 0, item: 'mil_adventurer_1_head' },
+    { level: 30, total: 3000, item: 'mil_mage_1_head' },
+    { level: 30, total: 0, item: 'scavenger_head' },
+    { level: 24, total: 3000, item: 'scavenger_head' },
+  ] as const)('$level 级 $total 军功退回 $item，满包转待领，重连不重复发放', ({ level, total, item }) => {
     for (const full of [false, true]) {
       const slots: BagStack[] = full ? Array.from({ length: BAG_SIZE }, () => ({ item: 'sword', count: 1 })) : [];
-      const s = setup({ level: 30, total, slots, gear: { head: item, chest: 'dragonspawn_chest' } });
+      const s = setup({ level, total, slots, gear: { head: item, chest: 'dragonspawn_chest' } });
       const expected = { item, count: 1, enhance: 8, affixes: [rune] };
       expect(s.player.publishedEquipment).toEqual({ chest: 'dragonspawn_chest' });
       expect(s.player.equipmentAffixes).toEqual({});
@@ -183,18 +220,36 @@ describe('战团导师和军装存档', () => {
       s.confirm();
       expect(messages.filter(m => m.t === 'inv')).toHaveLength(1);
       expect(messages.find(m => m.t === 'villageHint')?.text).toContain(full ? '待领区' : '退回行囊');
+      if (!full) expect(s.world.equip(s.id, item, 0, 1)).toBe(false);
     }
   });
 
-  it('旧散件按新职业同档替换，重塑也受军衔限制，未领取物品仍保留', () => {
+  it('1 级读档和重连保留达标军装的强化、符文及固定属性，不触发退装事务', () => {
+    const gear = { head: craft.item, chest: 'mil_adventurer_4_chest', legs: 'mil_adventurer_4_legs' } as const;
+    const s = setup({ level: 1, gear });
+    s.world.disconnect(s.id, 100);
+    s.world.reconnect(s.id, { send: m => s.messages.push(m) }, 200);
+    expect(s.transfers).toHaveLength(0);
+    expect(s.player.publishedEquipment).toEqual(gear);
+    expect(s.player.publishedEnhance.head).toBe(8);
+    expect(s.player.publishedAffixes.head).toEqual([rune]);
+    expect(s.player.equipmentPoints.strength).toBe(5);
+    expect(s.player.maxHp).toBe(playerMaxHp(1) + 10);
+  });
+
+  it('1 级重塑按新职业同档替换，按军衔保留军装，未领取物品仍保留', () => {
     expect(replacement('dragonspawn_head', 'mage')).toBe('sundrake_head');
     expect(replacement('mil_adventurer_7_chest', 'knight')).toBe('mil_knight_7_chest');
-    const original = { items: { sword: BAG_SIZE }, hp: 100, x: 20, z: 20, xp: totalXpForLevel(30), weapon: null,
+    const original = { items: { sword: BAG_SIZE }, hp: 100, x: 20, z: 20, xp: 0, weapon: null,
       equipment: { head: craft.item }, equipmentAffixes: { head: [rune] }, equipmentEnhance: { head: 8 },
       parcel: { items: [{ item: 'pioneer_head' as const, count: 1 }], version:'10' } };
     expect(planReshape(original, 'mage', 0).parcel).toEqual([...original.parcel.items,
       { item: 'mil_mage_4_head', count: 1, enhance: 8, affixes: [rune] }]);
-    expect(planReshape(original, 'mage', 8).equipment).toMatchObject({ head: 'mil_mage_4_head' });
+    const qualified = planReshape(original, 'mage', 8);
+    expect(qualified.equipment).toEqual({ head: 'mil_mage_4_head' });
+    expect(qualified.enhance).toEqual({ head: 8 });
+    expect(qualified.parcel).toEqual(original.parcel.items);
+    expect(planReshape({ ...original, equipment: { head: 'scavenger_head' } }, 'mage', 8).equipment).toEqual({});
   });
 
   it('跨档混穿只触发对应件数的效果，卸掉关键件后立即清盾', () => {
