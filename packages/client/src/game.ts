@@ -803,7 +803,7 @@ export class Game {
         if (msg.charge === SPARK_MAX_STACKS && this.firearm.charge === SPARK_MAX_STACKS - 1) this.sound.play('charge');
         this.firearm = { rounds: msg.rounds, reloadUntil: msg.reloadUntil,
           charge: msg.charge ?? 0, chargeUntil: msg.chargeUntil ?? null };
-        this.hud.setFirearm(this.firearm, this.net.serverNow(), this.local.moving);
+        this.hud.setFirearm(this.firearm, this.net.serverNow());
         this.selfView?.setReload(msg.reloadUntil, this.net.serverNow());
         break;
       case 'reloadPose': {
@@ -2847,7 +2847,7 @@ export class Game {
     this.floating.update(dt);
     this.sparks.update(dt);
     this.firearmEffects.update(dt);
-    this.hud.setFirearm(this.firearm, this.net.serverNow(), this.local.moving);
+    this.hud.setFirearm(this.firearm, this.net.serverNow());
     this.telegraphs.update(this.net.serverNow());
     this.updateBossStatus();
     const runMs = this.keyboardRunAt === undefined ? this.keyboardEndMs : now - this.keyboardRunAt;

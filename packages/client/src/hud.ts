@@ -207,7 +207,6 @@ export class Hud {
   private readonly weaponIcon = document.createElement('span');
   private readonly weaponName = uiText('hud-weapon-name', '');
   private readonly weaponPower = uiText('hud-weapon-power', '');
-  private readonly weaponState = uiText('hud-weapon-state', '');
   private readonly sparkLabel = uiText('hud-spark-label', '星火');
   private readonly chargePips = document.createElement('span');
   private firearm: FirearmState = { rounds: 0, reloadUntil: null };
@@ -332,7 +331,7 @@ export class Hud {
     this.chargePips.className = 'hud-charge-pips';
     this.chargePips.setAttribute('aria-hidden', 'true');
     for (let i = 0; i < SPARK_MAX_STACKS; i++) this.chargePips.append(document.createElement('span'));
-    weaponInfo.append(this.weaponName, this.weaponPower, this.weaponState);
+    weaponInfo.append(this.weaponName, this.weaponPower);
     weapon.append(this.weaponIcon, weaponInfo);
     this.itemTooltip.bind(weapon, () => this.currentWeapon
       ? { item: this.currentWeapon, equipped: true, ...(this.currentEnhances.mainHand ? { enhance: this.currentEnhances.mainHand } : {}) }
@@ -725,7 +724,8 @@ export class Hud {
     this.weaponIcon.replaceChildren(weapon ? itemIcon(weapon) : uiIcon('fist'));
     this.weaponName.textContent = weapon ? `${ITEMS[weapon].name}${enhances.mainHand ? ` +${enhances.mainHand}` : ''}` : '空手';
     this.updateWeaponPower();
-    this.setWeaponState(weapon, 0);
+    this.firearmPanel.hidden = !pistol;
+    this.sparkLabel.hidden = this.chargePips.hidden = !weapon || !ITEMS[weapon].sparkBonus;
     this.bag.setInventory(bag, gear, discarded, affixes, runes, enhances, gem);
     this.shop.setInventory(items, bag.slots);
     this.updateIdleWeapon();
@@ -880,14 +880,7 @@ export class Hud {
     this.updateCooldown(performance.now());
   }
 
-  private setWeaponState(weapon: ItemId | null, charge: number, moving = false): void {
-    const def = weapon ? ITEMS[weapon] : undefined;
-    let text = '';
-    if (def?.staffWeapon) text = moving ? '星穹共鸣已中断' : `星穹共鸣 · 站定 ${(def.staffWeapon.stillMs / 1000).toFixed(1)} 秒`;
-    if (this.weaponState.textContent !== text) this.weaponState.textContent = text;
-    this.weaponState.hidden = !text;
-    this.sparkLabel.hidden = this.chargePips.hidden = !def?.sparkBonus;
-    if (!def?.sparkBonus) return;
+  private setSparkCharge(charge: number): void {
     const label = charge >= SPARK_MAX_STACKS ? '过载' : '星火';
     if (this.sparkLabel.textContent !== label) this.sparkLabel.textContent = label;
     const aria = `${label} ${charge} / ${SPARK_MAX_STACKS}`;
@@ -896,16 +889,15 @@ export class Hud {
       this.chargePips.children[index]?.classList.toggle('active', index < charge);
   }
 
-  setFirearm(state: FirearmState, now: number, moving: boolean): void {
-    const pistol = this.currentWeapon !== null && ITEMS[this.currentWeapon].weapon?.kind === 'pistol';
+  setFirearm(state: FirearmState, now: number): void {
+    const def = this.currentWeapon ? ITEMS[this.currentWeapon] : undefined;
+    const weapon = def?.weapon;
     if (this.firearm !== state) {
       this.firearm = state;
-      if (pistol) this.updateCooldown(performance.now());
+      if (weapon?.kind === 'pistol') this.updateCooldown(performance.now());
     }
-    this.setWeaponState(this.currentWeapon, state.charge ?? 0, moving);
-    this.firearmPanel.hidden = !pistol;
-    if (!pistol) return;
-    const weapon = ITEMS[this.currentWeapon!].weapon!;
+    if (weapon?.kind !== 'pistol') return;
+    if (def?.sparkBonus) this.setSparkCharge(state.charge ?? 0);
     const magazineSize = weapon.magazineSize!;
     const reloadMs = weapon.reloadMs!;
     const reloading = state.reloadUntil !== null;

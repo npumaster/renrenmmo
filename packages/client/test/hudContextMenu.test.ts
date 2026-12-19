@@ -18,7 +18,7 @@ describe.skipIf(!chromiumPath)('游戏内右键菜单', () => {
         hud.setMana(100, 100);
         hud.chat.start('林间游侠', () => true);
         hud.setInventory({ gold: 10, slots: [{ item: 'potion', count: 2 }, null] }, { mainHand: 'pistol_1' });
-        hud.setFirearm({ rounds: 2, reloadUntil: null }, 0, false);
+      hud.setFirearm({ rounds: 2, reloadUntil: null }, 0);
         hud.showTarget('同伴', 80, 100, { kind: 'player', id: 3, portrait: 'male', faction: 'stonewatch', hostile: false });
         hud.quest.hidden = false;
         hud.quest.innerHTML = '<button class="quest-toggle"><strong>冒险日志</strong></button>' +

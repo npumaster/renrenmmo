@@ -21,6 +21,60 @@ describe.skipIf(!chromiumPath)('快捷栏与聊天布局', () => {
     return view;
   }
 
+  it.each([[1366, 768, false], [390, 844, true], [844, 390, true], [320, 568, true]] as const)(
+    '四职业武器格只显示名称和攻击力，换武器、换弹与星火变化不挤动快捷格，%i×%i', async (width, height, mobile) => {
+      const { page, handle } = await open(mobile);
+      try {
+        await page.setViewportSize({ width, height });
+        for (const hudScale of [85, 100, 115] as const) {
+          const result = await handle.evaluate(async (hud: Hud, settings: GameSettings) => {
+            hud.setSettings(settings);
+            hud.setHp(98, 100);
+            await document.fonts.ready;
+            const el = (selector: string) => document.querySelector<HTMLElement>(selector)!;
+            const box = (selector: string) => {
+              const { x, y, width, height } = el(selector).getBoundingClientRect();
+              return [x, y, width, height];
+            };
+            // 缩放后切换弹匣预留空间时，浏览器返回的亚像素坐标有浮点误差。
+            const moved = (before: number[], after: number[]) => before.some((v, i) => Math.abs(v - after[i]) > 0.01);
+            const dock = () => ['.hud-dock', '.action-slots', '.mouse-skills', '.action-utilities'].flatMap(box);
+            const initial = dock();
+            const errors: string[] = [];
+            for (const [classId, mainHand] of [
+              ['mage', 'mage_staff_1'], ['adventurer', 'blade_7'], ['knight', 'knight_blade_7'],
+              ['archer', 'bow_7'], ['archer', 'pistol_1'], ['archer', 'mage_pistol_7'],
+            ] as const) {
+              hud.enterPlayer({ name: '星辰守护者', classId, level: 30 }, 'male');
+              hud.setInventory({ gold: 0, slots: [] }, { mainHand }, undefined, {}, {}, { mainHand: 10 });
+              const pistol = mainHand === 'pistol_1' || mainHand === 'mage_pistol_7';
+              const info = el('.hud-weapon-info'), name = el('.hud-weapon-name'), power = el('.hud-weapon-power');
+              const ammo = el('.hud-ammunition');
+              const panel = box('.hud-firearm');
+              for (const [rounds, reloadUntil, charge, now] of [
+                [2, null, 3, 0], [0, null, 0, 1500], [0, 3500, 0, 2500], [8, null, 0, 3500],
+              ] as const) {
+                hud.setFirearm({ rounds, reloadUntil, charge }, now);
+                if (info.textContent !== `${name.textContent}${power.textContent}` || !name.textContent?.endsWith(' +10')
+                  || !power.textContent?.startsWith('攻击力') || name.scrollWidth > name.clientWidth)
+                  errors.push(`${mainHand} 武器信息：${info.textContent}`);
+                if (moved(initial, dock())) errors.push(`${mainHand} 动作栏移位`);
+                if (el('.hud-firearm').hidden === pistol) errors.push(`${mainHand} 弹匣显隐错误`);
+                if (!pistol) continue;
+                if (moved(panel, box('.hud-firearm')) || ammo.scrollWidth > ammo.clientWidth
+                  || panel[0] < 0 || panel[0] + panel[2] > innerWidth) errors.push(`${mainHand} 弹匣移位或溢出`);
+                if (reloadUntil && !el('.hud-reload-hint').textContent?.includes('1.0 秒')) errors.push('换弹计时异常');
+                if (mainHand === 'mage_pistol_7' && document.querySelectorAll('.hud-charge-pips .active').length !== charge)
+                  errors.push('星火层数异常');
+              }
+            }
+            return { visible: el('.hud-weapon').offsetWidth > 0, errors };
+          }, { ...DEFAULT_SETTINGS, hudScale, controlMode: 'wasd' });
+          expect(result, `${hudScale}%`).toEqual({ visible: !mobile, errors: [] });
+        }
+      } finally { await page.close(); }
+    }, 20_000);
+
   it.each([false, true])('触屏营火按钮保留完整点击区，装手枪时避让头像、小地图和弹匣，已选目标 %s', async selected => {
     const { page, handle } = await open(true);
     const errors: string[] = [];
@@ -32,7 +86,7 @@ describe.skipIf(!chromiumPath)('快捷栏与聊天布局', () => {
         hud.setMana(100, 100);
         hud.setRank(0);
         hud.setInventory({ gold: 0, slots: [] }, { mainHand: 'pistol_1' });
-        hud.setFirearm({ rounds: 2, reloadUntil: null }, 0, false);
+        hud.setFirearm({ rounds: 2, reloadUntil: null }, 0);
         if (selected) {
           hud.showTarget('石溪村游侠', 80, 120, { kind: 'player', id: 3, portrait: 'male', faction: 'stonewatch', hostile: false });
           hud.setTargetHonor('未授衔');

@@ -791,6 +791,8 @@ input, select { font-weight: 400; }
 }
 
 .hud-weapon {
+  /* 居中动作栏不能随武器名称和攻击力位数左右移动，预留五字名称及 +10。 */
+  width: 140px;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -816,7 +818,6 @@ input, select { font-weight: 400; }
 
 .hud-weapon-name { font-family: var(--font-display); color: var(--cream); font-size: 12px; font-weight: 600; }
 .hud-weapon-power { font-weight: 500; font-family: var(--font-hud); color: var(--muted); font-size: 11px; }
-.hud-weapon-state { font-weight: 500; font-family: var(--font-hud); color: #cdb9ff; font-size: 11px; white-space: nowrap; }
 .hud-charge-pips { display: flex; gap: 3px; height: 5px; align-items: center; }
 .hud-charge-pips[hidden] { display: none; }
 .hud-charge-pips span { width: 6px; height: 6px; border-radius: 50%; background: #4a415d; border: 1px solid #76658c; }
@@ -2100,7 +2101,7 @@ button.bag-cell { cursor: pointer; }
   width: max-content; max-width: min(980px, 100%);
 }
 .hud-weapon, .hud-weapon-info { min-width: 0; }
-.hud-weapon-name, .hud-weapon-state { overflow: hidden; text-overflow: ellipsis; }
+.hud-weapon-name { overflow: hidden; text-overflow: ellipsis; }
 #app canvas.rotating { cursor: grabbing; }
 
 .game-menu {
@@ -2810,7 +2811,8 @@ button.chat-name { text-decoration: underline; text-decoration-color: #fae2b878;
   color: var(--cream); pointer-events: auto;
 }
 .hud-firearm[hidden] { display: none; }
-.hud-ammunition { min-width: 140px; min-height: var(--firearm-row-height); display: grid; align-content: center; gap: 2px; }
+/* 为跑射说明留足空间，切换到换弹倒计时时弹匣和进度条不缩短。 */
+.hud-ammunition { width: 180px; min-height: var(--firearm-row-height); display: grid; align-content: center; gap: 2px; }
 .hud-ammo-counters { display: flex; align-items: center; gap: 5px; white-space: nowrap; }
 .hud-spark-label { font-weight: 500; font-family: var(--font-hud); margin-left: auto; color: #e1b8ff; font-size: 11px; }
 .hud-ammo { font-weight: 500; font-family: var(--font-hud); font-size: 13px; line-height: 16px; color: #f4d590; font-variant-numeric: tabular-nums; }
