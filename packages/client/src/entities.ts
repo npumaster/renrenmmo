@@ -41,6 +41,7 @@ import { SpeechBubble } from './speechBubble';
 import { updateSkinTint } from './skinTint';
 import { CreatureMaterials } from './creatureMaterials';
 import { creatureLook } from './creatureLooks';
+import { bounceOffset, creatureGait, creatureRate, type CreatureGait } from './creatureGait';
 import { weaponEnchantment } from './enchantments';
 import { WeaponEnchantEffect } from './weaponEnchantEffect';
 import { createShieldMount, ShieldGripPose } from './shieldGrip';
@@ -321,16 +322,16 @@ export class CharacterAssets {
     return this.ready.get(`monster_${creatureLook(kind, level).model ?? kind}.glb`) ?? null;
   }
 
-  watchCreature(kind: MonsterKind, level: number, show: (model: CharacterModel) => void): () => void {
+  watchCreature(kind: MonsterKind, level: number, show: (model: CharacterModel, asset: string) => void): () => void {
     const asset = creatureLook(kind, level).model ?? kind;
     let stopBase: (() => void) | undefined;
     const stopExact = this.watchFile(`monster_${asset}.glb`, model => {
       if (model) {
         stopBase?.();
-        show(model);
+        show(model, asset);
       } else if (asset !== kind) {
         // 只在等级模型失败后借用同物种的基础模型；正确模型一到就撤销基础模型的订阅。
-        stopBase = this.watchFile(`monster_${kind}.glb`, base => { if (base) show(base); });
+        stopBase = this.watchFile(`monster_${kind}.glb`, base => { if (base) show(base, kind); });
       }
     });
     return () => { stopExact?.(); stopBase?.(); };
@@ -554,6 +555,7 @@ export class EntityView {
 
   private walk: THREE.AnimationAction | null = null;
   private walking = false;
+  private gait?: CreatureGait;
   private motionDistance = 0;
   private motionRatio = 1;
   private dead = false;
@@ -678,8 +680,8 @@ export class EntityView {
     if (this.monsterKind) {
       const cached = this.assets.cachedCreature(this.monsterKind, this.level);
       this.installCreature(cached);
-      if (!cached) this.stopModelLoad = this.assets.watchCreature(this.monsterKind, this.level, model => {
-        if (revision === this.loadRevision && !this.disposed) this.installCreature(model);
+      if (!cached) this.stopModelLoad = this.assets.watchCreature(this.monsterKind, this.level, (model, asset) => {
+        if (revision === this.loadRevision && !this.disposed) this.installCreature(model, asset);
       });
       return;
     }
@@ -722,7 +724,7 @@ export class EntityView {
     return true;
   }
 
-  private installCreature(source: CharacterModel | null): void {
+  private installCreature(source: CharacterModel | null, asset?: string): void {
     this.clearOutfit();
     if (!source) {
       // 正式模型尚未到达时只保留名字和血条；不临时拼一个程序化怪物。
@@ -731,6 +733,9 @@ export class EntityView {
     }
     const model = cloneSkinned(source.scene);
     const look = creatureLook(this.monsterKind!, this.level);
+    // 变体加载失败时按实际挂载的基础模型取步态（菇王可回退为弹跳的小菇）。
+    this.gait = creatureGait(asset ?? look.model ?? this.monsterKind!);
+    if (this.gait) this.motionRatio = 0;
     model.scale.multiplyScalar(look.scale);
     this.height = source.height * look.scale;
     model.traverse((child) => {
@@ -1042,7 +1047,8 @@ export class EntityView {
     this.interruptBow();
     this.contacts?.reset();
     this.displacedUntil = 0;
-    this.motionDistance = 0; this.motionRatio = 1; this.walking = false;
+    this.motionDistance = 0; this.motionRatio = this.gait ? 0 : 1; this.walking = false;
+    if (this.gait?.bounce && this.model) this.model.position.z = 0;
     this.root.position.set(x, 0, z);
     this.motionPrediction = null;
     if (this.combatPose?.skill === 'jump' || this.combatPose?.skill === 'dodge') {
@@ -1056,7 +1062,8 @@ export class EntityView {
     const dx = x - this.root.position.x;
     const dz = z - this.root.position.z;
     const travelling = moving && !correcting;
-    if (this.monsterKind || (this.player && travelling)) this.motionDistance += Math.hypot(dx, dz);
+    if (this.monsterKind ? !this.gait || travelling : this.player && travelling)
+      this.motionDistance += Math.hypot(dx, dz);
     const jumping = this.combatPose?.skill === 'jump';
     if (this.work && !moving) {
       const point = this.workSite?.point ?? this.work;
@@ -1065,7 +1072,7 @@ export class EntityView {
     else if (combatFacing !== undefined && !jumping) this.targetYaw = combatFacing;
     else if (facing !== undefined) this.targetYaw = facing;
     // 停步后的快照对齐只修正坐标。几毫米的反向补差也会算出 180° 的转身。
-    else if ((travelling || !this.player) && dx * dx + dz * dz > 1e-6) this.targetYaw = Math.atan2(dx, dz);
+    else if ((travelling || (!this.player && !this.gait)) && dx * dx + dz * dz > 1e-6) this.targetYaw = Math.atan2(dx, dz);
     let direction = this.runDirection;
     if (!moving || combatFacing === undefined) {
       direction = 'forward';
@@ -1098,6 +1105,8 @@ export class EntityView {
       this.transient = null;
       this.talkLeft = 0;
       this.idleElapsed = 0;
+      // 起步时等第一帧的位移和时长都到齐再选走或跑，避免同帧连切两次动作。
+      if (this.gait) { this.motionRatio = 0; return; }
     }
     this.refreshAction();
   }
@@ -1821,6 +1830,27 @@ export class EntityView {
       }
       this.motionDistance = 0;
       if (this.runRate) this.current?.setEffectiveTimeScale(this.runRate * this.motionRatio);
+    } else if (this.gait && this.model && this.monsterKind && this.monsterKind !== 'ancientDragon') {
+      const distance = this.motionDistance;
+      this.motionDistance = 0;
+      if (this.moving && dt > 0) {
+        const normal = MONSTERS[this.monsterKind].speed;
+        const speed = Math.min(distance / dt, normal * 1.5);
+        // 只平滑走跑选择。步相按插值后的实际行程推进，快照停在原地时不空踩。
+        if (speed > 0) {
+          const starting = !this.motionRatio;
+          const ratio = speed / normal;
+          this.motionRatio = starting ? ratio : THREE.MathUtils.lerp(this.motionRatio, ratio, 1 - Math.exp(-16 * dt));
+          const walking = !!this.walk && !!this.gait.walk && this.motionRatio < (this.walking ? .85 : .75);
+          if (starting || walking !== this.walking) {
+            this.walking = walking;
+            this.refreshAction();
+          }
+        }
+        const action = this.walking ? this.walk : this.run;
+        if (action) action.setEffectiveTimeScale(creatureRate(this.gait, this.walking,
+          action.getClip().duration, this.model.scale.x, speed));
+      }
     } else if (this.monsterKind && this.monsterKind !== 'ancientDragon' && dt > 0) {
       const ratio = Math.min(1.5, this.motionDistance / dt / MONSTERS[this.monsterKind].speed);
       this.motionDistance = 0;
@@ -1834,7 +1864,7 @@ export class EntityView {
     if (!this.dead) {
       // 沿最短的方向转向目标朝向。
       const diff = Math.atan2(Math.sin(this.targetYaw - this.yaw), Math.cos(this.targetYaw - this.yaw));
-      const sharpness = this.player && this.moving && !this.combatPose ? RUN_TURN_SHARPNESS : TURN_SHARPNESS;
+      const sharpness = (this.player || this.gait) && this.moving && !this.combatPose ? RUN_TURN_SHARPNESS : TURN_SHARPNESS;
       this.yaw += diff * (1 - Math.exp(-sharpness * dt));
       this.root.rotation.y = this.yaw;
     }
@@ -1972,7 +2002,7 @@ export class EntityView {
     this.pistolShotsUpper = [];
     this.pistolAims = [];
     this.restEnter = this.restLoop = this.restExit = this.interactAction = null;
-    this.walk = null; this.walking = false; this.motionDistance = 0; this.motionRatio = 1;
+    this.walk = null; this.walking = false; this.gait = undefined; this.motionDistance = 0; this.motionRatio = 1;
     this.animationElapsed = 0;
     this.idleVariants = [];
     this.hitActions = [];
@@ -2067,8 +2097,10 @@ export class EntityView {
     }
     const rollToRun = previous === roll && this.moving && toRun;
     const startOrStop = this.player && ((toRun && previous === standing) || (wasRunning && next === standing));
+    const gaitChange = this.gait && previous && next && (previous === this.walk || previous === this.run || previous === standing)
+      && (next === this.walk || next === this.run || next === standing);
     const fade = rollToRun ? DODGE_RUN_FADE_SECONDS : next === roll || previous === roll ||
-      startOrStop || (toRun && previous === this.combatActions.get(JUMP_LANDING.clip)) ? .08 : FADE_SECONDS;
+      startOrStop || gaitChange || (toRun && previous === this.combatActions.get(JUMP_LANDING.clip)) ? .08 : FADE_SECONDS;
     this.motionSets.get('two-hand')?.blendGrip(previous, axe && !nextOverlay ? next : null, fade);
     if (previous !== next) {
       previous?.fadeOut(fade);
@@ -2076,6 +2108,10 @@ export class EntityView {
       // 换方向、切换上下身动作时沿用步频，脚不会反复从第一帧迈起。
       if (previous && next && wasRunning && toRun)
         next.time = (previous.time / previous.getClip().duration % 1) * next.getClip().duration;
+      if (gaitChange && previous !== standing && next !== standing) {
+        const shift = (this.gait?.runOffset ?? 0) * (next === this.run ? 1 : -1);
+        next.time = ((previous.time / previous.getClip().duration + shift + 1) % 1) * next.getClip().duration;
+      }
       // 坐下、起身时动作包可能刚加载完，也可能中途换装，必须接续原动作的进度。
       const transition = this.restTransition(previous);
       if (previous && next && transition && this.restTransition(next) === transition)
@@ -2127,6 +2163,10 @@ export class EntityView {
     this.stridePose?.restore();
     this.shieldPose?.restore();
     this.mixer?.update(dt);
+    if (this.gait?.bounce && this.model && this.run) {
+      const weight = this.run.isScheduled() ? this.run.getEffectiveWeight() : 0;
+      this.model.position.z = weight * bounceOffset(this.gait, this.run.time / this.run.getClip().duration, this.height);
+    }
     if (this.stridePose) {
       // 90° 换向与两段跑步片段的交叉淡化同步，停止时回到原始站姿。
       const limit = Math.PI / 2 * dt / FADE_SECONDS;
