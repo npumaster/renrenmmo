@@ -64,20 +64,34 @@ it('待发布不借用旧时间，缺失或错误的摘要和日期在构建时�
 });
 
 const chromiumPath = process.env.MMO_AUTH_TEST_CHROMIUM;
-it.skipIf(!chromiumPath)('桌面和手机首屏显示三版摘要、可点登录，短屏可滚动阅读，创建角色时隐藏说明', async () => {
+it.skipIf(!chromiumPath)('仅手机竖屏将三版摘要放在登录框下方，短屏可滚动阅读，创建角色时隐藏说明', async () => {
   const { chromium } = createRequire(new URL('../../../tools/models/package.json', import.meta.url))('playwright-core');
   const browser = await chromium.launch({ executablePath: chromiumPath, args: ['--no-sandbox'] });
   try {
     const css = clientStyles();
     const overlay = html.slice(html.indexOf('<div id="overlay">'), html.indexOf('<script type="module"'));
-    for (const [width, height] of [[1366, 768], [390, 844], [844, 390], [320, 568], [568, 320], [375, 667], [768, 1024]]) {
-      const mobile = width < 1000;
+    for (const [width, height, mobile, position] of [
+      [1366, 768, false, 'left'], [390, 844, false, 'above'], [768, 1024, true, 'left'],
+      [320, 568, true, 'below'], [375, 667, true, 'below'], [360, 740, true, 'below'],
+      [390, 844, true, 'below'], [430, 932, true, 'below'],
+      [844, 390, true, 'left'], [568, 320, true, 'left'],
+    ] as const) {
       const page = await browser.newPage({ viewport: { width, height }, isMobile: mobile, hasTouch: mobile, reducedMotion: 'reduce' });
-      await page.setContent('<meta name="viewport" content="width=device-width,initial-scale=1">' + overlay);
+      await page.setContent('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">' + overlay);
       await page.addStyleTag({ content: css });
-      const visible = await page.evaluate(async () => {
+      const layout = await page.evaluate(async () => {
         document.querySelector('#overlay-message')!.textContent = '';
         await document.fonts.ready;
+        const rect = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
+        const form = rect('#auth-form'), release = rect('.auth-release');
+        if (release.right <= form.left) return 'left';
+        if (release.bottom <= form.top) return 'above';
+        if (rect('.auth-brand h1').bottom <= form.top && form.bottom <= release.top
+          && release.bottom <= rect('.auth-credit').top) return 'below';
+        return 'overlap';
+      });
+      expect(layout, `${width}×${height} ${mobile ? '触屏' : '电脑'}`).toBe(position);
+      const visible = await page.evaluate(() => {
         const visible = (el: Element) => {
           const r = el.getBoundingClientRect();
           return r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth

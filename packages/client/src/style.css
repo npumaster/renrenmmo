@@ -3235,6 +3235,21 @@ button.chat-name { text-decoration: underline; text-decoration-color: #fae2b878;
   #auth-form:has(#auth-modes:not([hidden])) #auth-heading { display: none; }
   .auth-release { margin-top: 4px; }
 }
+@media (pointer: coarse) and (orientation: portrait) and (max-width: 760px) {
+  /* 让标题和版本说明分别参与外层排版，登录表单插在两者之间。 */
+  #overlay:not(.creating) .auth-brand { display: contents; }
+  #overlay:not(.creating) .login-shell {
+    grid-template: 'emblem chapter' auto 'emblem title' auto 'genre genre' auto
+      'form form' auto 'release release' minmax(136px, 1fr) 'credit credit' auto / auto minmax(0, 1fr);
+    max-height: 100%;
+    gap: 5px 14px;
+  }
+  #overlay:not(.creating) #auth-form { grid-area: form; margin-top: 4px; }
+  /* 列表按表单后的剩余高度滚动，短屏至少留一条版本摘要。 */
+  .auth-release { display: grid; grid-template-rows: auto minmax(0, 1fr); align-self: stretch; }
+  .auth-release-list { max-height: none; }
+  .auth-credit { grid-area: credit; margin-top: 6px; }
+}
 @media (prefers-reduced-motion: reduce) {
   #overlay:not(.creating) .login-shell, #auth-form[aria-busy='true'] #primary-button::before { animation: none; }
   #overlay:not(.creating) :is(#auth-modes button, .auth-actions button, .auth-reveal, #auth-reload) { transition: none; }
