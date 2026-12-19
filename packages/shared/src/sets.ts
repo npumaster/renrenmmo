@@ -18,15 +18,16 @@ export const CLASS_SERIES = { adventurer: WARRIOR_SERIES_IDS, mage: MAGE_SERIES_
 export const ARMOR_SERIES_IDS = [...WARRIOR_SERIES_IDS, ...MAGE_SERIES_IDS, ...KNIGHT_SERIES_IDS, ...ARCHER_SERIES_IDS] as const;
 export type ArmorSeriesId = typeof ARMOR_SERIES_IDS[number];
 
-/** 每件的累计费用，跨档升阶只收差额。数组按战士、骑士、法师、游侠排列。 */
+/** 军装只按军衔分档。列兵护甲介于一、二阶散件之间，下士对齐三阶散件。
+ * 每件的累计费用，跨档升阶只收差额。数组按战士、骑士、法师、游侠排列。 */
 export const MILITARY_GRADES = [
-  { tier: 1, rank: 0, level: 15, steel: 1, merit: 0, gold: 50, armor: [108, 120, 84, 96], names: ['列兵突击', '列兵守卫', '列兵秘法', '列兵斥候'] },
-  { tier: 2, rank: 2, level: 18, steel: 2, merit: 2, gold: 100, armor: [114, 132, 90, 102], names: ['士官猛攻', '士官铁壁', '士官星辉', '士官猎风'] },
-  { tier: 3, rank: 5, level: 20, steel: 4, merit: 5, gold: 180, armor: [120, 144, 96, 108], names: ['尉官破军', '尉官圣盾', '尉官奥术', '尉官追猎'] },
-  { tier: 4, rank: 8, level: 25, steel: 6, merit: 10, gold: 280, armor: [144, 168, 120, 132], names: ['校官征服', '校官守誓', '校官裂界', '校官苍鹰'] },
-  { tier: 5, rank: 11, level: 27, steel: 8, merit: 20, gold: 420, armor: [147, 171, 122, 135], names: ['将军战神', '将军圣堂', '将军星辰', '将军神射'] },
-  { tier: 6, rank: 14, level: 30, steel: 10, merit: 30, gold: 600, armor: [150, 175, 125, 137], names: ['元帅龙魂', '元帅龙誓', '元帅曜龙', '元帅龙牙'] },
-  { tier: 7, rank: 15, level: 30, steel: 12, merit: 40, gold: 800, armor: [153, 178, 127, 140], names: ['大元帅·战神', '大元帅·圣裁', '大元帅·天启', '大元帅·逐日'] },
+  { tier: 1, rank: 0, steel: 1, merit: 0, gold: 50, armor: [72, 84, 54, 60], names: ['列兵突击', '列兵守卫', '列兵秘法', '列兵斥候'] },
+  { tier: 2, rank: 2, steel: 2, merit: 2, gold: 100, armor: [96, 108, 72, 84], names: ['士官猛攻', '士官铁壁', '士官星辉', '士官猎风'] },
+  { tier: 3, rank: 5, steel: 4, merit: 5, gold: 180, armor: [120, 144, 96, 108], names: ['尉官破军', '尉官圣盾', '尉官奥术', '尉官追猎'] },
+  { tier: 4, rank: 8, steel: 6, merit: 10, gold: 280, armor: [144, 168, 120, 132], names: ['校官征服', '校官守誓', '校官裂界', '校官苍鹰'] },
+  { tier: 5, rank: 11, steel: 8, merit: 20, gold: 420, armor: [147, 171, 122, 135], names: ['将军战神', '将军圣堂', '将军星辰', '将军神射'] },
+  { tier: 6, rank: 14, steel: 10, merit: 30, gold: 600, armor: [150, 175, 125, 137], names: ['元帅龙魂', '元帅龙誓', '元帅曜龙', '元帅龙牙'] },
+  { tier: 7, rank: 15, steel: 12, merit: 40, gold: 800, armor: [153, 178, 127, 140], names: ['大元帅·战神', '大元帅·圣裁', '大元帅·天启', '大元帅·逐日'] },
 ] as const;
 export type MilitaryTier = typeof MILITARY_GRADES[number]['tier'];
 export type MilitarySetId = `mil_${CharacterClass}_${MilitaryTier}`;
@@ -101,7 +102,7 @@ export interface EquipmentSetDef {
   readonly name: string;
   readonly tier: 0 | MilitaryTier;
   readonly requiredRank: number;
-  readonly requiredLevel: number;
+  readonly requiredLevel?: number;
   readonly classOnly?: CharacterClass;
   readonly armorTotal?: number;
   readonly effectKey?: ArmorSeriesId;
@@ -231,7 +232,7 @@ function militarySets() {
     const effectKey = CLASS_SERIES[role][grade.tier <= 2 ? 3 : grade.tier === 3 ? 4 : 5];
     const style = MILITARY_STYLES[i]!;
     sets[id] = { id, tier: grade.tier, name: grade.names[roleIndex]!, classOnly: role,
-      requiredRank: grade.rank, requiredLevel: grade.level, armorTotal: grade.armor[roleIndex]!,
+      requiredRank: grade.rank, armorTotal: grade.armor[roleIndex]!,
       quality: 'rare', items: slots(id), color: style.base, glow: style.glow,
       description: style.name + '军装 · 角色绑定', effectKey, effects: effectsByKey[effectKey]! };
   }));

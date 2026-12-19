@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { equipmentContextActions, itemContextActions } from '../src/bagActions';
-import type { Bag } from '@mmo/shared';
+import type { Bag, ItemId } from '@mmo/shared';
 
 const bag: Bag = {
   gold: 20,
@@ -58,4 +58,20 @@ it('未达等级仍可查看和整理，升级后右键立即允许穿戴，职�
   expect(locked.find(a => a.id === 'move')?.enabled).toBe(true);
   expect(itemContextActions({ ...options, level: 20 })[0].enabled).toBe(true);
   expect(itemContextActions({ ...options, level: 30, classId: 'mage' })[0].enabled).toBe(false);
+});
+
+it('军装穿戴只检查职业和军衔，拾荒者与巨龙传奇仍有等级门槛', () => {
+  const equip = (item: ItemId, level: number, rank?: number) => itemContextActions({
+    bag: { gold: 0, slots: [{ item, count: 1 }] }, gear: {}, item, classId: 'adventurer',
+    level, rank, alive: true, canUse: false, trading: false,
+  })[0];
+  expect(equip('mil_adventurer_1_chest', 30)).toMatchObject({ enabled: false, reason: '需要列兵 · 当前未授衔' });
+  expect(equip('mil_adventurer_1_chest', 1, 0).enabled).toBe(true);
+  expect(equip('mil_adventurer_7_chest', 1, 15).enabled).toBe(true);
+  expect(equip('mil_mage_1_chest', 30, 15)).toMatchObject({ enabled: false, reason: '当前职业不可穿戴' });
+  expect(equip('scavenger_chest', 24, 0)).toMatchObject({ enabled: false, reason: '需要 25 级' });
+  expect(equip('scavenger_chest', 25)).toMatchObject({ enabled: false, reason: '需要列兵 · 当前未授衔' });
+  expect(equip('scavenger_chest', 25, 0).enabled).toBe(true);
+  expect(equip('dragon_mail', 29, 15)).toMatchObject({ enabled: false, reason: '需要 30 级' });
+  expect(equip('dragon_mail', 30).enabled).toBe(true);
 });

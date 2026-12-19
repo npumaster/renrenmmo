@@ -613,6 +613,7 @@ export class Game {
         break;
       case 'militaryStatus': {
         this.hud.setRank(msg.status.rank);
+        this.interactions.progression(this.hud.characterLevel);
         this.relics.panel.levelChanged();
         this.military.update(msg.status, msg.notice);
         if (msg.notice && !this.military.open) this.interactions.notify(msg.notice);

@@ -1,14 +1,75 @@
+import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { MILITARY_RANKS } from '@mmo/shared';
+import type { EnhancePanel } from '../src/enhancePanel';
 import type { Hud } from '../src/hud';
 import { setupHud } from './hudFixture';
 
 const chromiumPath = process.env.MMO_AUTH_TEST_CHROMIUM;
+declare const ForgeUI: typeof import('../src/enhancePanel');
 
 describe.skipIf(!chromiumPath)('本人军衔', () => {
   let fixture: Awaited<ReturnType<typeof setupHud>>;
   beforeAll(async () => { fixture = await setupHud(chromiumPath!); }, 30_000);
   afterAll(async () => { await fixture?.browser.close(); });
+
+  it('低等级授衔后背包可直接穿军装，铁匠只提醒穿戴条件，拾荒者仍显示等级', async () => {
+    const { build } = await import('vite');
+    const output = await build({
+      root: fileURLToPath(new URL('..', import.meta.url)), configFile: false, publicDir: false, logLevel: 'error',
+      build: { write: false, lib: { entry: 'src/enhancePanel.ts', formats: ['iife'], name: 'ForgeUI' } },
+    });
+    const bundle = Array.isArray(output) ? output[0] : output;
+    if (!('output' in bundle)) throw Error('未生成铁匠面板');
+    for (const [width, height] of [[1280, 800], [390, 844], [844, 390]]) {
+      const mobile = width < 1000, activate = mobile ? 'tap' : 'click';
+      const { page, handle } = await fixture.open(width, height, mobile);
+      await page.addScriptTag({ content: bundle.output[0].code });
+      const state = await handle.evaluateHandle((hud: Hud) => {
+        hud.enterPlayer({ name: '新兵', classId: 'adventurer', level: 1 }, 'male');
+        hud.setHp(100, 100);
+        hud.setRank(undefined);
+        const bag = { gold: 100, slots: [{ item: 'mil_adventurer_1_chest' as const, count: 1 },
+          { item: 'scavenger_chest' as const, count: 1 }, { item: 'dragon_mail' as const, count: 1 }] };
+        const forge = new ForgeUI.EnhancePanel(hud.itemTooltip);
+        document.body.append(forge.element);
+        forge.inventory(bag, {});
+        forge.show(hud.characterClass);
+        hud.setInventory(bag, {});
+        const sent: string[] = [];
+        hud.onEquip = item => { sent.push(item); return true; };
+        return { hud, forge, sent };
+      });
+      const rows = page.locator('.forge-recipe-level');
+      expect(await rows.allTextContents()).toEqual([
+        '胸部 · 穿戴需要列兵 · 当前未授衔', '胸部 · 25 级穿戴 · 需要列兵 · 当前未授衔', '胸部 · 30 级穿戴',
+      ]);
+      expect(await page.locator('.forge-recipe-level.level-warning').count()).toBe(3);
+      expect(await rows.evaluateAll((els: HTMLElement[]) => els.every(el => el.scrollWidth <= el.clientWidth + 1))).toBe(true);
+      await page.locator('.forge-recipe').first()[activate]();
+      expect(await page.locator('.forge-actions .forge-submit').isEnabled()).toBe(true);
+      if (await page.locator('.forge-back').isVisible()) await page.locator('.forge-back')[activate]();
+      await state.evaluate(({ forge }: { forge: EnhancePanel }) => forge.progression(1, 0));
+      expect(await rows.first().innerText()).toBe('胸部 · 穿戴需要列兵 · 当前列兵');
+      expect(await page.locator('.forge-recipe-level.level-warning').count()).toBe(2);
+      await state.evaluate(({ hud, forge }: { hud: Hud; forge: EnhancePanel }) => {
+        forge.hide();
+        hud.toggleBag();
+      });
+      if (width < height) await page.locator('.armory-tab[data-tab="pack"]').tap();
+      const cell = page.locator('.armory-pack .pack-cell[data-index="0"]');
+      expect(await cell.locator('.level-lock').count()).toBe(0);
+      await cell[activate]();
+      expect(await page.getByRole('button', { name: '军衔不足' }).isDisabled()).toBe(true);
+      await handle.evaluate((hud: Hud) => hud.setRank(0));
+      const detail = page.locator('.item-detail-name');
+      expect(await detail.textContent()).toContain('需要列兵 · 当前列兵');
+      expect(await detail.textContent()).not.toMatch(/undefined|级/);
+      await page.getByRole('button', { name: '确认装备' })[activate]();
+      expect(await state.evaluate(({ sent }: { sent: string[] }) => sent)).toEqual(['mil_adventurer_1_chest']);
+      await page.close();
+    }
+  }, 30_000);
 
   it('头像与背包同步显示未授衔和全部军衔，重登清除旧徽章', async () => {
     const { page, handle } = await fixture.open(390, 844, true);

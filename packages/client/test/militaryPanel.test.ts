@@ -44,8 +44,14 @@ it.skipIf(!chromiumPath)('电脑和手机军需按领取时军衔展示，等待
       const content = page.locator('.military-content');
       expect(await content.innerText()).toContain('正在读取军功记录');
       const hero = page.locator('.military-hero');
+      const grade = page.getByLabel('军装档位');
+      const source = page.getByLabel('选择制作方式和行囊原件');
+      const confirm = page.locator('.uniform-confirm');
       await fixture.evaluate(({ panel, status }: Fixture) => {
         panel.setPlayer('adventurer', 30);
+        panel.setNear(true);
+        panel.setMerit(2);
+        panel.setInventory({ gold: 100, slots: [{ item: 'military_steel', count: 2 }] }, {});
         panel.update({ ...status, rank: undefined, total: 0, combat: 0,
           current: { ...status.current, total: 0, combat: 0, opponents: 0 } });
       });
@@ -57,13 +63,24 @@ it.skipIf(!chromiumPath)('电脑和手机军需按领取时军衔展示，等待
       expect(await content.locator('.military-item').count()).toBe(0);
       await page.locator('[data-page=armory]')[activate]();
       expect(await content.innerText()).toContain('未授衔');
-      expect(await content.locator('.uniform-confirm').isDisabled()).toBe(true);
+      expect(await grade.inputValue()).toBe('0');
+      expect(await grade.textContent()).not.toMatch(/级|undefined/);
+      expect(await confirm.isDisabled()).toBe(true);
       await fixture.evaluate(({ panel, status }: Fixture) => {
         panel.setPlayer('adventurer', 1);
-        panel.update({ ...status, rank: 0, total: 30, combat: 30 });
-        panel.setNear(true);
+        panel.update({ ...status, rank: 2, total: 100, combat: 30 });
       });
-      expect(await content.locator('.uniform-confirm').isDisabled()).toBe(true);
+      expect(await grade.inputValue()).toBe('1');
+      expect(await content.locator('.uniform-ready').innerText()).toBe('需要下士 · 当前下士');
+      expect(await content.locator('.uniform-totals').textContent()).toContain('全套护甲 96');
+      expect(await confirm.isEnabled()).toBe(true);
+      await fixture.evaluate(({ panel, status }: Fixture) => {
+        panel.update({ ...status, rank: 0, total: 30, combat: 30 });
+      });
+      expect(await grade.inputValue()).toBe('0');
+      expect(await content.locator('.uniform-ready').innerText()).toBe('需要列兵 · 当前列兵');
+      expect(await content.locator('.uniform-totals').textContent()).toContain('全套护甲 72');
+      expect(await confirm.isEnabled()).toBe(true);
       await page.locator('[data-page=career]')[activate]();
       expect(await hero.innerText()).toContain('列兵');
       expect(await hero.innerText()).toContain('30 / 40');
@@ -78,6 +95,7 @@ it.skipIf(!chromiumPath)('电脑和手机军需按领取时军衔展示，等待
       expect(await content.innerText()).toContain('上尉');
       await page.locator('.military-ranks summary')[activate]();
       expect(await page.locator('.military-ranks .military-line').count()).toBe(16);
+      expect(await page.locator('.military-ranks').innerText()).toContain('军装制作、升阶、改制和穿戴只看职业和军衔');
       await page.locator('[data-page=supply]')[activate]();
       const claim = page.locator('.military-claim');
       const counts = content.locator('.military-item b');
@@ -136,16 +154,13 @@ it.skipIf(!chromiumPath)('电脑和手机军需按领取时军衔展示，等待
       expect(await claim.textContent()).toBe('还需 30 军功');
       expect(await page.locator('.military-message').textContent()).toBe('');
       await fixture.evaluate(({ panel }: Fixture) => {
-        panel.setPlayer('adventurer', 30);
         panel.setMerit(40);
         panel.setInventory({ gold: 900, slots: [{ item: 'military_steel', count: 12 },
           { item: 'mil_adventurer_1_chest', count: 1, enhance: 5 },
-          { item: 'dragonspawn_chest', count: 1, enhance: 8 }] }, {});
+          { item: 'dragonspawn_chest', count: 1, enhance: 8 },
+          { item: 'breaker_chest', count: 1, enhance: 8 }] }, {});
       });
       await page.locator('[data-page=armory]')[activate]();
-      const grade = page.getByLabel('军装档位');
-      const source = page.getByLabel('选择制作方式和行囊原件');
-      const confirm = page.locator('.uniform-confirm');
       expect(await grade.inputValue()).toBe('3');
       expect(await content.locator('.uniform-parts button').count()).toBe(5);
       const piece = content.locator('.uniform-piece'), totals = content.locator('.uniform-totals');
@@ -154,6 +169,20 @@ it.skipIf(!chromiumPath)('电脑和手机军需按领取时军衔展示，等待
       expect(await confirm.textContent()).toBe('确认制作');
       if (height < 500) expect(await confirm.evaluate((el: HTMLElement) =>
         el.getBoundingClientRect().bottom <= el.closest('.military-content')!.getBoundingClientRect().bottom)).toBe(true);
+      await grade.selectOption('0');
+      await source.selectOption('3');
+      const cost = content.locator('.uniform-cost');
+      expect(await cost.innerText()).toContain('消耗原件 · 免费改制');
+      expect(await cost.locator('.level-warning').innerText()).toBe('基础护甲：原件 36 → 新件 24（降低 12）');
+      expect(await content.innerText()).toContain('消耗所选原件，在原格继承强化和符文。');
+      expect(await confirm.isEnabled()).toBe(true);
+      expect(await confirm.evaluate((el: HTMLElement) => {
+        const note = el.parentElement!.querySelector('.uniform-cost .level-warning')!.getBoundingClientRect();
+        const bounds = el.closest('.military-content')!.getBoundingClientRect();
+        return note.top >= bounds.top && note.bottom <= el.getBoundingClientRect().top && note.right <= bounds.right;
+      }), `${width}×${height}`).toBe(true);
+      await source.selectOption('');
+      expect(await cost.innerText()).not.toContain('基础护甲');
       await grade.selectOption('6');
       expect(await content.innerText()).toContain('需要大元帅 · 当前少校');
       expect(await confirm.isDisabled()).toBe(true);
@@ -161,9 +190,10 @@ it.skipIf(!chromiumPath)('电脑和手机军需按领取时军衔展示，等待
       await grade.selectOption('3');
       await source.selectOption('1');
       expect(await confirm.textContent()).toBe('确认升阶');
-      expect(await content.locator('.uniform-cost').textContent()).toContain('金币 900/230');
+      expect(await cost.textContent()).toContain('金币 900/230');
       await source.selectOption('2');
       expect(await confirm.textContent()).toBe('确认改制');
+      expect(await cost.textContent()).toBe('消耗原件 · 免费改制');
       await fixture.evaluate(({ panel }: Fixture) => panel.setInventory({ gold: 900, slots: [] }, {}));
       expect(await confirm.isDisabled()).toBe(true);
       expect(await content.innerText()).toContain('原件已变化');

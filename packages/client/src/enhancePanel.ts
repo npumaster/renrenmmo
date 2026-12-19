@@ -7,6 +7,7 @@ import {
   QUALITY_NAMES,
   SLOT_NAMES,
   bagTotals,
+  canEquip,
   canEquipClass,
   combatStats,
   enhanceChance,
@@ -24,6 +25,7 @@ import {
 import type { Affix, Bag, CharacterClass, EnhanceMap, Equipment, ItemId, RunePouch } from '@mmo/shared';
 import { SmithPanel } from './smithPanel';
 import type { ItemTooltip } from './itemTooltip';
+import { rankRequirement } from './militaryBadge';
 import { itemAttributes, itemIcon, uiIcon, uiText } from './ui';
 
 export type ForgePhase = 'idle' | 'confirming' | 'settling' | 'uncertain';
@@ -88,6 +90,7 @@ export class EnhancePanel {
   private enhances: EnhanceMap = {};
   private classId?: CharacterClass;
   private level = 1;
+  private rank?: number;
   private phase: ForgePhase = 'idle';
   private blocked = false;
   private result: { text: string; tone: string } | null = null;
@@ -222,8 +225,10 @@ export class EnhancePanel {
     if (selected !== undefined && this.stackAt(selected)?.item !== original) this.clearSelection();
     if (this.open) this.render();
   }
-  progression(level: number): void {
+  progression(level: number, rank?: number): void {
+    if (this.level === level && this.rank === rank) return;
     this.level = level;
+    this.rank = rank;
     if (this.open) this.render();
   }
   activity(phase: ForgePhase, blocked: boolean): void {
@@ -247,7 +252,7 @@ export class EnhancePanel {
     this.result = null;
     if (this.element.dataset.page === 'detail') this.element.dataset.page = 'list';
   }
-  // 强化使用背包原格。职业限制与服务器一致，穿戴等级只用于提醒。
+  // 强化使用背包原格。职业限制与服务器一致，穿戴等级和军衔只用于提醒。
   private stackAt(index: number) {
     const stack = this.bag.slots[index];
     return stack && this.classId && canEquipClass(this.classId, stack.item) ? stack : undefined;
@@ -409,8 +414,11 @@ export class EnhancePanel {
       }
       row.name.textContent = enhanceName(ITEMS[stack.item].name, stack.enhance);
       const def = ITEMS[stack.item];
-      row.requirement.textContent = `${SLOT_NAMES[def.slot!]} · ${def.requiredLevel} 级穿戴`;
-      row.requirement.classList.toggle('level-warning', this.level < def.requiredLevel!);
+      const requirements = [SLOT_NAMES[def.slot!]];
+      if (def.requiredLevel !== undefined) requirements.push(`${def.requiredLevel} 级穿戴`);
+      if (def.set) requirements.push((def.requiredLevel === undefined ? '穿戴' : '') + rankRequirement(stack.item, this.rank));
+      row.requirement.textContent = requirements.join(' · ');
+      row.requirement.classList.toggle('level-warning', !canEquip(this.classId!, this.level, stack.item, this.rank));
       const target = stack.enhance + 1;
       row.state.textContent = target > ENHANCE_MAX ? '已满 +10' : def.weapon
         ? `金币 ${percent(enhanceChance(target))} · 保成 ${ingotCost(stack.item, target)} 锭`

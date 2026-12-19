@@ -163,9 +163,10 @@ export const STARTING_ITEMS: Record<CharacterClass, readonly ItemId[]> = {
 };
 export const SHIELD_TIERS = ['shield_1', 'shield_2', 'shield_3', 'shield_15', 'shield_20', 'shield_4', 'shield_5'] as const;
 
-/** 部分高阶防具和盾沿用旧阶号，按实际穿戴等级分配。骑士的主副手共用一份成长预算。 */
+/** 军装按档位保留原固定属性；其他装备按穿戴等级分配，避免受旧阶号影响。 */
 function gearAttributes(item: ItemDef): AttributePoints {
   const { slot, classOnly: role, requiredLevel: level = 1 } = item;
+  const military = item.set && item.set !== 'scavenger';
   const legendary = item.quality === 'legendary';
   const bonus = { strength: 0, dexterity: 0, intelligence: 0 };
   if (slot === 'mainHand') {
@@ -173,8 +174,8 @@ function gearAttributes(item: ItemDef): AttributePoints {
     bonus[primary] = role === 'knight' ? (legendary ? 3 : level >= 20 ? 2 : 1)
       : legendary ? 5 : 1 + Math.floor(level / 10);
   } else if (slot === 'offHand') bonus.strength = level >= 30 ? 2 : 1;
-  else if (slot === 'chest') bonus.strength = legendary ? 3 : level >= 15 ? 2 : 1;
-  else if (slot === 'legs') bonus.strength = level >= 25 ? 2 : 1;
+  else if (slot === 'chest') bonus.strength = legendary ? 3 : military || level >= 15 ? 2 : 1;
+  else if (slot === 'legs') bonus.strength = (military ? item.tier >= 4 : level >= 25) ? 2 : 1;
   else if (role === 'mage' && slot !== 'feet') bonus.intelligence = 1;
   else if (slot === 'head' && role !== 'archer') bonus.strength = 1;
   else bonus.dexterity = 1;
@@ -193,7 +194,7 @@ function defineItems(): Record<ItemId, ItemDef> {
       stackSize,
       maxCount: BAG_SIZE * stackSize,
       usable: !!(extra.heal || extra.manaRestore || extra.useEffect),
-      ...(extra.slot ? { requiredLevel: GEAR_LEVELS[(extra.tier ?? 1) - 1] } : {}),
+      ...(extra.slot && !extra.set ? { requiredLevel: GEAR_LEVELS[(extra.tier ?? 1) - 1] } : {}),
       ...extra,
     };
   };
@@ -398,7 +399,7 @@ function defineItems(): Record<ItemId, ItemDef> {
   ] as const;
   for (const [id, name, material, slot, armor, regen] of scavenger) {
     add(id, name, {
-      tier: 3, craftLevel: 25, requiredLevel: 25, quality: 'fine', slot, material, armor, regen, sellPrice: 50,
+      tier: 3, craftLevel: 25, requiredLevel: EQUIPMENT_SETS.scavenger.requiredLevel, quality: 'fine', slot, material, armor, regen, sellPrice: 50,
       set: 'scavenger',
       description: '拾荒者套装：3 件拾取半径 +2 米；5 件每拾取 6 次掉落获得 1 枚战技徽记和 5 金币。',
     });
@@ -475,7 +476,7 @@ function defineItems(): Record<ItemId, ItemDef> {
       const armor = Math.floor(total / 12) * ARMOR_WEIGHTS[i]! + armorOrder.slice(0, total % 12).filter(x => x === i).length;
       add(suit.items[slot], suit.name + sets[material].parts[i], {
         set, slot, material, armor, regen: source.regen, maxAffixes: 1, tier: suit.tier, quality: suit.quality,
-        requiredLevel: suit.requiredLevel, classOnly: suit.classOnly, sellPrice: 1, discardable: false,
+        classOnly: suit.classOnly, sellPrice: 1, discardable: false,
         description: suit.description,
       });
     });
@@ -865,7 +866,9 @@ export function meetsRank(item: ItemId, rank?: number): boolean {
 }
 
 export function canEquip(classId: CharacterClass, level: number, item: ItemId, rank?: number): boolean {
-  return canEquipClass(classId, item) && level >= (ITEMS[item].requiredLevel ?? 1) && meetsRank(item, rank);
+  const requiredLevel = ITEMS[item].requiredLevel;
+  return canEquipClass(classId, item) && meetsRank(item, rank) &&
+    (requiredLevel === undefined || level >= requiredLevel);
 }
 
 /** 职业散件维持原来的前四档重复件过滤。 */

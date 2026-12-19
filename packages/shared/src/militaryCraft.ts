@@ -92,8 +92,10 @@ export function craftMilitary(player: MilitaryCrafter, order: Pick<MilitaryCraft
   const { item, source } = order;
   const grade = militaryGrade(item), cost = militaryQuote(item, source?.item);
   if (!grade || !cost) return '军装配方不匹配。';
-  if (!canEquip(player.classId, player.level, item, player.rank))
-    return '需本职业达到 ' + grade.level + ' 级、' + MILITARY_RANKS[grade.rank].name + '及以上军衔。';
+  if (!canEquip(player.classId, player.level, item, player.rank)) {
+    if (ITEMS[item].classOnly !== player.classId) return '只能制作本职业的军装。';
+    return '需达到' + MILITARY_RANKS[grade.rank].name + '及以上军衔。';
+  }
   const old = source && player.bag.slots[source.index];
   if (source) {
     if (!old || old.count !== 1 || old.item !== source.item || (old.enhance ?? 0) !== source.enhance ||

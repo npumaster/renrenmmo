@@ -228,6 +228,8 @@ describe('物品属性提示数据', () => {
   it('套装提示按试穿后的件数点亮 3 件和 5 件效果', () => {
     const three = buildItemTooltip({ item: 'scavenger_chest' },
       { head: 'scavenger_head', hands: 'scavenger_hands', feet: 'scavenger_feet' });
+    expect(three.stats).toContainEqual({ label: '需求等级', value: '25 级', tone: 'bad' });
+    expect(three.stats).toContainEqual({ label: '军衔', value: '需要列兵 · 当前未授衔', tone: 'bad' });
     expect(three.set).toMatchObject({ name: '拾荒者', pieces: 4, total: 5 });
     expect(three.set!.bonuses.map(bonus => [bonus.pieces, bonus.active])).toEqual([[3, true], [5, false]]);
 
@@ -246,6 +248,10 @@ describe('物品属性提示数据', () => {
       chest: 'mil_mage_1_chest',
     });
     expect(model.stats).toContainEqual({ label: '军衔', value: '需要列兵 · 当前未授衔', tone: 'bad' });
+    expect(model.stats.some(stat => stat.label === '需求等级')).toBe(false);
+    const top = buildItemTooltip({ item: 'mil_mage_7_head' }, {}, 1, {}, {}, 'mage', 15);
+    expect(top.stats).toContainEqual({ label: '军衔', value: '需要大元帅 · 当前大元帅' });
+    expect(top.stats.some(stat => stat.label === '需求等级')).toBe(false);
     expect(buildItemTooltip({ item: 'firststar_head' }).set).toBeUndefined();
     const mixed = buildItemTooltip({ item: 'mil_mage_1_head' }, {
       chest: 'mil_mage_7_chest', hands: 'mil_mage_5_hands', legs: 'mil_mage_4_legs', feet: 'mil_mage_2_feet',

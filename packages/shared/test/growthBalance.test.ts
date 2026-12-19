@@ -61,14 +61,21 @@ describe('成长与任务存档', () => {
 });
 
 describe('装备成长', () => {
-  it('所有 398 件装备都有实际门槛，能提前收藏，龙装仅限满级', () => {
+  it('140 件军装按军衔解锁，其他装备保留穿戴等级，龙装仅限满级', () => {
     const gear = ITEM_IDS.filter(id => ITEMS[id].slot);
     expect(gear).toHaveLength(398);
+    expect(gear.filter(id => ITEMS[id].requiredLevel === undefined)).toHaveLength(140);
     for (const id of gear) {
       const d = ITEMS[id];
-      expect([1,5,10,15,18,20,25,27,30]).toContain(d.requiredLevel);
-      if (d.quality === 'legendary') expect(d.requiredLevel).toBe(30);
       const job = d.classOnly ?? 'adventurer';
+      if (d.set?.startsWith('mil_')) {
+        expect(d.requiredLevel).toBeUndefined();
+        expect(canEquip(job, 1, id, 15)).toBe(true);
+        expect(canEquip(job, 30, id)).toBe(false);
+        continue;
+      }
+      expect([1,5,10,15,20,25,30]).toContain(d.requiredLevel);
+      if (d.quality === 'legendary') expect(d.requiredLevel).toBe(30);
       expect(canEquip(job, d.requiredLevel! - 1, id, 15)).toBe(false);
       expect(canEquip(job, d.requiredLevel!, id, 15)).toBe(true);
     }
