@@ -13,30 +13,21 @@ function installation() {
   const root = mkdtempSync(join(tmpdir(), 'mmo-deploy-'));
   temporary.push(root);
   const repo = join(root, 'repo'), bin = join(root, 'bin'), state = join(root, 'state');
-  const app = join(root, 'opt/renrenmmo'), oldApp = join(root, 'opt/renrengame');
-  const envDir = join(root, 'etc/renrenmmo'), oldEnvDir = join(root, 'etc/renrengame');
+  const app = join(root, 'opt/renrenmmo');
+  const envDir = join(root, 'etc/renrenmmo');
   const units = join(root, 'etc/systemd/system');
-  for (const dir of [bin, state, units, oldEnvDir, join(repo, 'deploy'), join(repo, 'packages/server')]) mkdirSync(dir, { recursive: true });
+  for (const dir of [bin, state, units, envDir, join(repo, 'deploy'), join(repo, 'packages/server')]) mkdirSync(dir, { recursive: true });
   const source = fileURLToPath(new URL('../../../deploy/', import.meta.url));
   const script = readFileSync(join(source, 'deploy.sh'), 'utf8')
-    .replaceAll('/opt/renrenmmo', app).replaceAll('/opt/renrengame', oldApp)
-    .replaceAll('/etc/renrenmmo', envDir).replaceAll('/etc/renrengame', oldEnvDir)
+    .replaceAll('/opt/renrenmmo', app)
+    .replaceAll('/etc/renrenmmo', envDir)
     .replaceAll('/etc/systemd/system', units);
   writeFileSync(join(repo, 'deploy/deploy.sh'), script);
   writeFileSync(join(repo, 'deploy/retain-client-assets.sh'), readFileSync(join(source, 'retain-client-assets.sh')));
   writeFileSync(join(repo, 'packages/server/.env'), 'DATABASE_URL=development\nREDIS_URL=development\n');
   writeFileSync(join(repo, '.gitignore'), '.env\n');
   const config = 'DATABASE_URL=production\nREDIS_URL=production\nHOST=::1\nPORT=5173\nMAP_SEED=20261127\n';
-  writeFileSync(join(oldEnvDir, 'env'), config, { mode: 0o600 });
-  const oldRelease = join(oldApp, 'releases/02');
-  for (const name of ['01', '02']) {
-    const assets = join(oldApp, 'releases', name, 'packages/client/dist/assets');
-    mkdirSync(assets, { recursive: true });
-    writeFileSync(join(assets, `game-${name}.js`), name);
-  }
-  symlinkSync(oldRelease, join(oldApp, 'current'));
-  writeFileSync(join(state, 'active-renrengame'), '');
-  writeFileSync(join(state, 'enabled-renrengame'), '');
+  writeFileSync(join(envDir, 'env'), config, { mode: 0o600 });
 
   function command(name: string, body: string) {
     writeFileSync(join(bin, name), '#!/usr/bin/env bash\nset -eu\n' + body, { mode: 0o755 });
@@ -52,34 +43,32 @@ n=$(cat "$DEPLOY_TEST_STATE/date" 2>/dev/null || echo 0)
 n=$((n + 1)); echo "$n" > "$DEPLOY_TEST_STATE/date"
 printf '20261203-0000%02d\\n' "$n"
 `);
-  command('ss', 'if [ -f "$DEPLOY_TEST_STATE/active-renrengame" ] || [ -f "$DEPLOY_TEST_STATE/active-renrenmmo" ]; then echo LISTEN; fi\n');
+  command('ss', `echo "ss $*" >> "$DEPLOY_TEST_STATE/events"
+if [ -n "\${PORT_BUSY:-}" ] || [ -f "$DEPLOY_TEST_STATE/active-renrenmmo" ]; then echo LISTEN; fi
+`);
   command('journalctl', 'echo 模拟服务日志\n');
   command('systemctl', `action=$1; shift
 if [ "\${1:-}" = '--quiet' ]; then shift; fi
 service=\${1:-}
 echo "$action $service" >> "$DEPLOY_TEST_STATE/events"
+if [ "$action" != daemon-reload ]; then test "$service" = renrenmmo; fi
 case "$action" in
   is-active) test -f "$DEPLOY_TEST_STATE/active-$service" ;;
-  is-enabled) test -f "$DEPLOY_TEST_STATE/enabled-$service" ;;
   enable) touch "$DEPLOY_TEST_STATE/enabled-$service" ;;
   disable) rm -f "$DEPLOY_TEST_STATE/enabled-$service" ;;
   stop) rm -f "$DEPLOY_TEST_STATE/active-$service" ;;
-  start|restart)
-    if [ "$service" = renrenmmo ]; then
-      test ! -f "$DEPLOY_TEST_STATE/active-renrengame"
-      if [ "\${FAIL_START_ONCE:-0}" = 1 ] && [ ! -f "$DEPLOY_TEST_STATE/start-failed" ]; then
-        touch "$DEPLOY_TEST_STATE/start-failed"; exit 1
-      fi
-    else
-      test ! -f "$DEPLOY_TEST_STATE/active-renrenmmo"
+  restart)
+    if [ "\${FAIL_START_ONCE:-0}" = 1 ] && [ ! -f "$DEPLOY_TEST_STATE/start-failed" ]; then
+      touch "$DEPLOY_TEST_STATE/start-failed"; exit 1
     fi
     touch "$DEPLOY_TEST_STATE/active-$service" ;;
   daemon-reload) : ;;
   *) exit 2 ;;
 esac
 `);
-  command('curl', `if [ "\${FAIL_HEALTH:-0}" = 1 ] && [ -f "$DEPLOY_TEST_STATE/active-renrenmmo" ]; then exit 1; fi
-test -f "$DEPLOY_TEST_STATE/active-renrengame" || test -f "$DEPLOY_TEST_STATE/active-renrenmmo"
+  command('curl', `echo "curl \${!#}" >> "$DEPLOY_TEST_STATE/events"
+if [ "\${FAIL_HEALTH:-0}" = 1 ] && [ -f "$DEPLOY_TEST_STATE/active-renrenmmo" ]; then exit 1; fi
+test -f "$DEPLOY_TEST_STATE/active-renrenmmo"
 if [ -f "$DEPLOY_TEST_STATE/verified" ] && [ -n "\${TEST_STATS_AFTER_BACKUP:-}" ]; then
   if [ "$TEST_STATS_AFTER_BACKUP" = offline ]; then exit 1; fi
   echo "$TEST_STATS_AFTER_BACKUP"
@@ -94,7 +83,7 @@ if [ "$1" = build ]; then
   test "\${FAIL_BUILD:-0}" != 1
   mkdir -p packages/client/dist/assets
   echo "\${TEST_ENTRY:-新版}" > packages/client/dist/index.html
-  echo 新版 > packages/client/dist/assets/game-new.js
+  echo 新版 > "packages/client/dist/assets/game-\${TEST_ASSET:-new}.js"
 fi
 `);
 
@@ -106,7 +95,7 @@ fi
   });
   const active = (service: string) => existsSync(join(state, 'active-' + service));
   const enabled = (service: string) => existsSync(join(state, 'enabled-' + service));
-  const events = () => readFileSync(join(state, 'events'), 'utf8');
+  const events = () => existsSync(join(state, 'events')) ? readFileSync(join(state, 'events'), 'utf8') : '';
   const addCompactMigration = (version = '027') => {
     const dir = join(repo, 'packages/server/migrations');
     mkdirSync(dir);
@@ -151,7 +140,7 @@ touch "$DEPLOY_TEST_STATE/verified"
     writeFileSync(join(previous, '019_mage_class.sql'), '');
     writeFileSync(join(previous, '023_expand_world.sql'), '');
   };
-  return { repo, git, run, active, enabled, events, app, oldApp, envDir, oldEnvDir, units, config, oldRelease, addManaMigration, addCompactMigration };
+  return { repo, git, run, active, enabled, events, app, envDir, units, config, addManaMigration, addCompactMigration };
 }
 
 it('登录页只在待发布时写入切换时的北京时间，重发已有记录的版本保留原时间', () => {
@@ -237,71 +226,133 @@ it('显式同版本发布只接受完整相同的版本号，并继续运行部�
   expect(realpathSync(join(f.app, 'current'))).toBe(current);
 });
 
-it('更名复用线上配置，验证构建后交接端口，并保留跨目录的旧资源', () => {
+it('全新部署只使用 renrenmmo 的生产配置、发布目录和服务', () => {
   const f = installation(), result = f.run();
   expect(result.status, result.stdout + result.stderr).toBe(0);
   expect(f.active('renrenmmo')).toBe(true);
   expect(f.enabled('renrenmmo')).toBe(true);
-  expect(f.active('renrengame')).toBe(false);
-  expect(f.enabled('renrengame')).toBe(false);
   expect(readFileSync(join(f.envDir, 'env'), 'utf8')).toBe(f.config);
   expect(statSync(join(f.envDir, 'env')).mode & 0o777).toBe(0o600);
-  expect(realpathSync(join(f.oldApp, 'current'))).toBe(f.oldRelease);
+  expect(realpathSync(join(f.app, 'current')).startsWith(join(f.app, 'releases') + '/')).toBe(true);
   const unit = readFileSync(join(f.units, 'renrenmmo.service'), 'utf8');
   expect(unit).toContain('WorkingDirectory=' + f.app + '/current/packages/server');
   expect(unit).toContain('EnvironmentFile=' + f.envDir + '/env');
-  for (const name of ['game-01.js', 'game-02.js', 'game-new.js']) expect(existsSync(join(f.app, 'current/packages/client/dist/assets', name))).toBe(true);
-  const events = f.events();
-  expect(events.indexOf('pnpm build')).toBeLessThan(events.indexOf('stop renrengame'));
-  expect(events.indexOf('stop renrengame')).toBeLessThan(events.indexOf('restart renrenmmo'));
-  expect(events.indexOf('restart renrenmmo')).toBeLessThan(events.indexOf('disable renrengame'));
+  expect(unit).toContain('RuntimeDirectory=renrenmmo');
+  expect(f.events()).toMatch(/pnpm build[\s\S]*enable renrenmmo\nrestart renrenmmo/);
+  expect(f.events()).not.toMatch(/^(?:stop|disable) /m);
 });
 
-it('准备失败保持旧服务在线，不读取开发配置或切换链接', () => {
-  const f = installation(), result = f.run({ FAIL_BUILD: '1' });
-  expect(result.status).not.toBe(0);
-  expect(f.active('renrengame')).toBe(true);
-  expect(f.enabled('renrengame')).toBe(true);
-  expect(f.events()).not.toContain('stop renrengame');
-  expect(existsSync(join(f.app, 'current'))).toBe(false);
+it('连续升级保留前两版资源，构建失败不切换链接或停止服务', () => {
+  const f = installation();
+  for (const name of ['01', '02', '03']) expect(f.run({ TEST_ASSET: name }).status).toBe(0);
+  const current = realpathSync(join(f.app, 'current'));
+  for (const name of ['01', '02', '03']) expect(existsSync(join(current, `packages/client/dist/assets/game-${name}.js`))).toBe(true);
+  expect(f.run({ FAIL_BUILD: '1' }).status).not.toBe(0);
+  expect(f.active('renrenmmo')).toBe(true);
+  expect(f.enabled('renrenmmo')).toBe(true);
+  expect(f.events()).not.toContain('stop renrenmmo');
+  expect(f.events().match(/restart renrenmmo/g)).toHaveLength(3);
+  expect(realpathSync(join(f.app, 'current'))).toBe(current);
 });
 
-it.each(['FAIL_START_ONCE', 'FAIL_HEALTH'])('%s 时停止新服务并恢复旧服务及开机启动', failure => {
+it.each(['FAIL_START_ONCE', 'FAIL_HEALTH'])('首次部署 %s 时撤销链接和自启，保留配置可重试', failure => {
   const f = installation(), result = f.run({ [failure]: '1' });
   expect(result.status).not.toBe(0);
-  expect(f.active('renrengame')).toBe(true);
-  expect(f.enabled('renrengame')).toBe(true);
   expect(f.active('renrenmmo')).toBe(false);
   expect(f.enabled('renrenmmo')).toBe(false);
   expect(existsSync(join(f.app, 'current'))).toBe(false);
-  expect(readFileSync(join(f.oldEnvDir, 'env'), 'utf8')).toBe(f.config);
-  expect(result.stdout).toContain('旧服务已恢复');
+  expect(readFileSync(join(f.envDir, 'env'), 'utf8')).toBe(f.config);
+  expect(f.run().status).toBe(0);
 });
 
-it('新旧配置冲突时不覆盖配置，也不停止线上服务', () => {
+it('全新部署遇到端口占用时停止，不接管其他进程', () => {
   const f = installation();
-  mkdirSync(f.envDir, { recursive: true });
-  writeFileSync(join(f.envDir, 'env'), '不同的配置');
-  const result = f.run();
+  const result = f.run({ PORT_BUSY: '1' });
   expect(result.status).not.toBe(0);
-  expect(result.stderr).toContain('新旧线上配置不一致');
-  expect(readFileSync(join(f.envDir, 'env'), 'utf8')).toBe('不同的配置');
-  expect(f.active('renrengame')).toBe(true);
-  expect(f.events()).not.toContain('stop renrengame');
+  expect(result.stderr).toContain('端口 5173 已经被');
+  expect(f.events()).not.toMatch(/pnpm|restart|stop/);
 });
 
-it('旧线上配置缺失时拒绝以开发配置代替', () => {
+it('生产配置文件缺失时拒绝以开发配置代替', () => {
   const f = installation();
-  rmSync(join(f.oldEnvDir, 'env'));
+  const env = join(f.envDir, 'env');
+  rmSync(env);
   const result = f.run();
   expect(result.status).not.toBe(0);
   expect(result.stderr).toContain('不能使用开发配置代替');
-  expect(existsSync(join(f.envDir, 'env'))).toBe(false);
-  expect(f.active('renrengame')).toBe(true);
-  expect(f.events()).not.toContain('stop renrengame');
+  expect(existsSync(env)).toBe(false);
+  expect(f.events()).toBe('');
 });
 
-it('完成更名后的普通部署启动失败仍回到上一个新名称版本', () => {
+it.each(['DATABASE_URL', 'REDIS_URL', 'HOST', 'PORT'])('生产配置 %s 缺失或去引号后为空时在构建前停止', key => {
+  const f = installation();
+  const env = join(f.envDir, 'env');
+  for (const value of [undefined, '', ' \t ', '""', "''", ' "  " ', "'\t'"]) {
+    const incomplete = value === undefined
+      ? f.config.replace(new RegExp(`^${key}=.*\\n`, 'm'), '')
+      : f.config + `${key}=${value}\nMAP_SEED=20261127\n`;
+    writeFileSync(env, incomplete);
+    const result = f.run();
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain(`缺少 ${key}`);
+    expect(result.stdout + result.stderr).not.toContain('production');
+    expect(readFileSync(env, 'utf8')).toBe(incomplete);
+  }
+  expect(f.events()).toBe('');
+  expect(existsSync(f.app)).toBe(false);
+});
+
+it('升级时地址含空白或端口越界不切换版本，也不重启服务', () => {
+  const f = installation();
+  expect(f.run().status).toBe(0);
+  const current = realpathSync(join(f.app, 'current'));
+  const events = f.events();
+  for (const setting of ['HOST=":: 1"', 'PORT=0', 'PORT=65536', 'PORT=5173.5']) {
+    writeFileSync(join(f.envDir, 'env'), f.config + setting + '\n');
+    const result = f.run();
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain(setting.startsWith('HOST=') ? 'HOST 不能含空白' : 'PORT 必须是');
+    expect(f.events()).toBe(events);
+    expect(realpathSync(join(f.app, 'current'))).toBe(current);
+    expect(f.active('renrenmmo')).toBe(true);
+  }
+});
+
+it('生产配置允许非空引号值，端口检查和健康检查使用解析后的最后一项', () => {
+  const f = installation();
+  const config = `DATABASE_URL='production'\nREDIS_URL="production"\nHOST=localhost\nPORT=5173\nHOST="::1"\nPORT='5199'\n`;
+  writeFileSync(join(f.envDir, 'env'), config);
+  const result = f.run();
+  expect(result.status, result.stderr).toBe(0);
+  expect(f.events()).toContain('ss -ltnH sport = :5199\n');
+  expect(f.events()).toContain('curl http://[::1]:5199/stats\n');
+  expect(result.stdout + result.stderr + f.events()).not.toContain('production');
+  expect(readFileSync(join(f.envDir, 'env'), 'utf8')).toBe(config);
+});
+
+it('不接受指向本服务发布目录外的 current 链接', () => {
+  const f = installation();
+  mkdirSync(f.app, { recursive: true });
+  symlinkSync(f.repo, join(f.app, 'current'));
+  expect(f.run().stderr).toContain('当前发布目录必须位于');
+  expect(realpathSync(join(f.app, 'current'))).toBe(f.repo);
+  expect(f.events()).not.toMatch(/pnpm|restart|stop/);
+  expect(existsSync(join(f.app, 'releases'))).toBe(false);
+});
+
+it('运行中的服务缺少发布链接或链接失效时不能视为全新安装', () => {
+  const f = installation();
+  expect(f.run().status).toBe(0);
+  const link = join(f.app, 'current');
+  rmSync(link);
+  expect(f.run().stderr).toContain('服务正在运行但缺少');
+  symlinkSync(join(f.app, 'releases/missing'), link);
+  expect(f.run().stderr).toContain('当前发布链接失效');
+  expect(f.active('renrenmmo')).toBe(true);
+  expect(f.events().match(/restart renrenmmo/g)).toHaveLength(1);
+});
+
+it('普通部署启动失败仍回到上一个版本', () => {
   const f = installation();
   expect(f.run().status).toBe(0);
   const previous = realpathSync(join(f.app, 'current'));
@@ -309,7 +360,7 @@ it('完成更名后的普通部署启动失败仍回到上一个新名称版本'
   expect(result.status).not.toBe(0);
   expect(realpathSync(join(f.app, 'current'))).toBe(previous);
   expect(f.active('renrenmmo')).toBe(true);
-  expect(f.active('renrengame')).toBe(false);
+  expect(f.enabled('renrenmmo')).toBe(true);
   expect(result.stdout).toContain('上一个版本已经恢复运行');
 });
 

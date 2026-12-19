@@ -372,13 +372,14 @@ pnpm capacity --count 1000 --suite   # 单世界容量测试，使用独立测�
 这台开发机同时也是线上环境，改代码之前要知道：
 
 - 线上版本是 systemd 服务 `renrenmmo`，代码在 `/opt/renrenmmo/current`（某个提交的副本），配置在 `/etc/renrenmmo/env`，监听 `[::1]:5173`，玩家通过预览域名访问。工作区里的改动不会影响它，直到执行 `deploy/deploy.sh`。发布命令和文件权限见 [README 的部署说明](README.md#部署)。
-- 旧的 `renrengame` 服务和 `/opt/renrengame`、`/etc/renrengame` 只保留作更名迁移的回退备份，不能同时启动新旧服务。新版部署脚本会迁移旧线上配置；普通更新切换失败时回退。首次部署迁移 023 后若健康检查失败，不能自动启动旧地图版本，须保留新发布目录并向前修复。不要从开发 `.env` 覆盖线上配置，也不要手工启动旧发布目录中的旧部署脚本。
+- 首次部署须预先准备 `/etc/renrenmmo/env`（权限 `0600`），明确填写生产 `DATABASE_URL`、`REDIS_URL`、`HOST` 和 `PORT`。不得从开发 `.env` 或其他安装导入配置。部署预检按解析后的最后一项判断空值，包含空引号和纯空白；端口占用和健康检查共用解析后的地址与端口，不输出连接串。
+- 只在 `/opt/renrenmmo/releases/` 内切换版本和保留前端资源。普通更新失败时回退到上一版；首次跨越迁移 023 后若健康检查失败，不能自动启动旧地图版本，须保留新发布目录并向前修复。不要启动旧发布目录中的部署脚本。
 - 已有安装首次部署迁移 027 时，部署脚本用线上配置和 `pg_dump` 导出数据库。旧服运行时，备份前跨两个自动存档周期检查 3 次，`pg_restore --list` 验证后、切换链接前再检查一次。任一检查发现存档积压或统计不可用都须中止切换。仅跨到 027 时备份目录为 `/opt/renrenmmo/backups/before-027-*/`，跨越多次迁移按最新的不兼容迁移号备份一次。备份与种子都应保密。保留旧版本和相同地图种子，严禁对新坐标直接启用旧服务。
 - 迁移 025 将法力改为双精度。首次切换前跨两个存档周期确认 `unsavedCharacters`、`pendingPvpTransfers` 均归零，积压时保留当前进程。切换后不能自动回退到使用整数数组保存法力的旧服。
 - **只有用户明确要求时才部署或重启线上服务。** 部署会让在线的玩家断线。
 - 线上占用了 5173 端口，`pnpm dev` 的客户端会自动换到下一个端口；游戏服务器的开发端口还是 8080。
 - 线上用的是 `mmo` 数据库的 `public` schema 和 Redis 的 0 号库，里面有真实玩家的账号。这台机器上的 `packages/server/.env` 已经改成开发专用：同一个库的 `dev` schema（连接串末尾的 `options=-c%20search_path%3Ddev`）和 Redis 的 1 号库。启动开发服务器、跑压测或测试脚本之前确认 `.env` 仍然是这样；用 `psql` 手工查数据时注意自己连的是哪个 schema。
-- `deploy/deploy.sh` 生成 systemd 单元和配置文件；要改服务的运行方式就改脚本，不要手工改 `/etc/systemd/system/renrenmmo.service`，下次部署会被覆盖。
+- `deploy/deploy.sh` 生成 systemd 单元，不改写生产配置；要改服务的运行方式就改脚本，不要手工改 `/etc/systemd/system/renrenmmo.service`，下次部署会被覆盖。
 
 ## 代码风格
 
