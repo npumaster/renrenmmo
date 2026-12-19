@@ -1,3 +1,29 @@
+/** 大批登录时在连接池外等候，给存档和在线检查留出连接。名额直接交给队首。 */
+export class EntryGate {
+  private active = 0;
+  private readonly waiting: (() => void)[] = [];
+
+  constructor(private readonly limit: number, private readonly maxWaiting: number) {}
+
+  get queued(): number { return this.waiting.length; }
+
+  async run(task: () => Promise<void>): Promise<boolean> {
+    if (this.active < this.limit) this.active++;
+    else {
+      if (this.waiting.length >= this.maxWaiting) return false;
+      await new Promise<void>(resolve => this.waiting.push(resolve));
+    }
+    try {
+      await task();
+      return true;
+    } finally {
+      const next = this.waiting.shift();
+      if (next) next();
+      else this.active--;
+    }
+  }
+}
+
 /**
  * 同一账号的读取、补领和入场必须连续完成。排到当前请求时才判断在线状态，
  * 在线角色直接换连接，不能把等待数据库期间过期的背包带回世界。

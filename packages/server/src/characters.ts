@@ -8,11 +8,12 @@ import type { RelicChange } from './relicStore';
 import { randomUUID } from 'node:crypto';
 import { weaponGem, sumAttributes, equipmentAttributes, EMPTY_ALLOCATION, bagTotals, cloneSlots, isFaction, levelForXp, normalizeUsername, readAffixMap, readBag, readEnhanceMap, readEquipment, readAppearance, readExpedition, readQuestState, readRunePouch, sanitizeInventory, sanitizeXp, WAREHOUSE_BASE_SIZE, WAREHOUSE_MAX_SIZE } from '@mmo/shared';
 import type { AffixMap, Appearance, CharacterProfile, BagSlots, EnhanceMap, Equipment, ExpeditionProgress, Inventory, ItemId, Point, QuestState, RunePouch } from '@mmo/shared';
-import { ChestConflictError, storedAttributes, writeLootTransfer } from './pvpLoot';
+import { ChestConflictError, isPlainInventory, storedAttributes, writeLootTransfer } from './pvpLoot';
 import type { LootTransfer } from './pvpLoot';
 import { dragonDropKey, dragonMageDropKey } from './dragonChallenge';
 import type { DragonBattle } from './dragonChallenge';
 import { writeDragonBattle } from './dragonStore';
+import { Durations } from './metrics';
 
 /** 角色要存档的状态：位置、血量、背包和手里的武器。hp 为 0 表示下线时是死亡状态。 */
 export interface CharacterState {
@@ -108,6 +109,11 @@ interface QueuedBattle {
 }
 
 type QueuedAction = (QueuedLoot | QueuedBattle | { id: string; standings: Results; confirm: () => void } | { id: string; relic: RelicChange; confirm: () => void }) & { queuedAt: number };
+type InventoryAction = Extract<QueuedAction, QueuedLoot>;
+
+function independent(action: QueuedAction): action is InventoryAction {
+  return 'transfer' in action && isPlainInventory(action.transfer);
+}
 
 /** 只隔离数据库确定拒绝的数据。连接中断、未知提交结果、世界轮次冲突仍交给原有恢复流程。 */
 function isRowError(error: unknown): boolean {
@@ -156,9 +162,10 @@ export class CharacterStore {
   /** 正在写的那一批。 */
   private readonly flushing = new Map<number, CharacterState>();
   private flushPromise: Promise<void> | null = null;
-  /** 成功完成的写入批次数，load 用它判断读到的数据是否可能过时。 */
-  private flushCount = 0;
-  private readonly lootQueue: QueuedAction[] = [];
+  /** 只跟踪正在读档的角色，避免其他角色的连续确认让一次重登无限重读。 */
+  private readonly reads = new Map<number, { count: number; version: number }>();
+  // 保持入队顺序，允许并发返回的确认直接删除任意位置，不移动队尾。
+  private readonly lootQueue = new Set<QueuedAction>();
   private readonly latestLootSave = new Map<number, QueuedLoot>();
   private readonly vitals = new Map<number, Vitals>();
   private readonly flushingVitals = new Map<number, Vitals>();
@@ -168,7 +175,13 @@ export class CharacterStore {
   private failures = 0;
   private failedSince?: number;
 
-  constructor(private readonly db: Queryable) {}
+  readonly transferWait = new Durations();
+  readonly transferWrite = new Durations();
+  private readonly concurrency: number;
+
+  constructor(private readonly db: Queryable, concurrency = 4) {
+    this.concurrency = Number.isInteger(concurrency) ? Math.min(8, Math.max(1, concurrency)) : 1;
+  }
 
   /** 和登录使用同一个账号唯一索引，由数据库决定哪些名字属于同一个角色。 */
   async findChatCharacterId(name: string): Promise<number | undefined> {
@@ -187,17 +200,18 @@ export class CharacterStore {
       this.appearances, this.flushingAppearances]) {
       for (const id of states.keys()) ids.add(id);
     }
-    return ids.size + (this.lootQueue.some(action => !('transfer' in action)) ? 1 : 0);
+    for (const action of this.lootQueue) if (!('transfer' in action)) return ids.size + 1;
+    return ids.size;
   }
 
   get pendingLootCount(): number {
-    return this.lootQueue.length;
+    return this.lootQueue.size;
   }
 
   get saveStats() {
     const now = performance.now();
     return {
-      oldestPendingTransferMs: this.lootQueue.length ? Math.floor(now - this.lootQueue[0].queuedAt) : 0,
+      oldestPendingTransferMs: Math.floor(now - (this.lootQueue.values().next().value?.queuedAt ?? now)),
       failedFlushes: this.failures,
       failingForMs: this.failedSince === undefined ? 0 : Math.floor(now - this.failedSince),
     };
@@ -222,26 +236,27 @@ export class CharacterStore {
     const action = { id: randomUUID(), queuedAt: performance.now(), characterId, state: copyState(state), transfer, confirm };
     this.dirty.delete(characterId);
     this.vitals.delete(characterId);
-    this.lootQueue.push(action);
+    this.lootQueue.add(action);
     this.latestLootSave.set(characterId, action);
   }
 
   queueResults(standings: Results, confirm: () => void): void {
-    this.lootQueue.push({ id: randomUUID(), queuedAt: performance.now(), standings, confirm });
+    this.lootQueue.add({ id: randomUUID(), queuedAt: performance.now(), standings, confirm });
   }
 
   queueRelic(relic: RelicChange, confirm: () => void): void {
-    this.lootQueue.push({ id: randomUUID(), queuedAt: performance.now(), relic, confirm });
+    this.lootQueue.add({ id: randomUUID(), queuedAt: performance.now(), relic, confirm });
   }
 
   queueDragonBattle(battle: DragonBattle, confirm: QueuedBattle['confirm']): void {
-    this.lootQueue.push({ id: randomUUID(), queuedAt: performance.now(), battle, confirm });
+    this.lootQueue.add({ id: randomUUID(), queuedAt: performance.now(), battle, confirm });
   }
 
   /** 已过期的掉落可以清理，仍在等待数据库确认的拾取和交易凭据必须留给重试。 */
   async pruneExpiredLoot(now: number): Promise<void> {
-    const pendingIds = this.lootQueue.map(({ id }) => id);
-    const pendingDrops = this.lootQueue.flatMap(action =>
+    const pending = [...this.lootQueue];
+    const pendingIds = pending.map(({ id }) => id);
+    const pendingDrops = pending.flatMap(action =>
       'transfer' in action && action.transfer.kind === 'pickup' ? [action.transfer.key]
         : 'battle' in action ? [dragonDropKey(action.battle), dragonMageDropKey(action.battle)] : []);
     await this.db.query(
@@ -274,8 +289,16 @@ export class CharacterStore {
   }): Promise<SavedCharacter | null | undefined> {
     let waitedForSave = false;
     for (;;) {
-      const flushCount = this.flushCount;
-      const res = await this.db.query('SELECT x, z, hp, mana, class_id, focus, profession_pending, profession_parcel, xmin::text AS row_version, items, weapon, faction, appearance, expedition, bag_slots, equipment, equipment_affixes, equipment_enhance, runes, xp, quests, warehouse_slots, warehouse_gold, warehouse_size, merit, lifetime_merit, strength_points, dexterity_points, intelligence_points, attribute_revision, weapon_gem, pickaxe FROM characters WHERE id = $1', [characterId]);
+      const readers = this.reads.get(characterId) ?? { count: 0, version: 0 };
+      this.reads.set(characterId, readers);
+      readers.count++;
+      const version = readers.version;
+      let res;
+      try {
+        res = await this.db.query('SELECT x, z, hp, mana, class_id, focus, profession_pending, profession_parcel, xmin::text AS row_version, items, weapon, faction, appearance, expedition, bag_slots, equipment, equipment_affixes, equipment_enhance, runes, xp, quests, warehouse_slots, warehouse_gold, warehouse_size, merit, lifetime_merit, strength_points, dexterity_points, intelligence_points, attribute_revision, weapon_gem, pickaxe FROM characters WHERE id = $1', [characterId]);
+      } finally {
+        if (--readers.count === 0) this.reads.delete(characterId);
+      }
       const row = res.rows.at(0);
       const storedAppearance = readAppearance(row?.appearance);
       const pendingAppearance = this.appearances.get(characterId) ?? this.flushingAppearances.get(characterId);
@@ -285,7 +308,7 @@ export class CharacterStore {
       if (row?.appearance != null && !profile) throw new Error('角色阵营或造型存档无效');
       const pending = this.dirty.get(characterId) ?? this.latestLootSave.get(characterId)?.state ?? this.flushing.get(characterId);
       // 查询期间可能刚写入退装凭据。离线入场即使有内存存档，也要重读待领区。
-      if (flushCount !== this.flushCount && (!pending || entry?.canClaimParcel())) continue;
+      if (version !== readers.version && (!pending || entry?.canClaimParcel())) continue;
       const moving = this.vitals.get(characterId) ?? (!pending ? this.flushingVitals.get(characterId) : undefined);
       const parcel = Array.isArray(row?.profession_parcel) && row.profession_parcel.length > 0
         ? { items: row.profession_parcel, version: String(row.row_version) } : undefined;
@@ -363,7 +386,7 @@ export class CharacterStore {
   /** 把记下的状态写进库。同一时间只有一批在写；写失败时抛出错误，数据保留到下次。 */
   async flush(): Promise<void> {
     while (this.flushPromise) await this.flushPromise.catch(() => {});
-    if (this.dirty.size === 0 && this.lootQueue.length === 0 && this.vitals.size === 0 && this.appearances.size === 0) return;
+    if (this.dirty.size === 0 && this.lootQueue.size === 0 && this.vitals.size === 0 && this.appearances.size === 0) return;
     this.flushPromise = this.writePending();
     try {
       await this.flushPromise;
@@ -385,6 +408,11 @@ export class CharacterStore {
     }
   }
 
+  /** 停止模拟后没有下一次定时写入，世界结算的确认还可能产生个人奖励。 */
+  async flushOnShutdown(): Promise<void> {
+    do { await this.flush(); } while (this.pendingCount || this.pendingLootCount);
+  }
+
   private async writePending(): Promise<void> {
     const blocked = new Set<number>();
     const blockedMilitary = new Set<number>();
@@ -392,9 +420,22 @@ export class CharacterStore {
     let failure: unknown;
     const remember = (error: unknown) => { failure ??= error; };
 
-    // 失败和被它阻挡的事务都保留原编号、次序与清理保护。只让没有依赖的写入通过。
-    for (let i = 0; i < this.lootQueue.length;) {
-      const action = this.lootQueue[i];
+    // 只处理本轮开始时已有的事务，持续入队也要让普通存档获得写入机会。
+    const groups = new Map<number, InventoryAction[]>();
+    for (const action of [...this.lootQueue]) {
+      if (!this.lootQueue.has(action)) continue; // 前面的宝箱冲突可能撤销了后续快照。
+      if (this.concurrency > 1 && independent(action)) {
+        if (blocked.has(action.characterId)) continue;
+        const group = groups.get(action.characterId);
+        if (group) group.push(action);
+        else groups.set(action.characterId, [action]);
+        continue;
+      }
+      // 只在连续的普通背包事务内并行。军功、共享对象和世界事务前后都排空在途写入。
+      if (groups.size) {
+        await this.writeInventories(groups, blocked, remember);
+        groups.clear();
+      }
       const characterId = 'characterId' in action ? action.characterId : undefined;
       const key = sharedResource(action);
       // 战败存档属于被击败者，得分者可能还在另一笔战败、护运或巨龙结算中。
@@ -404,7 +445,7 @@ export class CharacterStore {
       if (!waiting && (characterId === undefined || !blocked.has(characterId)) && (!key || !resources.has(key))) {
         let confirm: (() => void) | undefined;
         try {
-          confirm = await this.writeAction(action);
+          confirm = await this.attempt(action);
         } catch (error) {
           if (error instanceof ChestConflictError && 'transfer' in action && action.transfer.kind === 'chest') {
             this.rejectChest(action.characterId, action.transfer);
@@ -414,12 +455,7 @@ export class CharacterStore {
           remember(error);
         }
         if (confirm) {
-          this.lootQueue.splice(i, 1);
-          if ('characterId' in action && this.latestLootSave.get(action.characterId) === action) {
-            this.latestLootSave.delete(action.characterId);
-          }
-          this.flushCount++;
-          confirm();
+          this.acknowledge(action, confirm);
           continue;
         }
       }
@@ -429,8 +465,9 @@ export class CharacterStore {
         blockedMilitary.add(e.id);
         if (e.opponent !== undefined) blockedMilitary.add(e.opponent);
       }
-      i++;
     }
+
+    if (groups.size) await this.writeInventories(groups, blocked, remember);
 
     // 新事务也可能在上一批写入期间入队。每次取批都复核，防止未确认的背包经普通存档写回。
     if (this.dirty.size) await this.writeRows(this.dirty, this.flushing, batch => this.writeBatch(batch),
@@ -439,6 +476,63 @@ export class CharacterStore {
       remember, id => !this.latestLootSave.has(id) && !this.dirty.has(id));
     if (this.appearances.size) await this.writeRows(this.appearances, this.flushingAppearances, batch => this.writeAppearances(batch), remember);
     if (failure) throw failure;
+  }
+
+  private async writeInventories(
+    groups: Map<number, InventoryAction[]>, blocked: Set<number>, remember: (error: unknown) => void,
+  ): Promise<void> {
+    // 每个角色最多占一个名额，确认后排到队尾，避免连续操作的角色独占连接。
+    const ready = [...groups.values()].map(actions => ({ actions, index: 0 }));
+    let cursor = 0, stopped = false;
+    const worker = async () => {
+      while (!stopped && cursor < ready.length) {
+        const group = ready[cursor++];
+        const action = group.actions[group.index++];
+        let confirm: () => void;
+        try {
+          confirm = await this.attempt(action);
+        } catch (error) {
+          if (!isRowError(error)) { stopped = true; throw error; }
+          remember(error);
+          blocked.add(action.characterId);
+          continue;
+        }
+        try {
+          this.acknowledge(action, confirm);
+        } catch (error) {
+          stopped = true;
+          throw error;
+        }
+        if (group.index < group.actions.length) ready.push(group);
+      }
+    };
+    // 连接异常只停止派发，已发出的写入仍须逐笔确认，不能让下一轮与其重叠。
+    const results = await Promise.allSettled(Array.from({ length: Math.min(this.concurrency, ready.length) }, worker));
+    for (const result of results) if (result.status === 'rejected') throw result.reason;
+  }
+
+  private invalidateRead(id: number): void {
+    const readers = this.reads.get(id);
+    if (readers) readers.version++;
+  }
+
+  private acknowledge(action: QueuedAction, confirm: () => void): void {
+    this.lootQueue.delete(action);
+    if ('characterId' in action) {
+      if (this.latestLootSave.get(action.characterId) === action) this.latestLootSave.delete(action.characterId);
+      this.invalidateRead(action.characterId);
+    }
+    this.transferWait.add(performance.now() - action.queuedAt);
+    confirm();
+  }
+
+  private async attempt(action: QueuedAction): Promise<() => void> {
+    const started = performance.now();
+    try {
+      return await this.writeAction(action);
+    } finally {
+      this.transferWrite.add(performance.now() - started);
+    }
   }
 
   private async writeAction(action: QueuedAction): Promise<() => void> {
@@ -461,15 +555,14 @@ export class CharacterStore {
   private rejectChest(characterId: number, chest: Extract<LootTransfer, { kind: 'chest' }>): void {
     // 这些快照依赖尚未提交的钥匙消耗，不能把失败的操作经普通保存写回。
     const discarded: MilitaryEvent[] = [];
-    for (let i = this.lootQueue.length - 1; i >= 0; i--) {
-      const queued = this.lootQueue[i];
+    for (const queued of [...this.lootQueue].reverse()) {
       if ('characterId' in queued && queued.characterId === characterId) {
         if (queued.transfer.military) discarded.push(...queued.transfer.military);
-        this.lootQueue.splice(i, 1);
+        this.lootQueue.delete(queued);
       }
     }
     this.latestLootSave.delete(characterId); this.dirty.delete(characterId); this.vitals.delete(characterId);
-    this.flushCount++;
+    this.invalidateRead(characterId);
     this.onChestConflict?.(characterId, chest.worldKey, chest.objectId, discarded);
   }
 
@@ -488,8 +581,10 @@ export class CharacterStore {
     const save = async (batch: Map<number, T>): Promise<void> => {
       try {
         await write(batch);
-        this.flushCount++;
-        for (const id of batch.keys()) writing.delete(id);
+        for (const id of batch.keys()) {
+          this.invalidateRead(id);
+          writing.delete(id);
+        }
       } catch (error) {
         if (!isRowError(error)) throw error;
         if (batch.size === 1) { remember(error); return; }

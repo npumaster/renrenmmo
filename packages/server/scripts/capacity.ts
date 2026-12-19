@@ -18,9 +18,9 @@ const { values } = parseArgs({ options: {
   pistols: { type: 'boolean' }, mages: { type: 'boolean' }, professions: { type: 'boolean' },
 } });
 const limit = Number(values.count), duration = Number(values.duration), bandwidth = Number(values['egress-mbps']);
-if (!Number.isInteger(limit) || limit < 1 || limit > 1000 || !Number.isInteger(duration) || duration < 1 ||
+if (!Number.isInteger(limit) || limit < 1 || limit > 2000 || !Number.isInteger(duration) || duration < 1 ||
     !['mixed', 'battle', 'village'].includes(values.scenario) ||
-    (values['egress-mbps'] !== undefined && (!Number.isFinite(bandwidth) || bandwidth <= 0))) throw new Error('请检查人数（1–1000）、稳态时长、出口带宽和场景。');
+    (values['egress-mbps'] !== undefined && (!Number.isFinite(bandwidth) || bandwidth <= 0))) throw new Error('请检查人数（1–2000）、稳态时长、出口带宽和场景。');
 if (values.professions && (values.pistols || values.mages)) throw Error('四职业测试须单独运行');
 const endpoint = new URL(values.url), url = new URL(values.url);
 url.protocol = url.protocol === 'wss:' ? 'https:' : 'http:';
@@ -43,12 +43,14 @@ if (values['local-cleanup']) {
 }
 
 interface Stats {
-  saves: { failedFlushes: number };
+  saves: { failedFlushes: number; oldestPendingTransferMs: number };
+  pendingPvpTransfers: number;
+  workers: Record<string, number>;
   spellsStarted: number; spellsCompleted: number; spellsCancelled: number; spellHits: number; shieldAbsorbed: number; manaPotionsUsed: number;
   players: number; drops: number; skippedTicks: number; unsavedCharacters: number;
-  histograms: Record<'tick' | 'lag' | 'move', [number, number][]>;
+  histograms: Record<string, [number, number][]>;
   network: { bytes: number; bytesPerSecond: number; bufferedBytes: number; slowDisconnects: number; skippedSnapshots: number };
-  sync: { peakOthers: number; busyFrames: number; coalescedFrames: number; repairedFrames: number };
+  sync: { peakOthers: number; busyFrames: number; coalescedFrames: number; repairedFrames: number; monsterRepairs?: number };
   process: { rssBytes: number; cpuMs: number };
 }
 async function stats(): Promise<Stats> {
@@ -108,6 +110,11 @@ async function stage(count: number, seconds: number, scenario: string): Promise<
   const children: ChildProcess[] = [];
   let baseline: Stats | undefined, finish: Stats | undefined, sampleTimer: NodeJS.Timeout | undefined;
   let ready = 0, peakBytes = 0, peakRss = 0, backlogWindows = 0, congested = false, sampling = false;
+  let peakPending = 0, oldestPendingMs = 0;
+  const observe = (s: Stats) => {
+    peakPending = Math.max(peakPending, s.pendingPvpTransfers);
+    oldestPendingMs = Math.max(oldestPendingMs, s.saves.oldestPendingTransferMs);
+  };
   const results: Result[] = [];
   const mageWeapons = ['mage_staff_1', 'mage_staff_2', 'mage_staff_4'] as const;
   let mageIndex = 0, archerIndex = 0;
@@ -167,6 +174,7 @@ async function stage(count: number, seconds: number, scenario: string): Promise<
       if (m.ready && ++ready === children.length) {
         try {
           baseline = await stats();
+          observe(baseline);
           for (const c of children) c.send('start');
           console.log(`[容量] ${count} 人全部就绪`);
           sampleTimer = setInterval(async () => {
@@ -174,6 +182,7 @@ async function stage(count: number, seconds: number, scenario: string): Promise<
             sampling = true;
             try {
               const sample = await stats();
+              observe(sample);
               peakBytes = Math.max(peakBytes, sample.network.bytesPerSecond);
               peakRss = Math.max(peakRss, sample.process.rssBytes);
               backlogWindows = sample.network.bufferedBytes > 1 << 20 ? backlogWindows + 1 : 0;
@@ -196,13 +205,17 @@ async function stage(count: number, seconds: number, scenario: string): Promise<
       return false;
     }
     const end = finish;
+    observe(end);
     await drain();
     const failedFlushes = (await stats()).saves.failedFlushes - baseline.saves.failedFlushes;
     const sum = (k: keyof Result) => results.reduce((n, r) => n + r[k], 0);
     const startHist = baseline.histograms;
-    const pct = (k: 'tick' | 'move' | 'lag', p: number) => percentile(startHist[k], end.histograms[k], p);
+    const pct = (k: string, p: number) => percentile(startHist[k], end.histograms[k], p);
     const result = { count, scenario, seconds: Math.min(...results.map(r => r.seconds)), online: sum('online'),
       tickP95: pct('tick', .95), tickP99: pct('tick', .99), loopP99: pct('lag', .99), moveP95: pct('move', .95),
+      workers: end.workers, peakPending, oldestPendingMs,
+      stagesMs: Object.fromEntries(Object.keys(startHist).filter(k => !['tick', 'lag', 'move'].includes(k))
+        .map(k => [k, { p95: pct(k, .95), p99: pct(k, .99) }])),
       skipped: end.skippedTicks - baseline.skippedTicks, unknown: sum('unknown'), brokenFrames: sum('brokenFrames'),
       slowDisconnects: end.network.slowDisconnects - baseline.network.slowDisconnects, congested,
       droppedSnapshots: end.network.skippedSnapshots - baseline.network.skippedSnapshots,
@@ -212,6 +225,7 @@ async function stage(count: number, seconds: number, scenario: string): Promise<
       cpuCores: Number(((end.process.cpuMs - baseline.process.cpuMs) / (1000 * seconds)).toFixed(2)),
       snapshotsPerPlayerSecond: Number((sum('snapshots') / seconds / count).toFixed(2)), chatDeliveries: sum('chat'),
       busySyncFrames: end.sync.busyFrames - baseline.sync.busyFrames, repairedFrames: end.sync.repairedFrames - baseline.sync.repairedFrames,
+      monsterRepairs: (end.sync.monsterRepairs ?? 0) - (baseline.sync.monsterRepairs ?? 0),
       coalescedFrames: end.sync.coalescedFrames - baseline.sync.coalescedFrames,
       ...(values.mages ? { spellsStarted: end.spellsStarted - baseline.spellsStarted, spellsCompleted: end.spellsCompleted - baseline.spellsCompleted, spellsCancelled: end.spellsCancelled - baseline.spellsCancelled, spellHits: end.spellHits - baseline.spellHits, shieldAbsorbed: end.shieldAbsorbed - baseline.shieldAbsorbed, manaPotionsUsed: end.manaPotionsUsed - baseline.manaPotionsUsed } : {}),
       hits: sum('hits'), pvpHits: sum('pvpHits'), pickups: sum('pickups'), atRally: sum('atRally'),
@@ -240,7 +254,7 @@ async function stage(count: number, seconds: number, scenario: string): Promise<
 try {
   if (values.suite) {
     const ladder: number[] = [];
-    for (const n of [...new Set([50, 200, 500, limit].filter(n => n <= limit))]) {
+    for (const n of [...new Set([50, 200, 500, 1000, limit].filter(n => n <= limit))]) {
       if (!await stage(n, 600, 'mixed')) break;
       ladder.push(n);
     }

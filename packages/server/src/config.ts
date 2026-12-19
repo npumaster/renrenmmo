@@ -1,4 +1,6 @@
 import { SERVER_PORT } from '@mmo/shared';
+import { availableParallelism } from 'node:os';
+import { PATH_BATCH } from './compute';
 
 export interface Config {
   port: number;
@@ -11,7 +13,9 @@ export interface Config {
   mapSeed: number;
   maxPlayers: number;
   pathWorkers: number;
-  syncWorker: boolean;
+  pathBatch: number;
+  syncWorkers: number;
+  saveConcurrency: number;
   databaseUrl: string;
   redisUrl: string;
 }
@@ -24,6 +28,7 @@ export function loadConfig(): Config {
     // 没有 .env 是正常情况（比如线上直接用环境变量），其他错误要报出来。
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
   }
+  const cores = availableParallelism();
   return {
     port: Number(process.env.PORT) || SERVER_PORT,
     host: process.env.HOST || undefined,
@@ -31,17 +36,19 @@ export function loadConfig(): Config {
     adminSocket: process.env.RENRENMMO_ADMIN_SOCKET || undefined,
     mapSeed: Number(process.env.MAP_SEED) || 20261127,
     maxPlayers: Number(process.env.MAX_PLAYERS) || 2000,
-    pathWorkers: workerCount('PATH_WORKERS', 2, 8),
-    syncWorker: workerCount('SYNC_WORKER', 1, 1) === 1,
+    pathWorkers: integer('PATH_WORKERS', cores >= 8 ? 4 : 2, 0, 8),
+    pathBatch: integer('PATH_BATCH_SIZE', PATH_BATCH, 1, 32),
+    syncWorkers: integer('SYNC_WORKER', cores >= 12 ? 4 : cores >= 6 ? 2 : 1, 0, 4),
+    saveConcurrency: integer('SAVE_CONCURRENCY', 4, 1, 8),
     databaseUrl: required('DATABASE_URL'),
     redisUrl: required('REDIS_URL'),
   };
 }
 
-function workerCount(name: string, fallback: number, max: number): number {
+function integer(name: string, fallback: number, min: number, max: number): number {
   if (process.env[name] === undefined) return fallback;
   const n = Number(process.env[name]);
-  if (!Number.isInteger(n) || n < 0 || n > max) throw new Error(`${name} 必须是 0 到 ${max} 的整数`);
+  if (!Number.isInteger(n) || n < min || n > max) throw new Error(`${name} 必须是 ${min} 到 ${max} 的整数`);
   return n;
 }
 

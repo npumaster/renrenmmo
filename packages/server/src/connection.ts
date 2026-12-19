@@ -1,5 +1,5 @@
 import { WebSocket } from 'ws';
-import { encode } from '@mmo/shared';
+import { encode, SNAPSHOT_EVERY_TICKS, TICK_MS } from '@mmo/shared';
 import type { CHAT_VERSION, ServerMsg } from '@mmo/shared';
 import type { Connection } from './entity';
 
@@ -9,6 +9,19 @@ const DISCONNECT_BYTES = 8 << 20;
 const encoded = new WeakMap<ServerMsg, { text: string; size: number }>();
 const pendingFlushes = new Set<() => void>();
 let flushScheduled = false;
+const broadcasts = new Set<() => void>();
+let broadcastTimer: NodeJS.Timeout | undefined;
+
+// 群聊和非回执的场景广播可随下一条控制消息或快照发出。无快照时最多聚合一个快照周期。
+function scheduleBroadcast(flush: () => void): void {
+  if (pendingFlushes.has(flush)) return;
+  broadcasts.add(flush);
+  broadcastTimer ??= setTimeout(() => {
+    broadcastTimer = undefined;
+    for (const send of broadcasts) scheduleFlush(send);
+    broadcasts.clear();
+  }, TICK_MS * SNAPSHOT_EVERY_TICKS);
+}
 
 /** 千人团战不能用一整轮微任务连续写 socket，否则计时器无法推进模拟。 */
 function scheduleFlush(flush: () => void): void {
@@ -37,12 +50,14 @@ export function createConnection(
   chatVersion?: typeof CHAT_VERSION,
   stats?: WireStats,
   batchControls = false,
+  socket?: Pick<import('node:net').Socket, 'cork' | 'uncork'>,
 ): Connection {
   const pending: string[] = [];
   let queued = 0;
   function flush(): void {
     // 快照会主动提前提交该连接的控制消息，删除已排队回调，避免重复占用发送额度。
     pendingFlushes.delete(flush);
+    broadcasts.delete(flush);
     if (!pending.length) return;
     if (ws.readyState === WebSocket.OPEN) {
       ws.send(pending.length === 1 ? pending[0] : '[' + pending.join(',') + ']');
@@ -65,14 +80,20 @@ export function createConnection(
     canSend,
     sendSnapshot(bytes) {
       if (!canSend()) return false;
-      flush();
-      if (ws.bufferedAmount > SNAPSHOT_DROP_BYTES) {
-        if (stats) stats.skippedSnapshots++;
-        return false;
+      const stream = pending.length ? socket : undefined;
+      stream?.cork();
+      try {
+        if (pending.length) flush();
+        if (ws.bufferedAmount > SNAPSHOT_DROP_BYTES) {
+          if (stats) stats.skippedSnapshots++;
+          return false;
+        }
+        ws.send(bytes);
+        if (stats) stats.bytes += bytes.byteLength;
+        return true;
+      } finally {
+        stream?.uncork();
       }
-      ws.send(bytes);
-      if (stats) stats.bytes += bytes.byteLength;
-      return true;
     },
     send(msg) {
       if (!canSend()) return;
@@ -89,7 +110,11 @@ export function createConnection(
         pending.push(data.text);
         queued += data.size;
         if (queued >= 64 * 1024) flush();
-        else scheduleFlush(flush);
+        else if ((msg.t === 'chatMessage' && msg.requestId === undefined && (msg.channel === 'world' || msg.channel === 'alliance')) ||
+          (socket && (msg.t === 'enter' || msg.t === 'leave' || msg.t === 'combatTarget' || msg.t === 'monsterTarget' ||
+            msg.t === 'threatState'))) {
+          scheduleBroadcast(flush);
+        } else scheduleFlush(flush);
       } else {
         ws.send(data.text);
         if (stats) stats.bytes += data.size;

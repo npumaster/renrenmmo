@@ -56,6 +56,11 @@ export type LootTransfer = { military?: readonly MilitaryEvent[] } & (
   | { kind: 'death'; stacks: readonly LootStack[] }
   | { kind: 'pickup'; key: string; before: number; count: number });
 
+/** 只有普通背包快照不依赖其他角色、世界状态或退装待领区。 */
+export function isPlainInventory(transfer: LootTransfer): boolean {
+  return transfer.kind === 'inventory' && !transfer.military?.length && !transfer.returnedGear?.length;
+}
+
 interface TransferResult {
   id: string;
   settledAt: number;
@@ -101,8 +106,30 @@ export async function writeLootTransfer(
   const addAttributes = attributes ? `strength_points = strength_points + $40::smallint,
     dexterity_points = dexterity_points + $41::smallint, intelligence_points = intelligence_points + $42::smallint,
     attribute_revision = attribute_revision + 1,` : '';
-  const result = await db.query(
-    `WITH reserved AS MATERIALIZED (
+  const gear = readEquipment(state.equipment, state.weapon);
+  // 两条路径共用快照列与参数编号，避免装备、任务等字段只在一种事务里保存。
+  const snapshot = `x = $3, z = $4, hp = $5, items = $6::jsonb, weapon = $7,
+         weapon_gem = $36::text, pickaxe = COALESCE($37::text, pickaxe),
+         expedition = $12::jsonb, bag_slots = $13::jsonb, equipment = $14::jsonb,
+         equipment_affixes = $28::jsonb, equipment_enhance = $32::jsonb, mana = $29, focus = $33, runes = $30::jsonb,
+         xp = $15, quests = $16::jsonb, updated_at = now()`;
+  const receipt = `SELECT extract(epoch FROM settled_at)::float8 * 1000 AS settled_at FROM applied
+     UNION ALL
+     SELECT extract(epoch FROM settled_at)::float8 * 1000 FROM pvp_loot_transfers WHERE id = $1`;
+  // 高频存档无需规划掉落、宝箱、遗迹、巨龙或军功写入。仍在同一语句内抢占凭据，
+  // 且只接受空的附加参数，防止误走此路径时只保存角色而遗漏关联操作。
+  const sql = isPlainInventory(transfer) ? `WITH reserved AS (
+       INSERT INTO pvp_loot_transfers (id, character_id, settled_at)
+       SELECT $1::uuid, $2::int, clock_timestamp()
+       WHERE ($8::text, $9::int, $10::int, $17::text, $18::text, $19::int, $21::text, $22::int,
+              $23::jsonb, $24::jsonb, $25::int, $26::int, $27::int, $31::int, $35::jsonb) IS NULL
+         AND $11::jsonb = '[]'::jsonb AND $20::double precision = 0 AND $34::jsonb = '[]'::jsonb
+       ON CONFLICT (id) DO NOTHING RETURNING settled_at
+     ), applied AS (
+       UPDATE characters SET ${snapshot}
+       FROM reserved WHERE characters.id = $2 RETURNING reserved.settled_at
+     )
+     ${receipt}` : `WITH reserved AS MATERIALIZED (
        SELECT id FROM pvp_drops WHERE id = $8::text AND count = $9::int FOR UPDATE
      ), chest_reserved AS MATERIALIZED (
        SELECT world_key, object_id FROM world_chests
@@ -122,13 +149,9 @@ export async function writeLootTransfer(
          ${reserveAttributes}
        ON CONFLICT (id) DO NOTHING RETURNING settled_at
      ), saved AS (
-       UPDATE characters SET x = $3, z = $4, hp = $5, items = $6::jsonb, weapon = $7,
-         weapon_gem = $36::text, pickaxe = COALESCE($37::text, pickaxe),
+       UPDATE characters SET ${snapshot},
          ${addAttributes}
-         expedition = $12::jsonb, bag_slots = $13::jsonb, equipment = $14::jsonb,
-         equipment_affixes = $28::jsonb, equipment_enhance = $32::jsonb, mana = $29, focus = $33, runes = $30::jsonb,
          profession_parcel = CASE WHEN $35::jsonb IS NULL THEN profession_parcel ELSE profession_parcel || $35::jsonb END,
-         xp = $15, quests = $16::jsonb, updated_at = now(),
          warehouse_slots = COALESCE($24::jsonb, warehouse_slots), warehouse_gold = COALESCE($25::int, warehouse_gold),
          warehouse_size = COALESCE($31::int, warehouse_size),
          merit = COALESCE($26::int, merit), lifetime_merit = COALESCE($27::int, lifetime_merit)
@@ -158,23 +181,22 @@ export async function writeLootTransfer(
          points int, opponent int, "supplyRank" smallint)
        CROSS JOIN saved
      )
-     SELECT extract(epoch FROM settled_at)::float8 * 1000 AS settled_at FROM applied
-     UNION ALL
-     SELECT extract(epoch FROM settled_at)::float8 * 1000 FROM pvp_loot_transfers WHERE id = $1`,
+     ${receipt}`;
+  const result = await db.query(sql,
     [
       id, characterId, state.x, state.z, state.hp, JSON.stringify(state.items), state.weapon,
       pickup?.key ?? null, pickup?.before ?? null, pickup ? pickup.before - pickup.count : null,
       JSON.stringify(stacks), JSON.stringify(state.expedition ?? {}),
-      JSON.stringify(state.slots ?? readBag(state.items).slots), JSON.stringify(readEquipment(state.equipment, state.weapon)),
+      JSON.stringify(state.slots ?? readBag(state.items).slots), JSON.stringify(gear),
       sanitizeXp(state.xp), JSON.stringify(state.quests ?? {}),
       chest?.worldKey ?? null, chest?.objectId ?? null, chest?.generation ?? null, chest?.cooldownMs ?? 0,
       dragon?.worldKey ?? null, dragon?.encounter ?? null,
       transfer.kind === 'relic' ? storedChange(transfer.change) : null,
       assets ? JSON.stringify(assets.bank.slots) : null, assets?.bank.gold ?? null, assets?.merit ?? null, assets?.earned ?? null,
-      JSON.stringify(readAffixMap(state.equipmentAffixes, readEquipment(state.equipment, state.weapon))), state.mana ?? 0,
+      JSON.stringify(readAffixMap(state.equipmentAffixes, gear)), state.mana ?? 0,
       JSON.stringify(readRunePouch(state.runes)),
       assets?.bank.capacity ?? null,
-      JSON.stringify(readEnhanceMap(state.equipmentEnhance, readEquipment(state.equipment, state.weapon))), state.focus ?? 100,
+      JSON.stringify(readEnhanceMap(state.equipmentEnhance, gear)), state.focus ?? 100,
       transfer.military?.length ? JSON.stringify(transfer.military.filter(paysMilitary)) : '[]',
       transfer.kind === 'inventory' && transfer.returnedGear?.length ? JSON.stringify(transfer.returnedGear) : null,
       state.weaponGem ?? null, state.pickaxe ?? null,

@@ -99,6 +99,29 @@ describe('单世界同步', () => {
     expect(b.frames[0].base).toBe(0);
   });
 
+  it('后台采样后怪物入场只换怪物段，保留玩家增量且下一轮重新同步怪物', () => {
+    const planner = new SnapshotPlanner();
+    let release!: () => void;
+    const workers: WorldCompute = { hasPaths: false, pathCapacity: 0, submit() {},
+      sync: { status: 'idle', run(input, done) {
+        const batch = planner.build(input);
+        release = () => done(batch);
+      } } };
+    const w = new World(emptyMap(), () => .5, undefined, workers), a = recorder();
+    const self = w.join('甲', a.conn, 0, { x: 70, z: 70 });
+    w.join('乙', { send() {} }, 0, { x: 71, z: 70 });
+    w.tick(50); w.tick(100); release();
+    w.tick(150); w.tick(200);
+    const wolf = w.spawnMonster(97, 97);
+    release();
+    expect(a.frames[1].base).toBe(a.frames[0].seq);
+    expect(a.frames[1].entities.map(s => s[0])).toEqual([self, wolf]);
+    expect(w.syncStats).toMatchObject({ repairedFrames: 0, monsterRepairs: 2 });
+    w.tick(250); w.tick(300); release();
+    expect(a.frames[2].base).toBe(a.frames[1].seq);
+    expect(a.frames[2].entities.map(s => s[0])).toEqual([self, wolf]);
+  });
+
   it('接受单挑前排队的后台快照不能挤掉已进入视野的对手', () => {
     const planner = new SnapshotPlanner();
     let release!: () => void;

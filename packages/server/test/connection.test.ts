@@ -80,6 +80,32 @@ describe('聊天连接的发送缓冲', () => {
       expect(decodeServerPacket(out[0] as string)).toEqual([{ t: 'reloadPose', id, until: 2000 }]);
     }
   });
+  it('群聊可合并进快照前的写入，无快照时也会投递，发送失败仍解除合并', async () => {
+    const events: string[] = [];
+    let fail = false;
+    const ws = { readyState: WebSocket.OPEN, bufferedAmount: 0, terminate() {},
+      send(data: string | Uint8Array) {
+        if (fail && typeof data !== 'string') throw new Error('写入失败');
+        events.push(typeof data === 'string' ? decodeServerPacket(data).map(m => m.t).join(',') : '快照');
+      } };
+    const conn = createConnection(ws, CHAT_VERSION, undefined, true,
+      { cork() { events.push('开始'); }, uncork() { events.push('结束'); } });
+    const msg = { t: 'chatMessage', channel: 'world', id: 1, from: '甲', time: 1, text: '集合', faction: 'stonewatch' } as const;
+    conn.send(msg);
+    conn.send({ t: 'enter', entities: [] });
+    conn.sendSnapshot!(new Uint8Array(1));
+    expect(events).toEqual(['开始', 'chatMessage,enter', '快照', '结束']);
+    conn.send({ ...msg, id: 2, channel: 'alliance' });
+    await new Promise(resolve => setTimeout(resolve, 130));
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(events.slice(4)).toEqual(['chatMessage']);
+    conn.send(msg);
+    fail = true;
+    expect(() => conn.sendSnapshot!(new Uint8Array(1))).toThrow('写入失败');
+    fail = false;
+    expect(events.at(-1)).toBe('结束');
+  });
+
   it('同一轮的可靠消息一起发，在二进制快照前提交，慢连接也不会丢掉后续离场消息', async () => {
     const packets: (string | Uint8Array)[] = [];
     const ws = { readyState: WebSocket.OPEN, bufferedAmount: 0, send: (data: string | Uint8Array) => packets.push(data), terminate() {} };

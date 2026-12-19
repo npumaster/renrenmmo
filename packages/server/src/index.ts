@@ -30,7 +30,7 @@ import {
   WS_PATH,
 } from '@mmo/shared';
 import type { CharacterProfile } from '@mmo/shared';
-import { AccountEntries } from './accountEntries';
+import { AccountEntries, EntryGate } from './accountEntries';
 import { Auth } from './auth';
 import { listenAdminNotices } from './adminNotice';
 import type { Session } from './auth';
@@ -113,15 +113,16 @@ async function main(): Promise<void> {
   const redis = await connectRedis(config.redisUrl);
 
   const auth = new Auth(pool, redis);
-  const characters = new CharacterStore(pool);
+  const characters = new CharacterStore(pool, config.saveConcurrency);
   const findChatCharacter = (name: string) => characters.findChatCharacterId(name);
   /** 在线玩家，按账号索引。同一个账号同一时间只能有一个连接在世界里。 */
   const online = new Map<number, OnlinePlayer>();
   const entries = new AccountEntries(online);
+  const entryGate = new EntryGate(8, config.maxPlayers);
   const clients = new Set<Client>();
   const detached = new Set<OnlinePlayer>();
   const saveBuckets = Array.from({ length: SAVE_BUCKETS }, () => new Set<OnlinePlayer>());
-  const compute = new ComputePool(map, config.pathWorkers, config.syncWorker);
+  const compute = new ComputePool(map, config.pathWorkers, config.syncWorkers, config.pathBatch);
   const wire = { bytes: 0, skippedSnapshots: 0, slowDisconnects: 0 };
   let shuttingDown = false;
   let adminServer: NetServer | undefined;
@@ -218,6 +219,7 @@ async function main(): Promise<void> {
 
   let saveTimer: NodeJS.Timeout | undefined;
   let saveScheduledAt = Infinity;
+  let saving = false;
   let nextSaveWarningAt = 0;
 
   function flushCharacters(): Promise<void> {
@@ -242,12 +244,18 @@ async function main(): Promise<void> {
   function scheduleSave(delay: number): void {
     const due = performance.now() + delay;
     if (shuttingDown || due >= saveScheduledAt) return;
-    clearTimeout(saveTimer);
     saveScheduledAt = due;
+    // 写入未结束时只保留最早的下次唤醒，不让每轮拾取都排一个等待同一批次的 flush。
+    if (saving) return;
+    clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
+      saving = true;
       saveScheduledAt = Infinity;
       void flushCharacters().finally(() => {
-        if (characters.pendingCount > 0) scheduleSave(LEAVE_FLUSH_DELAY_MS);
+        saving = false;
+        const remaining = Math.max(0, saveScheduledAt - performance.now());
+        saveScheduledAt = Infinity;
+        if (characters.pendingCount > 0) scheduleSave(Math.min(remaining, LEAVE_FLUSH_DELAY_MS));
       });
     }, delay);
   }
@@ -344,14 +352,18 @@ async function main(): Promise<void> {
 
   async function enter(client: Client, token: string): Promise<void> {
     try {
-      const { session, disabled } = await auth.resolveSessionForEntry(token);
-      if (!session) {
-        client.ws.close(disabled ? CLOSE_ACCOUNT_DISABLED : CLOSE_AUTH_FAILED,
-          disabled ? 'account disabled' : 'invalid session');
-        return;
-      }
-      client.session = session;
-      await enterAccount(client, session);
+      const accepted = await entryGate.run(async () => {
+        if (shuttingDown || client.ws.readyState !== WebSocket.OPEN) return;
+        const { session, disabled } = await auth.resolveSessionForEntry(token);
+        if (!session) {
+          client.ws.close(disabled ? CLOSE_ACCOUNT_DISABLED : CLOSE_AUTH_FAILED,
+            disabled ? 'account disabled' : 'invalid session');
+          return;
+        }
+        client.session = session;
+        await enterAccount(client, session);
+      });
+      if (!accepted) client.ws.close(CLOSE_SERVER_FULL, 'server full');
     } catch (err) {
       console.error(`[join] 读取会话或角色失败：${errorText(err)}`);
       client.ws.close(1011, 'storage unavailable');
@@ -363,7 +375,8 @@ async function main(): Promise<void> {
     if (!session || client.choosing || !checkSession(client, session)) return;
     client.choosing = true;
     try {
-      await enterAccount(client, session, { profile, choice });
+      const accepted = await entryGate.run(() => enterAccount(client, session, { profile, choice }));
+      if (!accepted) client.ws.close(CLOSE_SERVER_FULL, 'server full');
     } catch (err) {
       console.error(`[join] 保存角色造型失败：${errorText(err)}`);
       client.conn.send({ t: 'creationError' });
@@ -461,12 +474,19 @@ async function main(): Promise<void> {
   const tickTimes = new Durations();
   const tickLag = new Durations();
   let bytesPerSecond = 0, lastBytes = 0, wireAt = performance.now();
+  const stages = {
+    pathDispatch: world.pathDispatch, pathQueue: compute.pathQueue, pathCompute: compute.pathCompute,
+    pathRoundTrip: compute.pathRoundTrip, pathApply: world.pathApply,
+    syncWait: world.syncWait, syncDelivery: world.syncDelivery,
+    transferWait: characters.transferWait, transferWrite: characters.transferWrite,
+  };
 
   function statsSnapshot(histograms = false) {
     const w = lastWindow.ticks > 0 ? lastWindow : currentWindow;
     const cpu = process.cpuUsage();
     return {
       players: world.playerCount,
+      waitingEntries: entryGate.queued,
       monsters: world.monsterCount,
       drops: world.dropCount,
       tickMs: {
@@ -479,7 +499,11 @@ async function main(): Promise<void> {
       tickDelayMs: tickLag.read(),
       process: { cpuMs: (cpu.user + cpu.system) / 1000, rssBytes: process.memoryUsage.rss() },
       moveWaitMs: world.moveWait.read(),
-      ...(histograms ? { histograms: { tick: tickTimes.histogram(), lag: tickLag.histogram(), move: world.moveWait.histogram() } } : {}),
+      workers: { path: config.pathWorkers, batch: config.pathBatch, sync: config.syncWorkers, saves: config.saveConcurrency },
+      stagesMs: Object.fromEntries(Object.entries(stages).map(([name, metric]) => [name, metric.read()])),
+      ...(histograms ? { histograms: Object.fromEntries(Object.entries({
+        tick: tickTimes, lag: tickLag, move: world.moveWait, ...stages,
+      }).map(([name, metric]) => [name, metric.histogram()])) } : {}),
       sync: world.syncStats,
       network: { ...wire, bytesPerSecond, bufferedBytes: [...wss.clients].reduce((n, ws) => n + ws.bufferedAmount, 0) },
       unsavedCharacters: characters.pendingCount,
@@ -498,8 +522,8 @@ async function main(): Promise<void> {
   const wss = new WebSocketServer({ server: httpServer, path: WS_PATH, maxPayload: MAX_PAYLOAD_BYTES });
   const alive = new WeakMap<WebSocket, boolean>();
 
-  wss.on('connection', (ws) => {
-    const client: Client = { ws, conn: createConnection(ws, undefined, wire, true), joining: false, session: null, creation: null, choosing: false, player: null, allowKeyframeAt: 0 };
+  wss.on('connection', (ws, { socket }) => {
+    const client: Client = { ws, conn: createConnection(ws, undefined, wire, true, socket), joining: false, session: null, creation: null, choosing: false, player: null, allowKeyframeAt: 0 };
     clients.add(client);
     let tokens = MESSAGE_BURST;
     let lastMessageAt = performance.now();
@@ -541,7 +565,7 @@ async function main(): Promise<void> {
             ws.close(CLOSE_MAP_MISMATCH, '游戏版本不一致，请刷新页面');
             break;
           }
-          if (msg.chatVersion === CHAT_VERSION) client.conn = createConnection(ws, CHAT_VERSION, wire, true);
+          if (msg.chatVersion === CHAT_VERSION) client.conn = createConnection(ws, CHAT_VERSION, wire, true, socket);
           void enter(client, msg.token);
           break;
         case 'confirmProfession':
@@ -801,7 +825,7 @@ async function main(): Promise<void> {
     let timeout: NodeJS.Timeout | undefined;
     try {
       await Promise.race([
-        characters.flush(),
+        characters.flushOnShutdown(),
         new Promise((_, reject) => {
           timeout = setTimeout(() => reject(new Error('超时')), SHUTDOWN_FLUSH_TIMEOUT_MS);
         }),

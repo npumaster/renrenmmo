@@ -1,11 +1,32 @@
 import { describe, expect, it, vi } from 'vitest';
-import { AccountEntries } from '../src/accountEntries';
+import { AccountEntries, EntryGate } from '../src/accountEntries';
 
 function pause() {
   let release!: () => void;
   const wait = new Promise<void>(resolve => { release = resolve; });
   return { wait, release };
 }
+
+describe('集中入场', () => {
+  it('限制同时查询数，队满不发起读档，异常也把名额按序交给队首', async () => {
+    const gate = new EntryGate(2, 2);
+    const first = pause(), second = pause(), order: number[] = [];
+    const a = gate.run(async () => { order.push(1); await first.wait; throw Error('读档失败'); });
+    const b = gate.run(async () => { order.push(2); await second.wait; });
+    const c = gate.run(async () => { order.push(3); });
+    const d = gate.run(async () => { order.push(4); });
+    expect(await gate.run(async () => { order.push(5); })).toBe(false);
+    expect(gate.queued).toBe(2);
+    expect(order).toEqual([1, 2]);
+    first.release();
+    await expect(a).rejects.toThrow('读档失败');
+    expect(await Promise.all([c, d])).toEqual([true, true]);
+    expect(order).toEqual([1, 2, 3, 4]);
+    expect(gate.queued).toBe(0);
+    second.release();
+    expect(await b).toBe(true);
+  });
+});
 
 describe('同一账号进场', () => {
   it('升级钢镐后重连使用在线实体，不在异步查询矿脉期间缓存旧背包', async () => {

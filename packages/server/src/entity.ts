@@ -108,6 +108,8 @@ export interface Player extends EntityBase {
   readonly observers: Set<Player>;
   viewRevision: number;
   sentViewRevision: number;
+  /** 上次采样以来有怪物进出，需独立刷新怪物段，不能让玩家增量失效。 */
+  monstersChanged: boolean;
   lastFrame: number;
   nextKeyframe: number;
   moveSeq: number;

@@ -107,9 +107,9 @@ describe('存档失败隔离', () => {
     expect(store.pendingCount).toBe(0);
   });
 
-  it('数据库连接异常停止本轮，不能把未确认的提交当作单行拒绝', async () => {
+  it('单连接写入遇到连接异常停止本轮，不能把未确认的提交当作单行拒绝', async () => {
     let attempts = 0;
-    const store = new CharacterStore({ async query() { attempts++; throw invalid('08006'); } });
+    const store = new CharacterStore({ async query() { attempts++; throw invalid('08006'); } }, 1);
     for (const id of [1, 2]) store.queueLoot(id, state, { kind: 'inventory' }, () => {});
     await expect(store.flush()).rejects.toThrow();
     expect(attempts).toBe(1);

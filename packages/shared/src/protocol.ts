@@ -176,25 +176,34 @@ export interface SnapshotFrame {
 const HEADER_BYTES = 20;
 const ENTITY_BYTES = 13;
 
+export function snapshotByteLength(entityCount: number): number {
+  return HEADER_BYTES + entityCount * ENTITY_BYTES;
+}
+
 /** 坐标用 2 厘米精度的 16 位整数。巨龙生命超过 65,535，血量独立使用 32 位。 */
 export function encodeSnapshot(frame: SnapshotFrame): Uint8Array<ArrayBuffer> {
-  const bytes = new Uint8Array(HEADER_BYTES + frame.entities.length * ENTITY_BYTES);
-  const view = new DataView(bytes.buffer);
-  view.setUint8(0, 0x53);
-  view.setUint8(1, SNAPSHOT_VERSION);
-  view.setUint32(4, frame.seq, true);
-  view.setUint32(8, frame.base, true);
-  view.setFloat64(12, frame.time, true);
-  let at = HEADER_BYTES;
-  for (const [id, x, z, state, hp] of frame.entities) {
-    view.setUint32(at, id, true);
-    view.setUint16(at + 4, Math.round(x * 50), true);
-    view.setUint16(at + 6, Math.round(z * 50), true);
-    view.setUint8(at + 8, state);
-    view.setUint32(at + 9, hp, true);
+  const bytes = new Uint8Array(snapshotByteLength(frame.entities.length));
+  writeSnapshot(new DataView(bytes.buffer), 0, frame);
+  return bytes;
+}
+
+/** 直接写入合包，偏移相对传入的视图；保留位不依赖缓冲区初值。 */
+export function writeSnapshot(view: DataView, offset: number, frame: SnapshotFrame): void {
+  view.setUint8(offset, 0x53);
+  view.setUint8(offset + 1, SNAPSHOT_VERSION);
+  view.setUint16(offset + 2, 0, true);
+  view.setUint32(offset + 4, frame.seq, true);
+  view.setUint32(offset + 8, frame.base, true);
+  view.setFloat64(offset + 12, frame.time, true);
+  let at = offset + HEADER_BYTES;
+  for (const s of frame.entities) {
+    view.setUint32(at, s[0], true);
+    view.setUint16(at + 4, Math.round(s[1] * 50), true);
+    view.setUint16(at + 6, Math.round(s[2] * 50), true);
+    view.setUint8(at + 8, s[3]);
+    view.setUint32(at + 9, s[4], true);
     at += ENTITY_BYTES;
   }
-  return bytes;
 }
 
 export function decodeSnapshot(bytes: Uint8Array): SnapshotFrame | null {
