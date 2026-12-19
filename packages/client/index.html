@@ -168,6 +168,42 @@
         </section>
       </div>
     </dialog>
+    <dialog id="control-intro" class="game-panel control-intro" aria-labelledby="control-title" aria-describedby="control-note">
+      <h2 id="control-title">选择电脑操作方式</h2>
+      <div class="control-choices" role="radiogroup" aria-labelledby="control-title">
+        <label>
+          <input type="radio" name="firstControl" value="wasd" checked autofocus />
+          <strong>WASD 走位</strong>
+          <span class="control-figure" aria-hidden="true">
+            <span class="control-keys">
+              <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>
+            </span>
+          </span>
+          <span class="control-detail">WASD 移动，松开停步<br />鼠标左右键攻击或放技能<br />按 <b>F</b> 与附近目标交互</span>
+        </label>
+        <label>
+          <input type="radio" name="firstControl" value="mouse" />
+          <strong>鼠标走位</strong>
+          <span class="control-figure" aria-hidden="true">
+            <svg class="control-mouse" viewBox="0 0 200 100" fill="none" stroke="currentColor" stroke-width="1.6">
+              <rect x="70" y="4" width="60" height="92" rx="29" fill="#121b18"/>
+              <path d="M70 44V33A29 29 0 0 1 99 4V44Z" fill="#363d35"/>
+              <path d="M101 4A29 29 0 0 1 130 33V44H101Z" fill="#8a6734"/>
+              <rect x="95" y="15" width="10" height="20" rx="5" fill="#151b16"/>
+              <path d="M84 28H60L48 41H14M116 28H140L152 41H186"/>
+              <g fill="currentColor" stroke="none">
+                <circle cx="84" cy="28" r="3"/><circle cx="116" cy="28" r="3"/>
+                <text x="31" y="62">攻击</text><text x="169" y="62">移动</text>
+              </g>
+            </svg>
+          </span>
+          <span class="control-detail">右键点地或按住移动<br />右键点敌人追击<br />左键攻击</span>
+        </label>
+      </div>
+      <p class="control-touch">触屏点地移动，横屏可用左侧摇杆走位。</p>
+      <button type="button" class="menu-action primary" id="control-accept">确认使用 WASD 走位</button>
+      <p id="control-note">之后可在「系统设置」中切换操作方式</p>
+    </dialog>
     <dialog id="reshape-confirm" class="game-panel reshape-confirm" aria-labelledby="reshape-title" aria-describedby="reshape-identity reshape-info">
       <header class="reshape-header">
         <div class="reshape-emblem"></div>

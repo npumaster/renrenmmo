@@ -1850,6 +1850,8 @@ export class Game {
   /** 游戏内 Tab 在选中和取消目标间切换，始终不交给浏览器切换焦点。 */
   private handleTabKeyDown(ev: KeyboardEvent): void {
     if (ev.code !== 'Tab' || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    // 首次入场尚未确认操作方式，键盘用户需要用 Tab 从选项移到确认键。
+    if (ev.target && ev.target instanceof Element && ev.target.closest('#control-intro')) return;
     ev.preventDefault();
     ev.stopPropagation();
     if (ev.repeat || ev.isComposing || ev.keyCode === 229 || document.visibilityState !== 'visible') return;
