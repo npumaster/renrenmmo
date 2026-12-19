@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { CHAT_VERSION, decodeServerPacket, defaultAppearance, emptyMap } from '@mmo/shared';
 import type { ChatDestination, ServerMsg } from '@mmo/shared';
 import { createConnection } from '../src/connection';
+import { WorldProfile } from '../src/metrics';
 import { World } from '../src/world';
 
 const publicMessage = { t: 'chatMessage', channel: 'world', id: 1, from: '甲', time: 1, text: '集合', faction: 'stonewatch' } as const;
@@ -27,6 +28,25 @@ function peer(world: World, name: string, characterId: number) {
 }
 
 describe('聊天连接的发送缓冲', () => {
+  it('分开计量排队、控制帧与快照，拒收的快照不能计作写入', () => {
+    const profile = new WorldProfile();
+    const packets: unknown[] = [];
+    const ws = { readyState: WebSocket.OPEN, bufferedAmount: 0,
+      send(data: unknown) { packets.push(data); }, terminate() {} };
+    const conn = createConnection(ws, undefined, undefined, true, undefined, profile);
+    for (let i = 0; i < 32; i++) {
+      conn.send({ t: 'leave', ids: [i + 1] });
+      if (i === 31) ws.bufferedAmount = 2 << 20;
+      expect(conn.sendSnapshot!(new Uint8Array([i]))).toBe(i < 31);
+    }
+    expect(packets).toHaveLength(63);
+    expect(profile.controlWait.read().count).toBe(1);
+    expect(profile.read()).toMatchObject({
+      controlWrite: { calls: 32, count: 1 }, packControl: { calls: 32, count: 1 },
+      snapshotWrite: { calls: 31, count: 1 }, encodeControl: { calls: 32, count: 1 },
+    });
+  });
+
   it('拥堵丢弃命中特效时，受击者的反击提示仍可靠交付且保留目标序号', async () => {
     const packets: string[] = [];
     const conn = createConnection({ readyState: WebSocket.OPEN, bufferedAmount: 2 << 20,

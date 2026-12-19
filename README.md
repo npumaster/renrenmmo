@@ -187,6 +187,8 @@
 | `PATH_BATCH_SIZE` | 否 | `32` | 每批后台寻路任务数 1–32，每线程最多预留两批 |
 | `SYNC_WORKER` | 否 | `1`、`2` 或 `4` | 视野和快照线程总数 0–6。可用逻辑 CPU 不足 6 时默认 1，6–11 默认 2，≥12 默认 4；0 为主线程 |
 | `SYNC_PIPELINE` | 否 | `1` | 同步线程不少于 2 时按观察者奇偶分组，轮流采样，组间计算和投递可重叠；设为 0 恢复单组 |
+| `SYNC_DELTA_REPAIR` | 否 | `0` | 设为 1 在测试服尝试局部修复后台增量帧的混合进出；默认只做原有的单向修复 |
+| `WORLD_PROFILE` | 否 | `0` | 设为 1 抽样主线程工作耗时和控制帧等待，供开发服对照 |
 | `SAVE_CONCURRENCY` | 否 | `4` | 独立角色的普通背包事务并发数 1–8，1 为串行。共用连接池，不改变游戏判定 |
 
 同步频率、地图大小、移动速度、血量、伤害、掉落概率、商人和仓库管理员的位置等游戏参数在 `packages/shared/src/constants.ts`，怪物数量和等级在 `packages/shared/src/monsters.ts`，物品的定义和价格在 `packages/shared/src/items.ts`。
@@ -305,6 +307,8 @@ pnpm capacity --url ws://测试服地址:8080/ws --count 3750 --suite
 已知测试环境的有效出口带宽时，传 `--egress-mbps 数值`，报告会检查游戏消息峰值是否低于出口的 70%。公网链路、代理开销与真实桌面和手机帧率需要分别测量。人数档位是测试目标，实际准入按通过的长稳测试留 20% 余量。测试端口连接开发库 `dev` 和 Redis 1 时，可以用 `--local-cleanup` 清理本次新建的账号。脚本会等角色存档写完、场上掉落消失后再清理，下一轮可以复用同一个测试世界。
 
 报告中的 `snapshotsPerPlayerSecond` 来自机器人实际收到的快照。服务端按本档增量统计：`repairedFrames` 是完整修复尝试数，`sentRepairedFrames` 仅计成功提交给 WebSocket 的完整修复帧。`fullRepairRatio` 为后者除以同期成功提交的全部快照数 `sentSnapshots`，不把被丢弃的修复或局部修复计入分子。缺少发送计数、没有快照发出、计数回退或相互矛盾时比值为 `null`，不通过严格验收。
+
+`snapshotRates` 按每个发压进程实际稳态时长计算逐人实收频率（最低、P5、中位数），合并同一玩家相邻快照间隔统计 P95/P99。`maxGapMs` 还计入首尾等待，零帧玩家按整个窗口停更。缺进程或样本不一致时整组为 `null`。`revisionCauses` 拆分视野版本失效导致的完整修复，`membershipRepairs` 是 `partialRepairs` 中新增的局部修复次数。开启采样时另有 `profile` 与 `stagesMs.controlWait`。这些诊断项不改变两条验收线，三档对照见[单世界性能回归](docs/WORLD_PERFORMANCE.md)。
 
 同步线程忙时保留最近一次同步需求，线程就绪后立刻读取当前世界。若多个同步时刻合并，`coalescedFrames` 会计数。游戏循环跳过的模拟步另记在 `skippedTicks`。消息带宽峰值按 5 秒窗口统计。
 

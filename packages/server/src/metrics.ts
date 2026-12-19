@@ -29,3 +29,46 @@ export class Durations {
     return result;
   }
 }
+
+/** 亚毫秒热路径只累计采样时间，避免逐人向上取整。各入口独立抽样，不消耗游戏随机数。 */
+export class WorkSample {
+  calls = 0;
+  count = 0;
+  ms = 0;
+
+  start(): number {
+    return ++this.calls % 31 === 0 ? performance.now() : -1;
+  }
+
+  finish(start: number): void {
+    if (start < 0) return;
+    this.ms += performance.now() - start;
+    this.count++;
+  }
+}
+
+export class WorldProfile {
+  playerState = new WorkSample();
+  movement = new WorkSample();
+  crossCell = new WorkSample();
+  combat = new WorkSample();
+  review = new WorkSample();
+  membership = new WorkSample();
+  repair = new WorkSample();
+  encodeControl = new WorkSample();
+  packControl = new WorkSample();
+  controlWrite = new WorkSample();
+  snapshotWrite = new WorkSample();
+  uncork = new WorkSample();
+  decodeInput = new WorkSample();
+  readonly controlWait = new Durations();
+  private batches = 0;
+
+  queueStart(): number {
+    return ++this.batches % 31 === 0 ? performance.now() : -1;
+  }
+
+  read() {
+    return Object.fromEntries(Object.entries(this).filter(([, v]) => v instanceof WorkSample));
+  }
+}

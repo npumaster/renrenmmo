@@ -2,6 +2,7 @@ import { WebSocket } from 'ws';
 import { encode, SNAPSHOT_EVERY_TICKS, TICK_MS } from '@mmo/shared';
 import type { CHAT_VERSION, ServerMsg } from '@mmo/shared';
 import type { Connection } from './entity';
+import type { WorldProfile } from './metrics';
 
 const SNAPSHOT_DROP_BYTES = 1 << 20;
 const DISCONNECT_BYTES = 8 << 20;
@@ -80,11 +81,13 @@ export function createConnection(
   stats?: WireStats,
   batchControls = false,
   socket?: Pick<import('node:net').Socket, 'cork' | 'uncork'>,
+  profile?: WorldProfile,
 ): Connection {
   const pending: string[] = [];
   let chatTail: ChatRun | undefined;
   let count = 0;
   let queued = 0;
+  let queuedAt = -1;
   function recordControls(messages: number, bytes: number): void {
     if (!stats) return;
     stats.bytes += bytes;
@@ -97,13 +100,21 @@ export function createConnection(
     broadcasts.delete(flush);
     if (!pending.length) return;
     if (ws.readyState === WebSocket.OPEN) {
+      if (queuedAt >= 0) profile!.controlWait.add(performance.now() - queuedAt);
+      const packAt = profile?.packControl.start() ?? -1;
+      let data: string | Buffer;
       if (chatTail && pending.length === 1) {
         // 公共群聊整批只编码一次 UTF-8；明确指定文本帧，不能让客户端当作二进制快照。
         chatTail.packet ??= Buffer.from(count === 1 ? chatTail.text : '[' + chatTail.text + ']');
-        ws.send(chatTail.packet, TEXT_FRAME);
+        data = chatTail.packet;
       } else {
-        ws.send(count === 1 ? pending[0] : '[' + pending.join(',') + ']');
+        data = count === 1 ? pending[0] : '[' + pending.join(',') + ']';
       }
+      profile?.packControl.finish(packAt);
+      const writeAt = profile?.controlWrite.start() ?? -1;
+      if (typeof data === 'string') ws.send(data);
+      else ws.send(data, TEXT_FRAME);
+      profile?.controlWrite.finish(writeAt);
       recordControls(count, queued + (count === 1 ? 0 : count + 1));
     }
     pending.length = 0;
@@ -133,14 +144,20 @@ export function createConnection(
           if (stats) stats.skippedSnapshots++;
           return false;
         }
+        const writeAt = profile?.snapshotWrite.start() ?? -1;
         ws.send(bytes);
+        profile?.snapshotWrite.finish(writeAt);
         if (stats) {
           stats.bytes += bytes.byteLength;
           stats.sentSnapshots = (stats.sentSnapshots ?? 0) + 1;
         }
         return true;
       } finally {
-        stream?.uncork();
+        if (stream) {
+          const at = profile?.uncork.start() ?? -1;
+          stream.uncork();
+          profile?.uncork.finish(at);
+        }
       }
     },
     send(msg) {
@@ -150,13 +167,16 @@ export function createConnection(
         ws.bufferedAmount + queued > SNAPSHOT_DROP_BYTES) return;
       let data = encoded.get(msg);
       if (data === undefined) {
+        const at = profile?.encodeControl.start() ?? -1;
         const text = encode(msg);
         const publicChat = msg.t === 'chatMessage' && msg.requestId === undefined &&
           (msg.channel === 'world' || msg.channel === 'alliance');
         data = { text, size: Buffer.byteLength(text), publicChat };
         encoded.set(msg, data);
+        profile?.encodeControl.finish(at);
       }
       if (batchControls) {
+        if (profile && !count) queuedAt = profile.queueStart();
         if (data.publicChat) {
           const run = appendChat(chatTail, data);
           if (chatTail) pending[pending.length - 1] = run.text;

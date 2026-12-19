@@ -69,6 +69,26 @@ describe('分片同步与后台寻路', () => {
     } finally { pool.close(); }
   }, 15000);
 
+  it('预算耗尽仍推进首批，未完成的分片排在其他就绪分片之后', async () => {
+    const pool = new ComputePool(emptyMap(), 0, 0);
+    try {
+      pool.deliveries.nextTick = 0;
+      const order: number[] = [];
+      await new Promise<void>(resolve => {
+        for (const id of [1, 2, 3]) {
+          let remaining = 512;
+          pool.deliveries.enqueue(limit => {
+            order.push(id);
+            remaining -= limit;
+            if (order.length === 6) resolve();
+            return remaining;
+          });
+        }
+      });
+      expect(order).toEqual([1, 2, 3, 1, 2, 3]);
+    } finally { pool.close(); }
+  });
+
   it('同一分片分轮交付，最后一个连接前保持忙碌且不会漏发或重发', async () => {
     const pool = new ComputePool(emptyMap(), 0, 1);
     try {

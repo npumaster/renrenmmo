@@ -196,7 +196,7 @@ import { lootKey } from './pvpLoot';
 import type { LootStack, LootTransfer, SavedLootStack } from './pvpLoot';
 import { planPvpLoss } from './pvpLoss';
 import type { WorldCompute, PathJob, PathResult } from './compute';
-import { Durations } from './metrics';
+import { Durations, WorldProfile } from './metrics';
 import { Parties } from './parties';
 import { snapshotChanged, SnapshotPlanner } from './snapshots';
 import { Duels } from './duels';
@@ -360,8 +360,8 @@ export class World {
     threatEntries: 0, threatSwitches: 0, threatSyncRounds: 0, threatSyncMonsters: 0,
     threatSyncRecipients: 0, threatSyncMs: 0, threatSyncMaxMs: 0,
   };
-  /** 已确认装备对象不变时复用套装效果来源，避免每次命中都重新遍历五个防具位。 */
   private readonly sentSetState = new WeakSet<Player>();
+  /** 已确认装备对象不变时复用套装效果来源，避免每次命中都重新遍历五个防具位。 */
   private readonly setEffectCache = new WeakMap<Equipment, SetEffects>();
   private readonly skillHistory = new Map<number, {
     active: Partial<Record<SkillId, number>>;
@@ -431,12 +431,15 @@ export class World {
   readonly pathApply = new Durations();
   readonly syncWait = new Durations();
   readonly syncDelivery = new Durations();
+  readonly profile = process.env.WORLD_PROFILE === '1' ? new WorldProfile() : undefined;
+  private readonly deltaRepair = process.env.SYNC_DELTA_REPAIR === '1';
   readonly phases = {
     tickPaths: new Durations(), tickMonsters: new Durations(), tickPickupPlan: new Durations(),
     tickPlayers: new Durations(), tickEvents: new Durations(), syncCollect: new Durations(),
   };
   readonly syncStats = { busyFrames: 0, coalescedFrames: 0, repairedFrames: 0, sentRepairedFrames: 0, monsterRepairs: 0, peakOthers: 0,
-    revisionRepairs: 0, partialRepairs: 0, invalidAdditions: 0, pinnedRepairs: 0 };
+    revisionRepairs: 0, partialRepairs: 0, membershipRepairs: 0, invalidAdditions: 0, pinnedRepairs: 0,
+    revisionCauses: { reconnect: 0, respawn: 0, crossCell: 0, keyframe: 0, mixed: 0, incoming: 0 } };
   private nextId = 1;
   private tickCount = 0;
 
@@ -729,7 +732,8 @@ export class World {
       nextAppearanceAt: now,
       disconnectedUntil: null,
       // 先固定高频可选字段的布局，避免首次移动、战斗、拾取的顺序让玩家对象产生不同形状。
-      sampledViewSize: 0, keyboardAt: undefined, keyboardRemainingMs: undefined, jumpLandedAt: undefined,
+      sampledViewSize: 0, viewReset: undefined, pendingEntries: undefined,
+      keyboardAt: undefined, keyboardRemainingMs: undefined, jumpLandedAt: undefined,
       jumpMoveTarget: undefined, targetSeq: undefined, motion: undefined, combatStanceUntil: undefined,
       brokenArmorUntil: undefined, frostUntil: undefined, armorBreakUntil: undefined, repelUntil: undefined,
       lootPendingSince: undefined, warehouseChange: undefined, discarded: undefined, military: undefined,
@@ -865,6 +869,7 @@ export class World {
     p.nextManaRegenAt = now + 1000;
     p.disconnectedUntil = null;
     this.parties.online(p, now);
+    p.viewReset ??= 'reconnect';
     p.viewRevision++;
     p.lastFrame = 0;
     this.stopPlayer(p);
@@ -913,7 +918,7 @@ export class World {
 
   requestKeyframe(id: number): void {
     const p = this.players.get(id);
-    if (p) { p.lastFrame = 0; p.viewRevision++; }
+    if (p) { p.lastFrame = 0; p.viewRevision++; p.viewReset ??= 'keyframe'; }
   }
 
   getVitals(id: number) {
@@ -2868,7 +2873,9 @@ export class World {
     this.planPickUps(now);
     const pickupsDone = performance.now();
 
+    const profile = this.profile;
     for (const p of this.players.values()) {
+      const stateAt = profile?.playerState.start() ?? -1;
       if (p.disconnectedUntil === null && this.tickCount % TICK_RATE === p.id % TICK_RATE)
         this.growth.sample(p, !p.dead && (!!p.path || !!p.motion || p.moving || now - p.lastCombatAt < 5000));
       this.expireEffects(p, now);
@@ -2876,6 +2883,7 @@ export class World {
       this.tickProfession(p, now);
       if (p.dead) {
         if (now >= p.respawnAt && p.lootWrites === 0) this.respawn(p, now);
+        profile?.playerState.finish(stateAt);
         continue;
       }
       const sets = this.effectsFor(p);
@@ -2894,6 +2902,7 @@ export class World {
         p.setRuntime.sundrakeUntil = 0;
         this.sendSetState(p, now);
       }
+      profile?.playerState.finish(stateAt);
       if (p.disconnectedUntil !== null || p.motion) continue;
       if (p.rationsUntil && now >= (p.nextRationAt ?? Infinity)) {
         if (now <= p.rationsUntil) {
@@ -2904,6 +2913,7 @@ export class World {
         if (now >= p.rationsUntil || p.hp >= p.maxHp) p.rationsUntil = p.nextRationAt = undefined;
       }
       if (p.path && !this.keyboardSteps.has(p)) {
+        const movedAt = profile?.movement.start() ?? -1;
         // 落地可能发生在两个 tick 之间，空中的那部分时间已经算进了跳跃。
         const speed = this.playerSpeedFactor(p, now);
         if (p.keyboardAt !== undefined) {
@@ -2914,15 +2924,18 @@ export class World {
           const dt = p.jumpLandedAt === undefined ? DT : Math.min(DT, (now - p.jumpLandedAt) / 1000);
           p.moving = stepMover(p, MOVE_SPEED * speed * dt);
         }
+        profile?.movement.finish(movedAt);
         this.afterMove(p);
       }
       p.keyboardRemainingMs = undefined;
       p.jumpLandedAt = undefined;
       // 本步只有计划中的胜者能捡到；仍按移动后的真实位置重新核对距离与视线。
       if (p.lootWrites === 0 && this.plannedPickers.has(p)) this.pickUpNearby(p, now);
+      const combatAt = profile?.combat.start() ?? -1;
       if (p.firearm.reloadUntil !== null || p.firearm.charge || isPistol(p.publishedEquipment)) this.updateFirearm(p, now);
       if (p.targetId !== 0 && (!p.manualAttack || p.manualAttackUntil > now)) this.playerAttack(p, now);
       else if (p.targetId === 0 && p.manualAttackUntil > now) this.playerMissAttack(p, now);
+      profile?.combat.finish(combatAt);
       if (this.tickCount % 10 === p.id % 10) this.checkPatrols(p, now);
     }
 
@@ -4811,6 +4824,8 @@ export class World {
         if (p.visiblePlayers.size >= MAX_VISIBLE_PLAYERS || p.visiblePlayers.has(e.id)) return false;
         p.visiblePlayers.add(e.id);
         e.observers.add(p);
+        // 上限外只留一个溢出标记，慢帧期间不能无限积累进场记录。
+        if (p.pendingEntries && p.pendingEntries.length <= MAX_VISIBLE_PLAYERS) p.pendingEntries.push(e.id);
         if (p.visiblePlayers.size === MAX_VISIBLE_PLAYERS) this.openViews[this.aoi.cellOf(p.id)!].delete(p);
       } else {
         if (!p.visiblePlayers.delete(e.id)) return false;
@@ -4903,6 +4918,7 @@ export class World {
       e.visiblePlayers.clear();
       // 复活会一次清空整张名单，人数差不再等于逐项进出次数。旧帧必须完整重建。
       e.sampledViewSize = undefined;
+      e.viewReset ??= 'respawn';
       e.viewRevision++;
       e.lastFrame = 0;
       if (seen.length) e.conn.send({ t: 'leave', ids: seen });
@@ -4919,17 +4935,20 @@ export class World {
   private afterMove(e: Character): void {
     const change = this.aoi.move(e.id, e.x, e.z);
     if (change) {
+      const crossAt = e.kind === 'player' ? this.profile?.crossCell.start() : undefined;
       if (e.kind === 'player') {
         this.playersByCell[change.from].delete(e);
         (this.playersByCell[change.to] ??= new Set()).add(e);
         const open = this.openViews[change.to] ??= new Set();
         if (this.openViews[change.from].delete(e)) open.add(e);
+        e.viewReset ??= 'crossCell';
         e.viewRevision++;
       } else {
         this.nonPlayers[change.from].delete(e);
         (this.nonPlayers[change.to] ??= new Set()).add(e);
       }
       this.onCellChange(e, change);
+      if (crossAt !== undefined) this.profile!.crossCell.finish(crossAt);
     }
   }
 
@@ -5015,6 +5034,8 @@ export class World {
       // 两组交错采样，但都需要完整邻居。不能提前消费另一组的怪物变更。
       if (this.compute?.syncAlt && p.id % 2 !== phase) continue;
       p.sampledViewSize = p.visiblePlayers.size;
+      p.viewReset = undefined;
+      p.pendingEntries = this.deltaRepair && sampled && p.lastFrame && now < p.nextKeyframe ? [] : undefined;
       if (p.disconnectedUntil === null) actor.viewer = {
         revision: p.viewRevision, base: p.conn.sendSnapshot && now < p.nextKeyframe ? p.lastFrame : 0,
         stable: p.lastFrame !== 0 && p.sentViewRevision === p.viewRevision,
@@ -5055,22 +5076,31 @@ export class World {
     const entities: SnapEntity[] = [];
     const additions: Player[] = [];
     const replacements = new Map<number, SnapEntity>();
+    const profile = this.profile;
     for (const r of batch.recipients) {
       const p = this.players.get(r.id);
       if (!p || p.disconnectedUntil !== null) continue;
+      const reviewAt = profile?.review.start() ?? -1;
       let bytes = batch.bytes.subarray(r.offset, r.offset + r.length);
       // 线程计算期间可能复活、跨格或顶号。修复这一个连接，禁止旧帧复活已离场的实体。
       let playerBytes = r.playerBytes;
       let stale = r.revision !== p.viewRevision;
       // 每次进出都令版本加一，换人、跨格或重连都不可能满足等式。
       const change = p.visiblePlayers.size - (p.sampledViewSize ?? p.visiblePlayers.size);
-      // 纯离场允许重选名单；纯入场仅能保留原名单的增量帧，新人已由可靠 enter 完整同步。
-      const partial = stale && (r.keep || change < 0) && Math.abs(change) === p.viewRevision - r.revision;
+      const arrivals = p.pendingEntries;
+      p.pendingEntries = undefined;
+      // 纯离场允许重选名单。混合进出或重选时有新人，沿用当前可靠名单，不能应用过时的排名。
+      const oneWay = !p.viewReset && (r.keep || change < 0) && Math.abs(change) === p.viewRevision - r.revision;
+      const preserve = stale && !oneWay && r.canPreserve && !p.viewReset && !!arrivals && arrivals.length <= MAX_VISIBLE_PLAYERS;
+      const partial = stale && (oneWay || preserve);
       if (partial) stale = false;
-      if (stale) this.syncStats.revisionRepairs++;
+      if (stale) {
+        this.syncStats.revisionRepairs++;
+        this.syncStats.revisionCauses[p.viewReset ?? (change === p.viewRevision - r.revision ? 'incoming' : 'mixed')]++;
+      }
       additions.length = 0;
       let count = r.count;
-      if (!stale && !r.keep) {
+      if (!stale && !r.keep && !preserve) {
         for (let i = r.first; i < r.first + r.count; i++) {
           const id = batch.ids[i];
           if (p.visiblePlayers.has(id)) continue;
@@ -5084,14 +5114,18 @@ export class World {
           additions.push(other);
         }
       }
+      profile?.review.finish(reviewAt);
+      const membershipAt = profile?.membership.start() ?? -1;
       // 关键帧或刚修复过的连接也可能名单完全不变。只在确有离场时构建差集。
-      if (!stale && !r.keep && count - additions.length < p.visiblePlayers.size) {
+      if (!stale && (preserve || (!r.keep && count - additions.length < p.visiblePlayers.size))) {
         const selected = batch.ids.subarray(r.first, r.first + r.count);
-        const excludesPin = (id: number) => p.visiblePlayers.has(id) && !selected.includes(id);
+        // keep 省略了原名单，只能保证没有重新进场的老成员仍在采样中。
+        const excludesPin = (id: number) => p.visiblePlayers.has(id) &&
+          (r.keep ? arrivals!.includes(id) : !selected.includes(id));
         stale = excludesPin(p.targetId) || excludesPin(this.duels.opponentId(p.id)) ||
           (this.clock - p.attackedAt < REGEN_DELAY_MS && excludesPin(p.lastAttacker));
         if (stale) this.syncStats.pinnedRepairs++;
-        if (!stale) {
+        if (!stale && !preserve) {
           const left: number[] = [], next = new Set(selected);
           for (const id of p.visiblePlayers) if (!next.has(id)) {
             this.changeView(p, this.players.get(id)!, false);
@@ -5101,6 +5135,14 @@ export class World {
         }
       }
       if (replacements.size) replacements.clear();
+      if (!stale && preserve) {
+        this.syncStats.membershipRepairs++;
+        for (const id of arrivals) if (p.visiblePlayers.has(id)) {
+          // 同一编号可在采样后重新进场。即使回到旧采样值，也要覆盖中间发出的 enter。
+          replacements.set(id, read(id));
+          refresh.add(id);
+        }
+      }
       if (!stale && additions.length) {
         const entered: EntityInfo[] = [];
         for (const other of additions) {
@@ -5114,7 +5156,9 @@ export class World {
         }
         p.conn.send({ t: 'enter', entities: entered });
       }
-      const trim = !stale && partial && change < 0;
+      profile?.membership.finish(membershipAt);
+      const repairAt = profile?.repair.start() ?? -1;
+      const trim = !stale && partial && (preserve || change < 0);
       if (trim || replacements.size) {
         playerBytes = compactSnapshotPlayers(bytes, r.playerBytes, trim ? p.visiblePlayers : undefined,
           replacements.size ? replacements : undefined);
@@ -5155,6 +5199,7 @@ export class World {
           this.syncStats.monsterRepairs++;
         }
       }
+      profile?.repair.finish(repairAt);
       this.syncStats.peakOthers = Math.max(this.syncStats.peakOthers, p.visiblePlayers.size);
       if (p.conn.sendSnapshot) {
         if (!p.conn.sendSnapshot(bytes)) { p.lastFrame = 0; continue; }

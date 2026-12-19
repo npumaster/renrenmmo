@@ -11,6 +11,7 @@
  */
 import { parseArgs } from 'node:util';
 import { WebSocket } from 'ws';
+import { SnapshotRates, summarizeSnapshotRates } from './snapshotRates';
 import {
   SKILLS, canEquipClass, API_PATH, bagTotals, CHAT_VERSION, CHAT_WINDOW_MS, GAME_PROTOCOL_VERSION, attackProfile, isPistol, villageAt, villagePositions,
   CLIENT_MOVE_DISTANCE,
@@ -368,6 +369,7 @@ class Bot {
       case 'snap':
         this.snaps++;
         this.lastSnapshotAt = Date.now();
+        snapshotRates?.receive(this.index - OFFSET - 1, performance.now());
         for (const [id, x, z, state, hp] of msg.entities) {
           const seen = this.visible.get(id);
           if (!seen) {
@@ -746,6 +748,7 @@ console.log(`[bots] 登录完成，用时 ${((Date.now() - loginStartedAt) / 100
 const bots: Bot[] = [];
 const startedAt = Date.now();
 let steadyAt = 0, announced = false, finishing = false;
+let snapshotRates: SnapshotRates | undefined;
 let endTimer: NodeJS.Timeout | undefined;
 let lastReportAt = startedAt;
 let lastSnaps = 0;
@@ -781,6 +784,7 @@ const moveTimer = setInterval(() => {
 function startMeasurement(): void {
   if (steadyAt || !announced) return;
   steadyAt = Date.now();
+  snapshotRates = new SnapshotRates(COUNT, performance.now());
   initial = totals();
   report('全员就绪');
   if (DURATION_S > 0) endTimer = setTimeout(() => void finish(), DURATION_S * 1000);
@@ -853,6 +857,8 @@ const reportTimer = setInterval(() => {
 async function finish(failed = false): Promise<void> {
   if (finishing) return;
   finishing = true;
+  const samples = snapshotRates?.finish(performance.now()) ?? null;
+  snapshotRates = undefined;
   clearTimeout(endTimer);
   clearInterval(spawnTimer);
   clearInterval(moveTimer);
@@ -869,16 +875,18 @@ async function finish(failed = false): Promise<void> {
     maxOtherPlayers: Math.max(0, ...bots.map(b => b.maxOtherPlayers)),
     atRally: rally ? bots.filter(b => Math.hypot(b.x - rally!.x, b.z - rally!.z) <= 16).length : 0,
   };
-  console.log('[bots] 结果', JSON.stringify(result));
+  console.log('[bots] 结果', JSON.stringify({
+    ...result, snapshotRates: summarizeSnapshotRates([samples], COUNT, result.snapshots),
+  }));
   if (process.send && !failed) {
     // 等总控在所有连接仍在场时读完最终统计，退出产生的离场广播不计入稳态。
     await new Promise<void>(resolve => {
       const release = () => { clearTimeout(timer); process.off('message', release); resolve(); };
       const timer = setTimeout(release, 6500);
       process.on('message', release);
-      process.send!({ result });
+      process.send!({ result, samples });
     });
-  } else process.send?.({ result });
+  } else process.send?.({ result, samples });
   try {
     const res = await fetch(httpUrl('/stats'), { signal: AbortSignal.timeout(2000) });
     if (res.ok) console.log(`[bots] 服务端统计 ${JSON.stringify(await res.json())}`);

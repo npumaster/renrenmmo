@@ -116,6 +116,10 @@ export interface Player extends EntityBase {
   viewRevision: number;
   /** 每个观察者至多一帧在途。与版本差一起判断是否只有单向进出。 */
   sampledViewSize?: number;
+  /** 自上次采样以来首次使观察者自身基线失效的原因。 */
+  viewReset?: 'reconnect' | 'respawn' | 'crossCell' | 'keyframe';
+  /** 在途增量帧之后可靠进场的编号，可能包括离开后又返回的同一人。 */
+  pendingEntries?: number[];
   sentViewRevision: number;
   /** 上次采样以来有怪物进出，需独立刷新怪物段，不能让玩家增量失效。 */
   monstersChanged: boolean;

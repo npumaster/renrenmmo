@@ -482,6 +482,7 @@ async function main(): Promise<void> {
   let bytesPerSecond = 0, lastBytes = 0, wireAt = performance.now();
   const stages = {
     ...world.phases, gc, chatDispatch,
+    ...(world.profile ? { controlWait: world.profile.controlWait } : {}),
     pathDispatch: world.pathDispatch, pathQueue: compute.pathQueue, pathCompute: compute.pathCompute,
     pathRoundTrip: compute.pathRoundTrip, pathApply: world.pathApply,
     syncPack: compute.deliveries.pack, syncCompute: compute.deliveries.compute,
@@ -518,6 +519,7 @@ async function main(): Promise<void> {
         tick: tickTimes, lag: tickLag, move: world.moveWait, ...stages,
       }).map(([name, metric]) => [name, metric.histogram()])) } : {}),
       sync: world.syncStats,
+      profile: world.profile?.read(),
       network: { ...wire, bytesPerSecond, bufferedBytes: [...wss.clients].reduce((n, ws) => n + ws.bufferedAmount, 0) },
       unsavedCharacters: characters.pendingCount,
       pendingPvpTransfers: characters.pendingLootCount,
@@ -536,7 +538,7 @@ async function main(): Promise<void> {
   const alive = new WeakMap<WebSocket, boolean>();
 
   wss.on('connection', (ws, { socket }) => {
-    const client: Client = { ws, conn: createConnection(ws, undefined, wire, true, socket), joining: false, session: null, creation: null, choosing: false, player: null, allowKeyframeAt: 0 };
+    const client: Client = { ws, conn: createConnection(ws, undefined, wire, true, socket, world.profile), joining: false, session: null, creation: null, choosing: false, player: null, allowKeyframeAt: 0 };
     clients.add(client);
     let tokens = MESSAGE_BURST;
     let lastMessageAt = performance.now();
@@ -556,7 +558,9 @@ async function main(): Promise<void> {
       tokens--;
 
       if (isBinary) return;
+      const decodeAt = world.profile?.decodeInput.start() ?? -1;
       const msg = decodeClientMsg(data.toString());
+      world.profile?.decodeInput.finish(decodeAt);
       if (!msg) return;
 
       switch (msg.t) {
@@ -578,7 +582,7 @@ async function main(): Promise<void> {
             ws.close(CLOSE_MAP_MISMATCH, '游戏版本不一致，请刷新页面');
             break;
           }
-          if (msg.chatVersion === CHAT_VERSION) client.conn = createConnection(ws, CHAT_VERSION, wire, true, socket);
+          if (msg.chatVersion === CHAT_VERSION) client.conn = createConnection(ws, CHAT_VERSION, wire, true, socket, world.profile);
           void enter(client, msg.token);
           break;
         case 'confirmProfession':

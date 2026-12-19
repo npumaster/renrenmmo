@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { AOI_CELL_SIZE, decodeSnapshot, defaultAppearance, emptyMap, MAX_DIRECT_MOVES_PER_TICK, MAX_VISIBLE_PLAYERS, PLAYER_RESPAWN_MS, STATE_DEAD } from '@mmo/shared';
 import type { Faction, ServerMsg, SnapshotFrame } from '@mmo/shared';
 import { World } from '../src/world';
@@ -118,9 +118,10 @@ describe('单世界同步', () => {
     expect(a.frames).toHaveLength(0);
     expect(b.frames[0].entities.map(s => s[0])).toEqual([self]);
     expect(b.frames[0].base).toBe(0);
+    expect(w.syncStats.revisionCauses.reconnect).toBe(1);
   });
 
-  it('采样后单向进出仅修补增量帧，同轮换人仍发完整帧', () => {
+  it.each([false, true])('同轮换人保留最新可靠名单，增量修复开关 %s', enabled => {
     const planner = new SnapshotPlanner();
     let release!: () => void;
     const workers: WorldCompute = { hasPaths: false, pathCapacity: 0, submit() {},
@@ -128,7 +129,9 @@ describe('单世界同步', () => {
         const batch = planner.build(input);
         release = () => done(batch);
       } } };
+    vi.stubEnv('SYNC_DELTA_REPAIR', enabled ? '1' : '0');
     const w = new World(emptyMap(), () => .5, undefined, workers), a = recorder();
+    vi.unstubAllEnvs();
     const at = { x: 70, z: 70 };
     const self = w.join('观察者', a.conn, 0, at);
     const other = w.join('离场者', { send() {} }, 0, at);
@@ -153,9 +156,41 @@ describe('单世界同步', () => {
     w.leave(newcomer);
     const replacement = w.join('替换者', { send() {} }, 601, at);
     release();
-    expect(a.frames[5].base).toBe(0);
-    expect(a.frames[5].entities.map(s => s[0])).toContain(replacement);
-    expect(w.syncStats.revisionRepairs).toBe(1);
+    expect(a.frames[5].base).toBe(enabled ? a.frames[4].seq : 0);
+    expect(a.known).toEqual(new Set([self, wolf, replacement]));
+    expect(w.syncStats.membershipRepairs).toBe(Number(enabled));
+    expect(w.syncStats.revisionCauses.mixed).toBe(Number(!enabled));
+    step(700); release();
+    expect(a.frames[6].entities.map(s => s[0])).toContain(replacement);
+  });
+
+  it.each(['战斗优先', '记录溢出', '发送失败'])('混合换人时%s不会推进无效基线', reason => {
+    vi.stubEnv('SYNC_DELTA_REPAIR', '1');
+    const { w, release } = delayedWorld(), a = recorder(), at = { x: 70, z: 70 };
+    vi.unstubAllEnvs();
+    const self = w.join('观察者', a.conn, 0, at, 100, undefined, undefined, profile(1));
+    const old = w.join('离场者', { send() {} }, 0, at);
+    w.tick(50); w.tick(100); release();
+    w.tick(150); w.tick(200);
+    w.leave(old);
+    if (reason === '记录溢出') {
+      for (let i = 0; i < MAX_VISIBLE_PLAYERS; i++) w.leave(w.join('过客', { send() {} }, 201, at));
+    }
+    const next = w.join('敌人', { send() {} }, 202, at, 100, undefined, undefined, profile(3, 'tidebound'));
+    if (reason === '战斗优先') w.setTarget(self, next);
+    a.socket.blocked = reason === '发送失败';
+    release();
+    if (a.socket.blocked) {
+      expect(a.frames).toHaveLength(1);
+      expect(w.syncStats.membershipRepairs).toBe(1);
+      a.socket.blocked = false;
+      w.tick(250); w.tick(300); release();
+    } else {
+      expect(w.syncStats.membershipRepairs).toBe(0);
+      expect(w.syncStats.pinnedRepairs).toBe(Number(reason === '战斗优先'));
+    }
+    expect(a.frames[1].base).toBe(0);
+    expect(a.frames[1].entities.map(e => e[0])).toEqual([self, next]);
   });
 
   it('名单重选后有玩家离开，仍能同步有效的新邻居并让下一帧核对名单', () => {
@@ -244,6 +279,7 @@ describe('单世界同步', () => {
     expect(a.known.size).toBe(MAX_VISIBLE_PLAYERS + 1);
     release();
     expect(a.frames[0].entities).toHaveLength(MAX_VISIBLE_PLAYERS + 1);
+    expect(w.syncStats.revisionCauses.crossCell).toBe(1);
   });
 
   it('跨出后原编号返回密集区并阵亡，延迟快照不能覆盖重新入场的血量和位置', () => {
@@ -269,6 +305,35 @@ describe('单世界同步', () => {
     expect(a.frames[0].entities.find(s => s[0] === target)).toEqual([target, entry.x, z, STATE_DEAD, 0]);
     release();
     expect(a.frames[1].entities.find(s => s[0] === target)).toEqual([target, entry.x, z, STATE_DEAD, 0]);
+  });
+
+  it('同编号离开再回来后阵亡，增量与完整修复的名单、战斗和后续状态一致', () => {
+    function replay(enabled: boolean) {
+      vi.stubEnv('SYNC_DELTA_REPAIR', enabled ? '1' : '0');
+      const { w, release } = delayedWorld(), a = recorder(), conn = { send() {} };
+      vi.unstubAllEnvs();
+      const x = 4 * AOI_CELL_SIZE, z = 70;
+      w.join('观察者', a.conn, 0, { x: x - AOI_CELL_SIZE - .1, z });
+      const target = w.join('边缘', conn, 0, { x: x - .8, z }, 1, undefined, undefined, profile(2));
+      const enemy = w.join('敌人', conn, 0, { x: x - 1.4, z }, 100, undefined, undefined, profile(3, 'tidebound'));
+      w.tick(50); w.tick(100); release();
+      w.moveTo(target, x + .1, z);
+      w.tick(150); w.tick(200); w.tick(250);
+      expect(a.known.has(target)).toBe(false);
+      w.moveTo(target, x - 1, z);
+      w.tick(300);
+      expect(a.known.has(target)).toBe(true);
+      w.setTarget(enemy, target);
+      w.tick(350);
+      release();
+      expect(a.frames[1].base).toBe(enabled ? a.frames[0].seq : 0);
+      const dead = a.frames[1].entities.find(e => e[0] === target)!;
+      expect(dead.slice(3)).toEqual([STATE_DEAD, 0]);
+      release();
+      const current = new Map(a.frames.flatMap(frame => frame.entities.map(e => [e[0], e] as const)));
+      return { known: a.known, current, dead, battle: w.getVitals(target) };
+    }
+    expect(replay(true)).toEqual(replay(false));
   });
 
   it('新邻居在投递时移动、下次采样前返回原位，增量仍补发一次原位', () => {
@@ -299,6 +364,7 @@ describe('单世界同步', () => {
     a.socket.blocked = true;
     release();
     expect(w.syncStats).toMatchObject({ repairedFrames: 2, sentRepairedFrames: 1 });
+    expect(w.syncStats.revisionCauses.keyframe).toBe(2);
     a.socket.blocked = false;
     w.tick(150); w.tick(200); release();
     expect(a.frames[0].base).toBe(0);
@@ -482,6 +548,7 @@ describe('单世界同步', () => {
     expect(a.frames[0].entities.map(s => s[0])).toEqual([self]);
     expect(a.frames[0].entities[0][3]).not.toBe(STATE_DEAD);
     expect(a.frames[0].time).toBe(50 + PLAYER_RESPAWN_MS);
+    expect(w.syncStats.revisionCauses.respawn).toBe(1);
   });
 
   it('后台刚选中的陌生人已用同一 id 回村时，旧帧的尸体不会覆盖新造型', () => {

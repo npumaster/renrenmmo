@@ -9,6 +9,7 @@ import { Pool } from 'pg';
 import { connectRedis, KEY_PREFIX } from '../src/redis';
 import { loadConfig } from '../src/config';
 import { capacityDiagnostics, capacityLadder, meetsPerformanceGoal, meetsScenarioGoal, summarizeHistogram, type Sample } from './capacityGoals';
+import { summarizeSnapshotRates, type SnapshotSamples } from './snapshotRates';
 
 const { values } = parseArgs({ options: {
   url: { type: 'string', default: 'ws://127.0.0.1:8080/ws' },
@@ -112,6 +113,7 @@ async function stage(count: number, seconds: number, scenario: string): Promise<
     oldestPendingMs = Math.max(oldestPendingMs, s.saves.oldestPendingTransferMs);
   };
   const results: Result[] = [];
+  const snapshotSamples: (SnapshotSamples | null)[] = [];
   const mageWeapons = ['mage_staff_1', 'mage_staff_2', 'mage_staff_4'] as const;
   let mageIndex = 0, archerIndex = 0;
   const rangerWeapons = ['bow_7', 'pistol_7', 'mage_pistol_7'] as const;
@@ -129,7 +131,8 @@ async function stage(count: number, seconds: number, scenario: string): Promise<
   process.once('SIGTERM', cancel);
   let startupError: unknown;
   const exits = children.map(child => new Promise<void>((resolve, reject) => {
-    child.on('message', async (m: { ready?: boolean; result?: Result; registered?: string; pistol?: boolean; mage?: boolean; role?: string }) => {
+    child.on('message', async (m: { ready?: boolean; result?: Result; samples?: SnapshotSamples | null;
+      registered?: string; pistol?: boolean; mage?: boolean; role?: string }) => {
       if (m.registered?.startsWith(prefix) && !created.has(m.registered)) {
         created.add(m.registered);
         if (values.pistols || values.mages || values.professions) {
@@ -160,6 +163,7 @@ async function stage(count: number, seconds: number, scenario: string): Promise<
       }
       if (m.result) {
         results.push(m.result);
+        snapshotSamples.push(m.samples ?? null);
         if (results.length === children.length) {
           clearInterval(sampleTimer);
           try { finish = await stats(); }
@@ -221,6 +225,7 @@ async function stage(count: number, seconds: number, scenario: string): Promise<
       peakRssMiB: Math.ceil(Math.max(peakRss, baseline.process.rssBytes, end.process.rssBytes) / 1048576),
       cpuCores: Number(((end.process.cpuMs - baseline.process.cpuMs) / (1000 * seconds)).toFixed(2)),
       snapshotsPerPlayerSecond: Number(snapshotRate.toFixed(2)), chatDeliveries: sum('chat'),
+      snapshotRates: summarizeSnapshotRates(snapshotSamples, count, sum('snapshots')),
       busySyncFrames: end.sync.busyFrames - baseline.sync.busyFrames, ...capacityDiagnostics(baseline, end),
       monsterRepairs: (end.sync.monsterRepairs ?? 0) - (baseline.sync.monsterRepairs ?? 0),
       coalescedFrames: end.sync.coalescedFrames - baseline.sync.coalescedFrames,

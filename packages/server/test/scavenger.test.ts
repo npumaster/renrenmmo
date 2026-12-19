@@ -64,6 +64,19 @@ describe('拾荒者套装效果', () => {
     expect(world.dropCount).toBe(1);
   });
 
+  it('卸装和穿回第三件后，拾取计划与实际拾取都使用最新的已确认半径', () => {
+    const world = new World(emptyMap(256)), sim = new Sim(world);
+    const { id } = join(world, { head: 'scavenger_head', chest: 'scavenger_chest', hands: 'scavenger_hands' });
+    world.spawnDrop('gold', 5, 42.5, 40.5, sim.now);
+    sim.tick();
+    expect(world.unequip(id, 'hands')).toBe(true);
+    sim.runMs(DROP_PICKUP_DELAY_MS + 100);
+    expect(world.dropCount).toBe(1);
+    expect(world.equip(id, 'scavenger_hands')).toBe(true);
+    sim.tick();
+    expect(world.getPlayer(id)!.items).toEqual({ gold: 5 });
+  });
+
   it('5 件每 6 次拾取给 1 枚战技徽记和 5 金币', () => {
     const world = new World(emptyMap(256));
     const sim = new Sim(world);

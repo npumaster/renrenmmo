@@ -94,6 +94,19 @@ describe('稳态诊断', () => {
     });
   });
 
+  it('只外推本档有效采样，保留亚毫秒精度并分开报告视野失效原因', () => {
+    const before = { ...start, sync: { ...start.sync, revisionCauses: { mixed: 4, reconnect: 2 } },
+      profile: { review: { calls: 310, count: 10, ms: 3.3 }, repair: { calls: 2, count: 0, ms: 0 } } };
+    const after = { ...end, sync: { ...end.sync, revisionCauses: { mixed: 6, reconnect: 2 } },
+      profile: { review: { calls: 372, count: 12, ms: 3.45 }, repair: { calls: 4, count: 0, ms: 0 } } };
+    expect(capacityDiagnostics(before, after)).toMatchObject({
+      revisionCauses: { mixed: 2, reconnect: 0 },
+      profile: { review: { calls: 62, count: 2, sampledMs: .15, estimatedMs: 5 }, repair: { estimatedMs: null } },
+    });
+    expect(capacityDiagnostics(after, before).profile?.review).toBeNull();
+    expect(capacityDiagnostics(start, after).profile).toBeUndefined();
+  });
+
   it('两次修复均被丢弃，仅发送一帧普通快照，完整修复占比为零', () => {
     expect(capacityDiagnostics(start, { ...end, network: { sentSnapshots: 301 },
       sync: { repairedFrames: 52, sentRepairedFrames: 40 } })).toMatchObject({

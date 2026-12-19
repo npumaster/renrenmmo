@@ -60,7 +60,8 @@ export interface Sample {
   network: { sentSnapshots?: number; controlWrites?: number; controlMessages?: number };
   process: { activeMs?: number; elapsedMs?: number; workerActiveMs?: Record<string, number[]> };
   sync: { repairedFrames: number; sentRepairedFrames?: number; partialRepairs?: number; revisionRepairs?: number;
-    invalidAdditions?: number; pinnedRepairs?: number };
+    membershipRepairs?: number; invalidAdditions?: number; pinnedRepairs?: number; revisionCauses?: Record<string, number> };
+  profile?: Record<string, { calls: number; count: number; ms: number }>;
 }
 
 export function capacityDiagnostics(start: Sample, end: Sample) {
@@ -83,11 +84,24 @@ export function capacityDiagnostics(start: Sample, end: Sample) {
         return before !== undefined && ms >= before ? Number(((ms - before) / elapsedMs).toFixed(3)) : null;
       }),
     ])) : undefined;
+  const revisionCauses = start.sync.revisionCauses && end.sync.revisionCauses &&
+    Object.fromEntries(Object.entries(end.sync.revisionCauses).map(([reason, n]) => {
+      const value = delta(start.sync.revisionCauses?.[reason], n);
+      return [reason, value !== undefined && value >= 0 ? value : null];
+    }));
+  const profile = start.profile && end.profile && Object.fromEntries(Object.entries(end.profile).map(([key, last]) => {
+    const first = start.profile?.[key];
+    if (!first || last.calls < first.calls || last.count < first.count || last.ms < first.ms) return [key, null];
+    const calls = last.calls - first.calls, count = last.count - first.count, ms = last.ms - first.ms;
+    return [key, { calls, count, sampledMs: Number(ms.toFixed(3)),
+      estimatedMs: count && count <= calls ? Math.round(ms * calls / count) : null }];
+  }));
   return {
-    repairedFrames, sentRepairedFrames, sentSnapshots, fullRepairRatio, workerUtilization,
+    repairedFrames, sentRepairedFrames, sentSnapshots, fullRepairRatio, workerUtilization, revisionCauses, profile,
     controlWrites: delta(start.network.controlWrites, end.network.controlWrites),
     controlMessages: delta(start.network.controlMessages, end.network.controlMessages),
     partialRepairs: delta(start.sync.partialRepairs, end.sync.partialRepairs),
+    membershipRepairs: delta(start.sync.membershipRepairs, end.sync.membershipRepairs),
     revisionRepairs: delta(start.sync.revisionRepairs, end.sync.revisionRepairs),
     invalidAdditions: delta(start.sync.invalidAdditions, end.sync.invalidAdditions),
     pinnedRepairs: delta(start.sync.pinnedRepairs, end.sync.pinnedRepairs),

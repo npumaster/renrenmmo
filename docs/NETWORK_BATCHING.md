@@ -6,4 +6,12 @@
 
 `WireStats` 的 `sentSnapshots` 统计二进制快照，`controlWrites` 统计控制帧写入，`controlMessages` 统计这些帧中的消息条数。三者都在 `ws.send` 正常返回后累计，不代表客户端收讫或 TCP 系统调用次数。对照同一稳态区间的增量，`ΔcontrolMessages / ΔcontrolWrites` 是平均每帧的控制消息数（分母为零时不计算）。复用编码不减少广播接收人数或协议字节数。
 
+在开发服设 `WORLD_PROFILE=1` 后，按每 31 次抽一次分别计量：
+
+- `stagesMs.controlWait` 从控制批次首条消息入队到开始拼包，包含主动聚合和主线程调度等待。100 ms 是广播聚合窗口，不是最迟送达时间。
+- `profile.encodeControl` 仅含缓存未命中时的序列化和计长；`packControl` 为组帧，`controlWrite`、`snapshotWrite` 为对应的 `ws.send` 同步耗时。合并写入时，`uncork` 可能承担实际写出工作，单列统计。
+- `network.bufferedBytes` 是服务端采样时各 WebSocket 的缓冲量，不能用排队毫秒数代替。`snapshotRates` 才是发压端实收，不包含排队但尚未到达的快照。
+
+3000 人单项试验未证明调整控制队列优先级或省去群聊预检查有益，保留原有调度和逐连接背压。快照被拒收时必须放弃该连接的增量基线，其他连接照常推进。
+
 定向验证：`pnpm test packages/server/test/connection.test.ts`。实际吞吐和长稳内存需结合[单世界性能回归](WORLD_PERFORMANCE.md)独立验证。

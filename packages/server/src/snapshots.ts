@@ -10,7 +10,10 @@ export interface SyncActor {
   viewer?: { revision: number; base: number; stable?: boolean; fullMonsters?: boolean; target: number; attacker: number; duel?: number };
 }
 export interface SyncInput { seq: number; time: number; cols: number; actors: SyncActor[] }
-interface Recipient { id: number; revision: number; offset: number; length: number; playerBytes: number; first: number; count: number; keep: boolean }
+interface Recipient {
+  id: number; revision: number; offset: number; length: number; playerBytes: number;
+  first: number; count: number; keep: boolean; canPreserve: boolean;
+}
 export interface SyncBatch { seq: number; time: number; recipients: Recipient[]; ids: Uint32Array; bytes: Uint8Array }
 
 const distance2 = (a: SnapEntity, x: number, z: number) => (a[1] - x) ** 2 + (a[2] - z) ** 2;
@@ -170,7 +173,9 @@ export class SnapshotPlanner {
       entities.length = n;
       views.set(id, view);
       const length = snapshotByteLength(n), count = keep ? 0 : members.length;
-      recipients.push({ id, revision: viewer.revision, offset, length, playerBytes, first: idCount, count, keep });
+      // 拥挤区重选可能漏掉仍可见的旧邻居，不能连续沿用不覆盖这些人的增量。
+      recipients.push({ id, revision: viewer.revision, offset, length, playerBytes, first: idCount, count, keep,
+        canPreserve: !!base && (keep || !crowded) });
       offset += length;
       idCount += count;
     }
