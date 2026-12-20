@@ -81,8 +81,8 @@ function fixture(creature = false, skeleton?: THREE.Object3D) {
   return { view, assets, bone, leg: shownLeg, current, advance };
 }
 
-describe('地面怪物按实际步幅行进', () => {
-  async function creature(kind: 'wolf' | 'bull' | 'mushroom' | 'demon' | 'slime', level: number) {
+describe('怪物沿用原始走跑和弹跳', () => {
+  async function creature(kind: keyof typeof MONSTERS, level: number) {
     const look = creatureLook(kind, level);
     const bytes = readFileSync(new URL(`../public/models/monster_${look.model ?? kind}.glb`, import.meta.url));
     const { scene, animations } = await new GLTFLoader().register(parser => {
@@ -99,78 +99,37 @@ describe('地面怪物按实际步幅行进', () => {
   }
 
   it.each([
-    ['wolf', 1], ['wolf', 3], ['bull', 10], ['bull', 12], ['mushroom', 9], ['demon', 19], ['demon', 28],
-  ] as const)('%s %i 级实物：行进一个周期的距离与支撑脚后划匹配', async (kind, level) => {
+    ['wolf', 1, true], ['wolf', 3, true], ['bull', 10, true], ['bull', 12, true],
+    ['demon', 19, true], ['demon', 28, true], ['mushroom', 9, true],
+    ['slime', 4, false], ['slime', 5, false], ['slime', 6, false],
+    ['mushroom', 7, false], ['mushroom', 8, false], ['ghost', 13, false], ['skullGhost', 16, false],
+  ] as const)('%s %i 级实物按原倍率走跑，短暂停包仍推进动作，停下回到待机', async (kind, level, hasWalk) => {
     const view = await creature(kind, level);
-    const names = kind === 'bull' || kind === 'wolf' ? ['FFL', 'FFR', 'FFBL', 'FFBR'] : ['FootL', 'FootR'];
-    const feet = names.map(name => view.root.getObjectByName(name)!);
-    const scale = creatureLook(kind, level).scale;
-    for (const walk of [true, false]) {
-      const speed = MONSTERS[kind].speed * (walk ? MONSTER_AMBIENT[kind].speed : 1);
-      view.setPose(0, view.root.position.z, false);
-      view.update(.2);
-      view.setPose(0, view.root.position.z + speed / 60, true);
+    const speed = MONSTERS[kind].speed, ambient = MONSTER_AMBIENT[kind].speed;
+    const model = view['model']!, origin = model.position.clone();
+    const step = (ratio: number) => {
+      const z = view.root.position.z + speed * ratio / 60;
+      view.setPose(0, z, true);
       view.update(1 / 60);
-      const action = view['current']!;
-      expect(action.getClip().name).toBe(walk ? 'Walk' : 'Move');
-      const period = action.getClip().duration / action.getEffectiveTimeScale();
-      // 用真实骨骼独立反推每循环的最佳行程，不让步幅表与模型一起失配。
-      const n = 120, mixer = view['mixer']!;
-      mixer.stopAllAction();
-      action.reset().setEffectiveTimeScale(1).play();
-      const frames = Array.from({ length: n }, (_, i) => {
-        mixer.setTime(i * action.getClip().duration / n);
-        view.root.updateMatrixWorld(true);
-        return feet.map(foot => foot.getWorldPosition(new THREE.Vector3()));
-      });
-      let sum = 0, squared = 0;
-      for (let k = 0; k < feet.length; k++) {
-        const floor = Math.min(...frames.map(f => f[k]!.y));
-        for (let i = 0; i < n; i++) {
-          const v = (frames[(i+n-1)%n]![k]!.z - frames[(i+1)%n]![k]!.z) * n / 2;
-          if (frames[i]![k]!.y - floor < .022 * scale && v > .08 * scale) {
-            sum += v;
-            squared += v * v;
-          }
-        }
-      }
-      expect(sum).toBeGreaterThan(0);
-      expect(Math.abs(speed * period - squared / sum)).toBeLessThan(.025);
-    }
-  });
-
-  it('停包时不踏步，起跑和减速按支撑脚接续，重新放置不快进', async () => {
-    const view = await creature('bull', 10);
-    const step = (speed: number, dt: number) => {
-      view.setPose(0, view.root.position.z + speed * dt, true);
-      view.update(dt);
-      const a = view['current']!;
-      return a.time / a.getClip().duration;
+      expect(view.root.position.z).toBe(z);
+      expect(model.position).toEqual(origin);
+      return view['current']!;
     };
-    const walk = step(1.92, .15);
-    expect(step(0, .1)).toBeCloseTo(walk);
-    const run = step(3.2, .1);
-    expect(view['current']).toBe(view['run']);
-    expect(run).toBeCloseTo((walk + .38 + .32 / (2.13 * .95)) % 1);
-    expect(step(1.92, .1)).toBeCloseTo((run + 1 - .38 + .192 / (1.39 * .95)) % 1);
-    expect(view['current']).toBe(view['walk']);
-    view.setPose(0, view.root.position.z - .01, false);
+    for (let i = 0; i < 60; i++) step(ambient);
+    const action = step(ambient);
+    expect(action.getClip().name).toBe(hasWalk ? 'Walk' : 'Move');
+    expect(action.getEffectiveTimeScale()).toBeCloseTo(ambient / (hasWalk ? .65 : 1), 3);
+    const time = action.time;
+    expect(step(0)).toBe(action);
+    expect(action.time).not.toBe(time);
+    expect(step(ambient * 2)).toBe(action);
+    for (let i = 0; i < 60; i++) step(1);
+    const run = step(1);
+    expect(run.getClip().name).toBe('Move');
+    expect(run.getEffectiveTimeScale()).toBeCloseTo(1, 3);
+    view.setPose(0, view.root.position.z, false);
     view.update(.2);
-    expect(view.root.rotation.y).toBeCloseTo(0);
-    view.place(0, 200);
-    expect(step(3.2, .01)).toBeCloseTo(.032 / (2.13 * .95));
-    expect(view['current']).toBe(view['run']);
-  });
-
-  it.each([['slime', 5], ['mushroom', 8]] as const)('%s 弹跳缓冲只作用于移动模型，停步后归零', async (kind, level) => {
-    const view = await creature(kind, level);
-    view.setPose(0, .32, true);
-    view.update(.16);
-    expect(view['model']!.position.z).toBeLessThan(-.02);
-    expect(view.root.position.z).toBe(.32);
-    view.setPose(0, .32, false);
-    view.update(.2);
-    expect(Math.abs(view['model']!.position.z)).toBe(0);
+    expect(view['current']).toBe(view['idle']);
   });
 });
 

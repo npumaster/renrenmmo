@@ -571,7 +571,7 @@ Quaternius 的人物、基础动作、怪物、自然模型、三维道具和装
 
 已有基础 GLB 和清单时，可用 `node tools/models/build-creatures.mjs --variants-only` 单独重建六个新增形态。等级配色、体型及对应 GLB 集中在 `packages/client/src/creatureLooks.json`。
 
-灰脊狼、荒原蛮牛、裂隙恶魔和菇王按实际模型、体型和插值后的移动距离迈步，走跑切换时接续同侧脚的落地节奏。沼泽软泥与两种小菇在落地时减缓、腾空时追上，只改变显示模型。幽魂仍悬浮，巨龙沿用原动作。以上均不改变怪物的移动速度、位置和战斗判定。
+普通怪物沿用原始走跑方式。狼、蛮牛、恶魔和菇王按平滑后的速度比例切换走路与跑步。软泥和小菇使用模型自带的弹跳，幽魂保持悬浮，巨龙沿用原动作。不同体型共用播放倍率。短暂缺少位置快照时，画面停在最后收到的位置，尚在移动的怪物继续播放动作。服务器移速、寻路和战斗判定保持不变。
 
 怪物脚本直接读取动物包和怪物包里的真实骨骼模型，只保留游戏需要的待机、移动、攻击、受击、施法和死亡动作，再统一尺寸、去重并量化；不会用程序拼装替代怪物。委托台同样来自 Fantasy Props MegaKit，并把贴图缩小后转换成 WebP。
 
@@ -640,7 +640,7 @@ npm run generate:preview -- /root/workspace/default --check
 | --- | --- | --- |
 | 配乐、环境声与短音 | 按[七桥之声](docs/AUDIO.md#文件与制作)在素材库重建，从游戏执行 `node tools/models/build-audio.mjs`，再回图鉴用 `python scripts/audio/preview.py --game /游戏仓库绝对路径` 更新试听 | 素材库 `python scripts/audio/verify.py` 验证时间、音量与接缝，游戏 `node tools/models/build-audio.mjs --check` 检查时间表、来源指纹与 MP3 |
 | 人物、怪物、建筑、植被或道具 | 在素材库保留原件与改进版的制作规则，更新预览，再用[对应工具](#从素材库重建)重建游戏资源 | 按完整路径追溯来源，核对尺寸、朝向、骨骼和材质分区 |
-| 地面怪物步态 | 图鉴维护 `src/lib/creatureGait.ts`，游戏运行 `node tools/models/import-creature-gait.mjs` | 同命令追加 `--check`，图鉴核对游戏预览。游戏 `entityAnimation.test.ts` 采样真实 GLB 的支撑脚，检查步幅、起停、走跑衔接与弹跳 |
+| 怪物移动动画 | 图鉴维护 `src/lib/creatureGait.ts`，游戏运行 `node tools/models/import-creature-gait.mjs` | 同命令追加 `--check`，图鉴核对游戏预览。游戏 `entityAnimation.test.ts` 用真实 GLB 检查走跑切换、短暂停包、原始弹跳和停步 |
 | 跑步节奏、横移与斜跑 | 在素材库维护 `src/lib/runGaits.json`、`src/lib/stridePose.ts` 和 `scripts/bake-gaits.mjs`，运行 `npm run generate:gaits`。在游戏运行 `node tools/models/build.mjs --complete --bodies-only` | 在素材库运行 `npm run generate:gaits -- --check`。比对两仓的步频表和斜跑姿势代码，游戏用 `footprints.test.ts` 检查六种体型四向跑步及左右偏转 45° 的落脚滑移 |
 | 双手斧锤或持杖施法动作 | 在查看器运行受影响的 `npm run generate:axe` 或 `npm run generate:staff`，改共用骨架时两者都运行。随后在游戏根目录运行 `node tools/models/build-combat.mjs` | 对照 `packages/client/combat-manifest.json`，用 `sourceSha256` 校验查看器源动作，用 `sha256` 校验游戏动作包。检查六种体型的挂点和动作时序 |
 | 河道与铁心洲 | 从图鉴导入 `node tools/models/import-isle.mjs`，在图鉴运行 `npm run generate:preview -- /游戏仓库绝对路径` | 两条命令分别追加 `--check`，打开图鉴 `?preview=iron-isle` 和游戏，核对河湾、矿石采尽前后、碎石林与营地 |
@@ -713,7 +713,7 @@ node tools/models/build.mjs --complete     # 六种身体、32 种发型和 38 �
 node tools/models/build-surfaces.mjs       # 四套服装与六种体型的增强贴图
 node tools/models/build-combat.mjs         # 六种身体各两套独立持械动作
 node tools/models/build-creatures.mjs      # 怪物、形态和告示牌
-node tools/models/import-creature-gait.mjs # 地面怪物步幅和弹跳规则
+node tools/models/import-creature-gait.mjs # 怪物走跑切换和播放倍率
 node tools/models/build-nature.mjs         # 树木、岩石和植被
 node tools/models/build-village.mjs        # 房屋与室内陈设
 node tools/models/build-props.mjs          # 营地、商铺与铁匠铺等交互道具
