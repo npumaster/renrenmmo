@@ -2,7 +2,7 @@
 
 《人人大陆》是由 [人人Codex 平台](https://renrencodex.com/) 开发并开源的奇幻冒险3D网页MMO。人人Codex 为智能体提供独立、全天候运行的 Linux 电脑，支持任务断线不中断，并可从 Web、Windows、macOS、Linux 与移动端随时接续。
 
-项目目前处于原型阶段，当前游戏版本为 **v1.24.0**（工作区代码版本，线上版本以实际部署与游戏性能栏为准）。近期更新和老角色注意事项见[版本说明](docs/RELEASE_NOTES.md)。浏览器实时渲染人物和场景，玩家可以绕角色转动镜头。所有玩家连接同一个权威服务器，在同一张地图上移动、打怪并看到彼此。
+项目目前处于原型阶段，当前游戏版本为 **v1.25.0**（工作区代码版本，线上版本以实际部署与游戏性能栏为准）。近期更新和老角色注意事项见[版本说明](docs/RELEASE_NOTES.md)。浏览器实时渲染人物和场景，玩家可以绕角色转动镜头。所有玩家连接同一个权威服务器，在同一张地图上移动、打怪并看到彼此。
 
 石溪守望从石溪村出发，晨潮同盟从晨渡村出发。玩家可以完成八章主线、接受冒险委托、挑战七类野外怪物与远古巨龙、交易装备，也可以在村外和敌方阵营交战。
 
@@ -182,9 +182,10 @@
 | `HOST` | 否 | 所有网卡 | 服务器监听的地址。前面有反向代理时设成 `::1` 或 `127.0.0.1` |
 | `STATIC_DIR` | 否 | | 构建好的客户端目录。设置后服务器同时提供页面；开发时页面由 Vite 提供，不用设置 |
 | `MAP_SEED` | 否 | `20261127` | 地图种子。换种子后，存档位置落在河水或障碍物里的存活角色会回到村里，保留血量和物品 |
-| `MAX_PLAYERS` | 否 | `2000` | 同时在线人数上限 |
-| `WS_GATEWAY_PORT` | 否 | `0` | 本机独立 WebSocket 线程原型，0 为原路径。仅 `HOST=127.0.0.1` 可指定独立端口 1024–65535，不能用 5173 或 HTTP 端口 |
-| `WS_GATEWAY_EARLY_ACK` | 否 | `0` | 仅独立网关对照。设为 1 时采样前读取网关已写入的快照标记，发送计数和额度仍等正常回执 |
+| `MAX_PLAYERS` | 否 | `2000` | 同时在线人数上限。本服 v1.25.0 显式设为 3000 |
+| `WS_GATEWAY_SHARED_PORT` | 否 | `0` | 设为 1 时网关线程接管原端口，网页、账号接口、统计和 `/ws` 同址。仅允许 `HOST=::1` 或 `127.0.0.1`，与分端口和提前确认互斥 |
+| `WS_GATEWAY_PORT` | 否 | `0` | 开发服网关独立端口。两个网关选项均为 0 时直连。仅 `HOST=127.0.0.1` 可指定独立端口 1024–65535，不能用 5173 或 HTTP 端口 |
+| `WS_GATEWAY_EARLY_ACK` | 否 | `0` | 仅分端口网关对照。设为 1 时采样前读取网关已写入的快照标记，发送计数和额度仍等正常回执 |
 | `PATH_WORKERS` | 否 | `2` 或 `4` | 玩家绕墙寻路线程数 0–8。可用逻辑 CPU ≥8 时默认 4，否则 2；0 为主线程 |
 | `PATH_BATCH_SIZE` | 否 | `32` | 每批后台寻路任务数 1–32，每线程最多预留两批 |
 | `SYNC_WORKER` | 否 | `1`、`2` 或 `4` | 视野和快照线程总数 0–6。可用逻辑 CPU 不足 6 时默认 1，6–11 默认 2，≥12 默认 4；0 为主线程 |
@@ -290,14 +291,21 @@ pnpm capacity --url ws://127.0.0.1:8080/ws --count 2000 --duration 60 --scenario
 pnpm capacity --url ws://测试服地址:8080/ws --count 3750 --suite
 ```
 
-独立网关仅作本机对照，启用后 `/ws` 移至指定端口，原端口仍提供 HTTP、账号接口和统计。仅在核对开发库 `dev`、Redis 1 后，在两个终端分别执行：
+复测同端口网关时，先核对本机开发库 `dev` 和 Redis 1，在两个终端分别启动测试服和发压器。禁止在生产服压测。
+
+```bash
+HOST=::1 PORT=18125 MAX_PLAYERS=3000 WS_GATEWAY_SHARED_PORT=1 WS_GATEWAY_PORT=0 WS_GATEWAY_EARLY_ACK=0 PATH_WORKERS=4 PATH_BATCH_SIZE=32 SYNC_WORKER=4 SYNC_PIPELINE=1 SAVE_CONCURRENCY=4 SYNC_WORKER_VIEWS=0 SYNC_DELTA_REPAIR=0 WORLD_PROFILE=0 pnpm start
+pnpm capacity --url 'ws://[::1]:18125/ws' --count 3000 --duration 60 --scenario mixed --local-cleanup
+```
+
+分端口模式只用于本机对照。`/ws` 移至指定端口，原端口仍提供 HTTP、账号接口和统计。
 
 ```bash
 HOST=127.0.0.1 PORT=18080 WS_GATEWAY_PORT=18081 MAX_PLAYERS=3000 WORLD_PROFILE=1 pnpm start
 pnpm capacity --url ws://127.0.0.1:18080/ws --gateway-port 18081 --count 2000 --duration 60 --scenario mixed --local-cleanup
 ```
 
-`--url` 保留原端口，`--gateway-port` 只改变 WebSocket 目的端口。对照组重启测试服时设 `WS_GATEWAY_PORT=0`，发压命令去掉 `--gateway-port`。`bots` 也支持同一参数。网关拒收、过载断开、重启或没有写入批次时本档不通过。页面和线上反代未改为分端口，不要在线上开启。详见[网关与合批](docs/NETWORK_BATCHING.md)。
+`--url` 保留原端口，`--gateway-port` 只改变 WebSocket 目的端口。直连对照组将 `WS_GATEWAY_SHARED_PORT` 和 `WS_GATEWAY_PORT` 都设为 0 后重启测试服。同端口与直连均不传 `--gateway-port`。`bots` 也支持同一参数。网关拒收、过载断开、重启或没有写入批次时本档不通过。详见[网关与合批](docs/NETWORK_BATCHING.md)。
 
 比较确认策略时保持网关端口不变，仅切换 `WS_GATEWAY_EARLY_ACK=0/1` 并重启测试服。核对 `gateway.earlyAck`、`earlyConfirmed` 和 `unconfirmedBases`。网关忙时每组至多保留一次补采，按 `gatewayCatchups` 统计实际补采次数，`unpostedSnapshots` 应为零。同时比较实收频率、同步等待、Tick、带宽和跳步。提前确认不是客户端收讫，不能当作额外发送量。结果见[单世界性能回归](docs/WORLD_PERFORMANCE.md)。
 
@@ -321,7 +329,7 @@ pnpm capacity --url ws://127.0.0.1:18080/ws --gateway-port 18081 --count 2000 --
 
 报告按稳态起止的累计直方图差值计算样本数和分位数，主指标样本数见 `tickSamples`、`loopSamples`、`moveSamples`，其他阶段见 `stagesMs` 中的 `count`。服务端提供时，`stagesMs.gc` 显示垃圾回收耗时，`eventLoopUtilization`、`workerUtilization` 为主线程、各工作线程的事件循环活跃时间增量除以实际采样时长。`peakPending`、`oldestPendingMs` 与 `peakPoolWaiters`（数据库连接池等待人数）取稳态起止及每 5 秒采样最大值，不能反映两次采样之间的瞬时峰值。参见[单世界性能回归](docs/WORLD_PERFORMANCE.md)。
 
-已知测试环境的有效出口带宽时，传 `--egress-mbps 数值`，报告会检查游戏消息峰值是否低于出口的 70%。公网链路、代理开销与真实桌面和手机帧率需要分别测量。人数档位是测试目标，实际准入按通过的长稳测试留 20% 余量。测试端口连接开发库 `dev` 和 Redis 1 时，可以用 `--local-cleanup` 清理本次新建的账号。脚本会等角色存档写完、场上掉落消失后再清理，下一轮可以复用同一个测试世界。
+已知测试环境的有效出口带宽时，传 `--egress-mbps 数值`，报告会检查游戏消息峰值是否低于出口的 70%。公网链路、代理开销与真实桌面和手机帧率需要分别测量。建议按通过的长稳测试人数预留 20% 容量。本服按短测结果配置的 3000 人上限尚未验证这项余量。测试端口连接开发库 `dev` 和 Redis 1 时，可以用 `--local-cleanup` 清理本次新建的账号。脚本会等角色存档写完、场上掉落消失后再清理，下一轮可以复用同一个测试世界。
 
 报告中的 `snapshotsPerPlayerSecond` 来自机器人实际收到的快照。服务端按本档增量统计：`repairedFrames` 是完整修复尝试数，`sentRepairedFrames` 仅计成功提交给 WebSocket 的完整修复帧。`fullRepairRatio` 为后者除以同期成功提交的全部快照数 `sentSnapshots`，不把被丢弃的修复或局部修复计入分子。缺少发送计数、没有快照发出、计数回退或相互矛盾时比值为 `null`，不通过严格验收。
 
@@ -360,6 +368,25 @@ v0.9.0 于 2026-12-04 完成本机回环短时回归，使用正常服务器入�
 部署只使用 `renrenmmo.service`、`/opt/renrenmmo` 和 `/etc/renrenmmo/env`。首次部署前，以 root 身份准备生产配置（目录权限 `0700`，文件权限 `0600`）。已有配置请直接沿用，不要用开发环境的 `.env` 覆盖。脚本不会从其他安装或开发目录导入配置。
 
 每行写一个 `键=值`，必填 `DATABASE_URL`、`REDIS_URL`、`HOST` 和 `PORT`。使用独立的生产数据库与 Redis 库。若由本机反向代理转发，可设 `HOST=::1`、`PORT=5173`。已有世界须保留原 `MAP_SEED`。
+
+本服 v1.25.0 的同端口网关沿用 `HOST=::1`、`PORT=5173` 和原反代。下列参数只覆盖人数与性能选项。变更前保留原生产配置的私有备份，保持文件权限 `0600`。部署脚本不会改写配置。回退到直连时一并恢复原人数上限和网关设置。
+
+```dotenv
+MAX_PLAYERS=3000
+WS_GATEWAY_SHARED_PORT=1
+WS_GATEWAY_PORT=0
+WS_GATEWAY_EARLY_ACK=0
+PATH_WORKERS=4
+PATH_BATCH_SIZE=32
+SYNC_WORKER=4
+SYNC_PIPELINE=1
+SAVE_CONCURRENCY=4
+SYNC_WORKER_VIEWS=0
+SYNC_DELTA_REPAIR=0
+WORLD_PROFILE=0
+```
+
+用 `/stats` 核对 `maxPlayers`、`workers` 和 `gateway`。同端口模式下 `online`、`sharedPort` 均为真，`port` 与原端口一致，`earlyAck` 为假。3000 人为本服配置上限，公网、村口聚集、混合玩法和团战的长稳容量仍待验证。实测见[单世界性能回归](docs/WORLD_PERFORMANCE.md)。
 
 值可用单引号或双引号包裹，重复键以最后一项为准。缺少配置文件或必填项、必填值为空（包括 `""`、`''` 和纯空白）、`HOST` 含空白或 `PORT` 不是 1–65535 的整数时，脚本在构建前停止，不切换版本或重启服务。
 
@@ -426,7 +453,7 @@ v0.9.0 于 2026-12-04 完成本机回环短时回归，使用正常服务器入�
 1. 把那个提交导出到 `/opt/renrenmmo/releases/` 下的新目录，和开发目录分开。
 2. 在新目录里安装依赖、跑类型检查和单测、构建客户端。任何一步失败都不会影响正在运行的版本。
 3. 把 `/opt/renrenmmo/current` 指向新目录，重启 systemd 服务 `renrenmmo`。
-4. 访问 `/stats` 确认服务正常。普通更新失败时切回上一版，首次切换世界坐标或小数法力存档格式时保留新版。
+4. 访问 `/stats` 确认服务正常。同端口模式还会核对网关、人数上限和 `/ws` 的游戏心跳。普通更新失败时切回上一版，首次切换世界坐标或小数法力存档格式时保留新版。
 
 服务启动时会在同一事务中执行本次待应用的迁移。迁移 008 支持回退到原男女阵营版本。迁移 009 新增经验、主线/委托存档以及持久掉落的开放与失效时间；升级时旧角色保留所属村庄、造型、位置和全部物品。
 

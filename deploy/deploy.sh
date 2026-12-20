@@ -60,7 +60,7 @@ exec 9>"$ENV_DIR/deploy.lock"
 flock -n 9 || die "另一个部署正在执行。"
 
 [ -f "$ENV_FILE" ] || die "请先准备生产配置 $ENV_FILE，不能使用开发配置代替。"
-# 与备份脚本一样按配置文件解析引号和重复键，只把健康检查用的地址和端口传给 shell。
+# 与备份脚本一样按配置文件解析引号和重复键，只返回健康检查需要的非敏感选项。
 endpoint="$(node --input-type=module - "$ENV_FILE" <<'JS'
 import { readFileSync } from 'node:fs';
 import { parseEnv } from 'node:util';
@@ -77,10 +77,17 @@ for (const key of ['DATABASE_URL', 'REDIS_URL', 'HOST', 'PORT']) {
 const { HOST, PORT } = config;
 if (/\s/.test(HOST)) invalid('中的 HOST 不能含空白');
 if (!/^\d+$/.test(PORT) || Number(PORT) < 1 || Number(PORT) > 65535) invalid('中的 PORT 必须是 1–65535 的整数');
-console.log(HOST, Number(PORT));
+const shared = config.WS_GATEWAY_SHARED_PORT ?? '0';
+if (!['0', '1'].includes(shared)) invalid('中的 WS_GATEWAY_SHARED_PORT 必须是 0 或 1');
+if (shared === '1') {
+  if (!['127.0.0.1', '::1'].includes(HOST)) invalid('中的同端口网关只允许监听回环地址');
+  if (Number(config.WS_GATEWAY_PORT ?? 0) !== 0 || Number(config.WS_GATEWAY_EARLY_ACK ?? 0) !== 0)
+    invalid('中的同端口网关不能同时设置独立端口或提前确认');
+}
+console.log(HOST, Number(PORT), shared, Number(config.MAX_PLAYERS) || 2000);
 JS
 )"
-read -r host port <<< "$endpoint"
+read -r host port shared_gateway max_players <<< "$endpoint"
 case "$host" in *:*) health_url="http://[$host]:$port/stats" ;; *) health_url="http://$host:$port/stats" ;; esac
 
 # 不能把损坏的发布链接当成首次安装，否则会跳过存档兼容检查。
@@ -116,6 +123,11 @@ healthy() {
     curl -fsS -m 2 -o /dev/null "$health_url" 2>/dev/null && return 0
   done
   return 1
+}
+# 旧版本也能正常提供网页。切换到同端口网关时，还要确认实际监听者和游戏收发通路。
+check_gateway() {
+  [ "$shared_gateway" = 1 ] || return 0
+  node "$REPO_DIR/deploy/check-gateway.mjs" "$health_url" "$max_players"
 }
 cleanup() {
   local status=$?
@@ -375,7 +387,7 @@ switched=1
 systemctl enable --quiet "$SERVICE"
 systemctl restart "$SERVICE"
 
-if healthy; then
+if healthy && check_gateway; then
   discard_release=0
   switched=0
   say "服务正常：$(curl -fsS -m 2 "$health_url")"

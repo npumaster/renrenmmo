@@ -330,6 +330,34 @@ it('生产配置允许非空引号值，端口检查和健康检查使用解析�
   expect(readFileSync(join(f.envDir, 'env'), 'utf8')).toBe(config);
 });
 
+it('同端口网关预检拒绝不兼容的配置，心跳失败时恢复旧服务', () => {
+  const f = installation();
+  expect(f.run().status).toBe(0);
+  const current = realpathSync(join(f.app, 'current'));
+  const events = f.events();
+  const env = join(f.envDir, 'env');
+  const shared = f.config + 'WS_GATEWAY_SHARED_PORT=1\nMAX_PLAYERS=3000\n';
+  for (const setting of ['HOST=0.0.0.0', 'WS_GATEWAY_PORT=18081', 'WS_GATEWAY_EARLY_ACK=1', 'WS_GATEWAY_SHARED_PORT=2']) {
+    writeFileSync(env, shared + setting + '\n');
+    expect(f.run().status).not.toBe(0);
+    expect(f.events()).toBe(events);
+  }
+  writeFileSync(env, shared);
+  writeFileSync(join(f.repo, 'deploy/check-gateway.mjs'), `
+    if (process.argv[2] !== 'http://[::1]:5173/stats' || process.argv[3] !== '3000') process.exit(2);
+    console.log('已检查同端口网关');
+    if (process.env.TEST_NO_PONG) process.exit(1);
+  `);
+  const failure = f.run({ TEST_NO_PONG: '1' });
+  expect(failure.stdout).toContain('已检查同端口网关');
+  expect(failure.status).not.toBe(0);
+  expect(realpathSync(join(f.app, 'current'))).toBe(current);
+  expect(f.active('renrenmmo')).toBe(true);
+  expect(f.run().status).toBe(0);
+  expect(realpathSync(join(f.app, 'current'))).not.toBe(current);
+  expect(readFileSync(env, 'utf8')).toBe(shared);
+});
+
 it('不接受指向本服务发布目录外的 current 链接', () => {
   const f = installation();
   mkdirSync(f.app, { recursive: true });

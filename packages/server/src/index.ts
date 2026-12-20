@@ -482,7 +482,8 @@ async function main(): Promise<void> {
   });
   gcObserver.observe({ entryTypes: ['gc'] });
   const chatDispatch = new Durations();
-  const gateway = config.gatewayPort ? new Gateway(config.gatewayPort, config.maxPlayers * 2 + 128,
+  const gatewayPort = config.gatewaySharedPort ? config.port : config.gatewayPort;
+  const gateway = gatewayPort ? new Gateway(gatewayPort, config.maxPlayers * 2 + 128,
     accept, wire, world.profile, config.gatewayEarlyAck) : undefined;
   // 线程计时在较早的 Node 22 中不可用，不能拿整个进程的 CPU 时间替代。
   const cpuTiming = world.profile && typeof process.threadCpuUsage === 'function'
@@ -511,6 +512,7 @@ async function main(): Promise<void> {
     const loopTime = performance.eventLoopUtilization();
     return {
       players: world.playerCount,
+      maxPlayers: config.maxPlayers,
       waitingEntries: entryGate.queued,
       monsters: world.monsterCount,
       drops: world.dropCount,
@@ -887,10 +889,15 @@ async function main(): Promise<void> {
     });
     adminServer.on('error', err => console.error(`[admin] 公告接口异常：${errorText(err)}`));
   }
-  httpServer.listen({ port: config.port, host: config.host }, async () => {
+  // 同端口模式让网关占用原入口，主线程的 HTTP 服务只在本机随机端口接收转发。
+  const httpAddress = config.gatewaySharedPort ? { port: 0, host: '127.0.0.1' } : { port: config.port, host: config.host };
+  httpServer.listen(httpAddress, async () => {
     if (gateway) {
-      try { await gateway.listen(); }
-      catch (err) {
+      try {
+        const address = httpServer.address();
+        if (!address || typeof address === 'string') throw new Error('HTTP 服务未就绪');
+        await gateway.listen(config.gatewaySharedPort ? { host: config.host!, httpPort: address.port } : undefined);
+      } catch (err) {
         if (shuttingDown) return;
         console.error(`[网关] 启动失败：${errorText(err)}`);
         process.exit(1);
@@ -901,7 +908,7 @@ async function main(): Promise<void> {
     startedAt = performance.now();
     const host = config.host?.includes(':') ? `[${config.host}]` : (config.host ?? 'localhost');
     console.log(
-      `[server] listening on http://${host}:${config.port} (WebSocket path ${gateway ? `ws://127.0.0.1:${config.gatewayPort}` : ''}${WS_PATH}), ` +
+      `[server] listening on http://${host}:${config.port} (WebSocket path ${config.gatewayPort ? `ws://127.0.0.1:${config.gatewayPort}` : ''}${WS_PATH}), ` +
         `map seed ${config.mapSeed}, ${monsters} monsters${boss ? ' + world boss' : ''}` +
         (staticFiles ? `, serving client from ${config.staticDir}` : ''),
     );

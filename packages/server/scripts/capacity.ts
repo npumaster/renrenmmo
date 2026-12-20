@@ -47,7 +47,7 @@ if (values['local-cleanup']) {
 }
 
 interface Stats extends Sample {
-  gateway?: { online: boolean; port: number; earlyAck?: boolean; bytesInFlight: number; peakBytes: number; batches: number;
+  gateway?: { online: boolean; port: number; sharedPort?: boolean; earlyAck?: boolean; bytesInFlight: number; peakBytes: number; batches: number;
     rejected: number; overloadCloses: number; restarts: number };
   dbPool?: { waiting: number };
   saves: { failedFlushes: number; oldestPendingTransferMs: number };
@@ -107,7 +107,11 @@ async function stage(count: number, seconds: number, scenario: string): Promise<
   await drain();
   const gatewayPort = values['gateway-port'];
   const gateway = (await stats()).gateway;
-  if (gatewayPort !== undefined || gateway) {
+  if (gateway?.sharedPort) {
+    if (!gateway.online || gatewayPort !== undefined || endpoint.port === '5173') {
+      throw new Error('同端口网关测试请使用独立测试服的原地址，不传 --gateway-port');
+    }
+  } else if (gatewayPort !== undefined || gateway) {
     if (!gateway?.online || endpoint.hostname !== '127.0.0.1' || gateway.port !== Number(gatewayPort)) {
       throw new Error('请核对开发服网关状态和 --gateway-port');
     }
@@ -227,7 +231,8 @@ async function stage(count: number, seconds: number, scenario: string): Promise<
     const receivedSnapshots = sum('snapshots');
     const snapshotRate = receivedSnapshots / seconds / count;
     const networkWorker = end.gateway && baseline.gateway ? {
-      port: end.gateway.port, online: end.gateway.online, earlyAck: end.gateway.earlyAck, peakBytesSinceStart: end.gateway.peakBytes,
+      port: end.gateway.port, online: end.gateway.online, sharedPort: end.gateway.sharedPort,
+      earlyAck: end.gateway.earlyAck, peakBytesSinceStart: end.gateway.peakBytes,
       bytesInFlight: end.gateway.bytesInFlight, batches: end.gateway.batches - baseline.gateway.batches,
       rejected: end.gateway.rejected - baseline.gateway.rejected,
       overloadCloses: end.gateway.overloadCloses - baseline.gateway.overloadCloses,

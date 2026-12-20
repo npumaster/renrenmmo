@@ -1,10 +1,11 @@
 import { createServer } from 'node:http';
 import { parentPort, workerData } from 'node:worker_threads';
 import type { FromGateway, Incoming, ToGateway, Writes } from './gatewayBridge';
+import { forwardHttp, type SharedGateway } from './gatewayHttp';
 import { socketEndpoint, type SocketPeer } from './socketEndpoint';
 
 const port = parentPort!;
-const { listenPort, limit } = workerData as { listenPort: number; limit: number };
+const { listenPort, limit, shared } = workerData as { listenPort: number; limit: number; shared?: SharedGateway };
 const peers = new Map<number, SocketPeer>();
 const wire = { bytes: 0, skippedSnapshots: 0, slowDisconnects: 0, sentSnapshots: 0, controlWrites: 0, controlMessages: 0 };
 let next = 0, outstanding = 0, rejected = 0;
@@ -31,8 +32,8 @@ function enqueue(event: Incoming): void {
   else scheduled ??= setImmediate(flush);
 }
 
-// 仅处理开发机的 WebSocket，账号接口和统计仍由原 HTTP 服务提供。
-const server = createServer((_, res) => { res.writeHead(404); res.end(); });
+// 只有普通 HTTP 走内部转发。升级后的连接始终由本线程直接读写。
+const server = createServer(shared ? forwardHttp(shared.httpPort) : (_, res) => { res.writeHead(404); res.end(); });
 const endpoint = socketEndpoint(server, peer => {
   // 达到上限后只允许已登记连接的关闭通知，避免在世界中留下永久在线的角色。
   if (outstanding >= MAX_INPUTS || next >= 0x7fffffff) {
@@ -99,7 +100,7 @@ port.on('message', (msg: ToGateway) => {
       break;
   }
 });
-server.listen(listenPort, '127.0.0.1', () => {
+server.listen(listenPort, shared?.host ?? '127.0.0.1', () => {
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('网关监听失败');
   post({ type: 'ready', port: address.port });

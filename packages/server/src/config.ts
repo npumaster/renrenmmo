@@ -18,6 +18,7 @@ export interface Config {
   syncPipeline: boolean;
   syncWorkerViews: boolean;
   gatewayPort: number;
+  gatewaySharedPort: boolean;
   gatewayEarlyAck: boolean;
   saveConcurrency: number;
   databaseUrl: string;
@@ -33,11 +34,18 @@ export function loadConfig(): Config {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
   }
   const cores = availableParallelism();
+  const port = Number(process.env.PORT) || SERVER_PORT;
   const gatewayPort = integer('WS_GATEWAY_PORT', 0, 0, 65535);
+  const gatewaySharedPort = integer('WS_GATEWAY_SHARED_PORT', 0, 0, 1) === 1;
+  const gatewayEarlyAck = integer('WS_GATEWAY_EARLY_ACK', 0, 0, 1) === 1;
+  if (gatewaySharedPort) {
+    if (process.env.HOST !== '::1' && process.env.HOST !== '127.0.0.1') throw new Error('同端口网关只允许监听回环地址');
+    if (gatewayPort || gatewayEarlyAck) throw new Error('同端口网关不能同时设置独立端口或提前确认');
+  }
   if (gatewayPort && (process.env.HOST !== '127.0.0.1' || gatewayPort < 1024 || gatewayPort === 5173 ||
-      gatewayPort === (Number(process.env.PORT) || SERVER_PORT))) throw new Error('网关仅限本机独立开发端口');
+      gatewayPort === port)) throw new Error('独立网关端口仅限本机开发服');
   return {
-    port: Number(process.env.PORT) || SERVER_PORT,
+    port,
     host: process.env.HOST || undefined,
     staticDir: process.env.STATIC_DIR || undefined,
     adminSocket: process.env.RENRENMMO_ADMIN_SOCKET || undefined,
@@ -48,8 +56,7 @@ export function loadConfig(): Config {
     syncWorkers: integer('SYNC_WORKER', cores >= 12 ? 4 : cores >= 6 ? 2 : 1, 0, 6),
     syncPipeline: integer('SYNC_PIPELINE', 1, 0, 1) === 1,
     syncWorkerViews: integer('SYNC_WORKER_VIEWS', 0, 0, 1) === 1,
-    gatewayPort,
-    gatewayEarlyAck: integer('WS_GATEWAY_EARLY_ACK', 0, 0, 1) === 1,
+    gatewayPort, gatewaySharedPort, gatewayEarlyAck,
     saveConcurrency: integer('SAVE_CONCURRENCY', 4, 1, 8),
     databaseUrl: required('DATABASE_URL'),
     redisUrl: required('REDIS_URL'),

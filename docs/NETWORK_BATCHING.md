@@ -16,9 +16,19 @@
 
 3000 人单项试验未证明调整控制队列优先级或省去群聊预检查有益，保留原有调度和逐连接背压。快照被拒收时必须放弃该连接的增量基线，其他连接照常推进。
 
-## 独立 WebSocket 网关原型
+## 独立 WebSocket 网关
 
-`WS_GATEWAY_PORT=0` 时沿用原端口和主线程。指定本机独立端口后，仅网关线程监听 `/ws`；HTTP 端口不再接收 WebSocket。两条路径共用 `socketEndpoint.ts`、`decodeClientMsg` 和 `connection.ts`，保留 1024 字节上限、每秒 30 条、突发 40 条和 30 秒心跳。主线程仍处理登录、会话失效、顶号、意图执行和存档。没有新增客户端消息。
+| 模式 | 设置 | 入口 |
+| --- | --- | --- |
+| 直连（默认） | `WS_GATEWAY_SHARED_PORT=0` 且 `WS_GATEWAY_PORT=0` | 主线程监听原端口 |
+| 同端口 | `WS_GATEWAY_SHARED_PORT=1` 且 `WS_GATEWAY_PORT=0` | 网关线程在原回环地址和端口直接处理 `/ws`，转发普通 HTTP |
+| 分端口对照 | `WS_GATEWAY_SHARED_PORT=0` 且 `WS_GATEWAY_PORT` 指定独立开发端口 | 主线程监听原 HTTP，网关在 127.0.0.1 的开发端口处理 `/ws` |
+
+同端口模式仅允许 `HOST=::1` 或 `127.0.0.1`。主线程在 `127.0.0.1` 申请临时端口，启动网关时传入内部端口号。网关使用固定上游，HTTP 请求只转发授权、内容类型、压缩协商与缓存校验所需的头。响应保留编码、长度、类型、缓存与防类型嗅探信息。连接与分块由两端独立管理。账号接口、请求体验证、静态资源和统计均复用原处理器，网关不接收数据库配置。网关线程重启后复用原上游和原对外端口，重启期间网页和游戏连接都会短暂中断。
+
+部署时检查 `/stats` 的 `maxPlayers`、`gateway.sharedPort`、`gateway.port`、`gateway.online`、`gateway.earlyAck`，再通过同一入口的 `/ws` 发 `ping` 并核对 `pong`，不创建玩家账号。复测同端口网关时只传原 `--url`，详见[容量验收](../README.md#单机容量验收)。
+
+直连和网关共用 `socketEndpoint.ts`、`decodeClientMsg` 和 `connection.ts`，保留 1024 字节上限、每秒 30 条、突发 40 条和 30 秒心跳。主线程仍处理登录、会话失效、顶号、意图执行和存档。没有新增客户端消息。
 
 - **入站**：网关按连接分配编号，批量上报接入、已解码意图及断开，保留服务端收包时刻和顺序。每批最多 256 条，主线程消费后归还额度；32768 条在途时拒绝新输入并关闭相关连接，已接入的关闭通知仍能入队。主线程每轮最多处理 32 条断线通知，后续输入不越过已排队的断线。网关同时接入上限为 `2 × MAX_PLAYERS + 128`，不改变进场人数限制。
 - **出站**：主线程按对象固定控制消息正文，同一批共享广播只传一份。连接号和消息索引用整数数组表示；二进制只复制需要的子段，合成独立缓冲后转移。达到 4096 条指令或 512 KiB 逻辑字节即发一批，否则含快照的批次在本任务结束时提交，纯控制批次用 `setImmediate` 提交。每名接收者独立计费，含 8 字节指令，全通道最多 256 批、32 MiB 在途。超过单连接 1 MiB 时可丢快照和瞬时表现；可靠消息超出 8 MiB 或通道额度时关闭该连接，不静默丢失。网关侧仍按实际 socket 缓冲执行背压。
@@ -30,10 +40,10 @@
 
 后台组错过采样时刻时只保留一次需求。组内任一分片使用异步网关时，最后一片返回后先由微任务提交快照，再用 `setImmediate` 补采最新世界。直连仍立即补采。普通采样抢先接管、分片失败重置和关服会撤销旧任务。`/stats.sync.gatewayCatchups` 按组累计实际执行的网关补采次数，`unpostedSnapshots` 累计这些补采中上一帧仍在主线程组批的连接数，容量报告给出两者的区间增量。后者应为零。已提交但未确认的快照仍需检查写入结果。
 
-`WS_GATEWAY_EARLY_ACK=1` 只在独立网关启用。每批有快照才借用一块 4096 字节的共享标记，最多 256 块（1 MiB 数据区）。复用前清零本批用到的槽。网关对每个快照消费一个槽，断开或背压拒收时保留零；只有 `sendSnapshot` 成功才原子置位。普通路径直接返回定长结果数组。连续广播按同一消息对象复用批内索引，换批清除，不共享连接额度。
+`WS_GATEWAY_EARLY_ACK=1` 仅供分端口网关对照使用。每批有快照才借用一块 4096 字节的共享标记，最多 256 块（1 MiB 数据区）。复用前清零本批用到的槽。网关对每个快照消费一个槽，断开或背压拒收时保留零；只有 `sendSnapshot` 成功才原子置位。普通路径直接返回定长结果数组。连续广播按同一消息对象复用批内索引，换批清除，不共享连接额度。
 
 采样时若回执未处理，主线程非阻塞读取当前连接最近一次投递的槽，核对回调身份、连接和重置原因。`earlyConfirmed` 仅计由此取得非零采样基线的人次，不包含完整修复、组重置或到期关键帧。`unconfirmedBases` 是采样时仍未确认的人次，其中也可能有本来就该发关键帧的连接。两者不能相加推算丢帧。批次回执仍是发送统计、修复结算和归还额度的唯一入口；旧线程的标记池不交给新线程。
 
 `WORLD_PROFILE=1` 额外记录每个回执的四段时间：`gatewayBatchWait`（首条入队到开始投递）、`gatewayQueue`（开始跨线程投递到网关开始处理，含消息复制）、`gatewayWrite`（网关处理整批）、`gatewayReturn`（处理完到主线程消费回执）。各段分位数不可相加。`tickBroadcast` 抽样世界步内的附近广播，`tickEnqueue` / `outsideEnqueue` 分别抽样步内外的网关控制消息入队，`gatewayPack` / `gatewayPost` 抽样批次打包和投递。它们可能相互包含。
 
-定向验证：`pnpm test packages/server/test/connection.test.ts packages/server/test/gateway.test.ts packages/server/test/denseSync.test.ts`。实际吞吐和长稳内存需结合[单世界性能回归](WORLD_PERFORMANCE.md)独立验证。
+定向验证：`pnpm test packages/server/test/connection.test.ts packages/server/test/gateway.test.ts packages/server/test/sharedGateway.test.ts packages/server/test/denseSync.test.ts`。实际吞吐和长稳内存需结合[单世界性能回归](WORLD_PERFORMANCE.md)独立验证。

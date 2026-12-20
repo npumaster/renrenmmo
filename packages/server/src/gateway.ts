@@ -4,6 +4,7 @@ import { errorText } from './errors';
 import { GatewayBridge, GatewayMetrics, type FromGateway } from './gatewayBridge';
 import type { WorldProfile } from './metrics';
 import type { Accept } from './socketEndpoint';
+import type { SharedGateway } from './gatewayHttp';
 
 /** 线程故障等价于本批连接断开。新线程独占新的通道，不能按重用的连接号回放旧消息。 */
 export class Gateway {
@@ -13,6 +14,7 @@ export class Gateway {
   private retry?: NodeJS.Timeout;
   private stopped = false;
   private online = false;
+  private shared?: SharedGateway;
 
   constructor(private listenPort: number, private readonly limit: number, private readonly accept: Accept,
     private readonly wire: Required<WireStats>, private readonly profile?: WorldProfile,
@@ -20,13 +22,15 @@ export class Gateway {
 
   get bufferedBytes() { return this.bridge?.buffered ?? 0; }
   get activeMs() { return this.worker?.performance.eventLoopUtilization().active ?? 0; }
-  get stats() { return { port: this.listenPort, online: this.online, earlyAck: this.earlyAck, ...this.metrics.counts }; }
+  get stats() { return { port: this.listenPort, sharedPort: !!this.shared, online: this.online, earlyAck: this.earlyAck, ...this.metrics.counts }; }
 
-  listen(): Promise<void> {
+  listen(shared = this.shared): Promise<void> {
     return new Promise((resolve, reject) => {
       if (this.worker || this.stopped) throw new Error('网关已启动或关闭');
+      // 网关线程退出后复用原 HTTP 服务和入口端口。
+      this.shared = shared;
       const worker = new Worker(new URL('./worker.mjs', import.meta.url), {
-        env: {}, workerData: { role: 'gateway', listenPort: this.listenPort, limit: this.limit },
+        env: {}, workerData: { role: 'gateway', listenPort: this.listenPort, limit: this.limit, shared },
       });
       this.worker = worker;
       const bridge = new GatewayBridge(this.accept, msg => {
