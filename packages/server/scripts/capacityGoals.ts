@@ -60,6 +60,8 @@ export interface Sample {
   network: { sentSnapshots?: number; controlWrites?: number; controlMessages?: number };
   process: { activeMs?: number; elapsedMs?: number; workerActiveMs?: Record<string, number[]> };
   sync: { repairedFrames: number; sentRepairedFrames?: number; partialRepairs?: number; revisionRepairs?: number;
+    preparedViews?: number; appliedViews?: number; patchedEntries?: number;
+    pendingRepairs?: number; unconfirmedBases?: number;
     membershipRepairs?: number; invalidAdditions?: number; pinnedRepairs?: number; revisionCauses?: Record<string, number> };
   profile?: Record<string, { calls: number; count: number; ms: number }>;
 }
@@ -67,11 +69,13 @@ export interface Sample {
 export function capacityDiagnostics(start: Sample, end: Sample) {
   const delta = (first?: number, last?: number) => first !== undefined && last !== undefined ? last - first : undefined;
   const repairedFrames = end.sync.repairedFrames - start.sync.repairedFrames;
+  // 发送确认可能跨越采样边界，用期初、期末在途量还原本档完成的尝试。
+  const completedRepairs = repairedFrames + (start.sync.pendingRepairs ?? 0) - (end.sync.pendingRepairs ?? 0);
   const sentRepairedFrames = delta(start.sync.sentRepairedFrames, end.sync.sentRepairedFrames);
   const sentSnapshots = delta(start.network.sentSnapshots, end.network.sentSnapshots);
   // 发送失败仍计入修复开销，但不能计入实际送出的完整修复占比。
   const fullRepairRatio = sentSnapshots !== undefined && sentSnapshots > 0 && sentRepairedFrames !== undefined &&
-    sentRepairedFrames >= 0 && sentRepairedFrames <= sentSnapshots && sentRepairedFrames <= repairedFrames
+    repairedFrames >= 0 && sentRepairedFrames >= 0 && sentRepairedFrames <= sentSnapshots && sentRepairedFrames <= completedRepairs
     ? sentRepairedFrames / sentSnapshots : null;
   const activeMs = end.process.activeMs !== undefined && start.process.activeMs !== undefined
     ? end.process.activeMs - start.process.activeMs : undefined;
@@ -101,6 +105,11 @@ export function capacityDiagnostics(start: Sample, end: Sample) {
     controlWrites: delta(start.network.controlWrites, end.network.controlWrites),
     controlMessages: delta(start.network.controlMessages, end.network.controlMessages),
     partialRepairs: delta(start.sync.partialRepairs, end.sync.partialRepairs),
+    pendingRepairChange: delta(start.sync.pendingRepairs, end.sync.pendingRepairs),
+    unconfirmedBases: delta(start.sync.unconfirmedBases, end.sync.unconfirmedBases),
+    preparedViews: delta(start.sync.preparedViews, end.sync.preparedViews),
+    appliedViews: delta(start.sync.appliedViews, end.sync.appliedViews),
+    patchedEntries: delta(start.sync.patchedEntries, end.sync.patchedEntries),
     membershipRepairs: delta(start.sync.membershipRepairs, end.sync.membershipRepairs),
     revisionRepairs: delta(start.sync.revisionRepairs, end.sync.revisionRepairs),
     invalidAdditions: delta(start.sync.invalidAdditions, end.sync.invalidAdditions),

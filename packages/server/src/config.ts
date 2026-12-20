@@ -16,6 +16,8 @@ export interface Config {
   pathBatch: number;
   syncWorkers: number;
   syncPipeline: boolean;
+  syncWorkerViews: boolean;
+  gatewayPort: number;
   saveConcurrency: number;
   databaseUrl: string;
   redisUrl: string;
@@ -30,6 +32,9 @@ export function loadConfig(): Config {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
   }
   const cores = availableParallelism();
+  const gatewayPort = integer('WS_GATEWAY_PORT', 0, 0, 65535);
+  if (gatewayPort && (process.env.HOST !== '127.0.0.1' || gatewayPort < 1024 || gatewayPort === 5173 ||
+      gatewayPort === (Number(process.env.PORT) || SERVER_PORT))) throw new Error('网关仅限本机独立开发端口');
   return {
     port: Number(process.env.PORT) || SERVER_PORT,
     host: process.env.HOST || undefined,
@@ -41,6 +46,8 @@ export function loadConfig(): Config {
     pathBatch: integer('PATH_BATCH_SIZE', PATH_BATCH, 1, 32),
     syncWorkers: integer('SYNC_WORKER', cores >= 12 ? 4 : cores >= 6 ? 2 : 1, 0, 6),
     syncPipeline: integer('SYNC_PIPELINE', 1, 0, 1) === 1,
+    syncWorkerViews: integer('SYNC_WORKER_VIEWS', 0, 0, 1) === 1,
+    gatewayPort,
     saveConcurrency: integer('SAVE_CONCURRENCY', 4, 1, 8),
     databaseUrl: required('DATABASE_URL'),
     redisUrl: required('REDIS_URL'),

@@ -4,13 +4,31 @@ import type { CHAT_VERSION, ServerMsg } from '@mmo/shared';
 import type { Connection } from './entity';
 import type { WorldProfile } from './metrics';
 
-const SNAPSHOT_DROP_BYTES = 1 << 20;
-const DISCONNECT_BYTES = 8 << 20;
+export const SNAPSHOT_DROP_BYTES = 1 << 20;
+export const DISCONNECT_BYTES = 8 << 20;
 const TEXT_FRAME = { binary: false } as const;
 
 // 同一条广播发给很多玩家时只序列化一次。
-interface Encoded { text: string; size: number; publicChat: boolean }
+export interface Encoded { text: string; size: number; publicChat: boolean; scene: boolean; transient: boolean }
 const encoded = new WeakMap<ServerMsg, Encoded>();
+
+/** 排队时固定内容，避免跨线程传递仍会被模拟修改的对象。 */
+export function encodeControl(msg: ServerMsg, profile?: WorldProfile): Encoded {
+  let data = encoded.get(msg);
+  if (!data) {
+    const at = profile?.encodeControl.start() ?? -1;
+    const text = encode(msg);
+    const publicChat = msg.t === 'chatMessage' && msg.requestId === undefined &&
+      (msg.channel === 'world' || msg.channel === 'alliance');
+    const scene = msg.t === 'enter' || msg.t === 'leave' || msg.t === 'combatTarget' ||
+      msg.t === 'monsterTarget' || msg.t === 'threatState';
+    const transient = msg.t === 'snap' || msg.t === 'threatState' || msg.t === 'hit' || msg.t === 'heal' || msg.t === 'attackMiss';
+    data = { text, size: Buffer.byteLength(text), publicChat, scene, transient };
+    encoded.set(msg, data);
+    profile?.encodeControl.finish(at);
+  }
+  return data;
+}
 
 // 同步广播时，只有前缀和本条消息都相同的收件人才能共享这一段。混合批次仍按原顺序拼接。
 interface ChatRun { text: string; packet?: Buffer }
@@ -82,7 +100,7 @@ export function createConnection(
   batchControls = false,
   socket?: Pick<import('node:net').Socket, 'cork' | 'uncork'>,
   profile?: WorldProfile,
-): Connection {
+): Connection & { sendEncoded(data: Encoded): void } {
   const pending: string[] = [];
   let chatTail: ChatRun | undefined;
   let count = 0;
@@ -131,7 +149,7 @@ export function createConnection(
     return false;
   }
 
-  return {
+  const connection: Connection & { sendEncoded(data: Encoded): void } = {
     chatVersion,
     canSend,
     sendSnapshot(bytes) {
@@ -161,20 +179,12 @@ export function createConnection(
       }
     },
     send(msg) {
+      connection.sendEncoded(encodeControl(msg, profile));
+    },
+    sendEncoded(data) {
       if (!canSend()) return;
       // 积压时只丢快照和瞬时战斗表现。聊天回执、实体进出视野和装备等消息需要可靠投递。
-      if ((msg.t === 'snap' || msg.t === 'threatState' || msg.t === 'hit' || msg.t === 'heal' || msg.t === 'attackMiss') &&
-        ws.bufferedAmount + queued > SNAPSHOT_DROP_BYTES) return;
-      let data = encoded.get(msg);
-      if (data === undefined) {
-        const at = profile?.encodeControl.start() ?? -1;
-        const text = encode(msg);
-        const publicChat = msg.t === 'chatMessage' && msg.requestId === undefined &&
-          (msg.channel === 'world' || msg.channel === 'alliance');
-        data = { text, size: Buffer.byteLength(text), publicChat };
-        encoded.set(msg, data);
-        profile?.encodeControl.finish(at);
-      }
+      if (data.transient && ws.bufferedAmount + queued > SNAPSHOT_DROP_BYTES) return;
       if (batchControls) {
         if (profile && !count) queuedAt = profile.queueStart();
         if (data.publicChat) {
@@ -189,8 +199,7 @@ export function createConnection(
         count++;
         queued += data.size;
         if (queued >= 64 * 1024) flush();
-        else if (data.publicChat || (socket && (msg.t === 'enter' || msg.t === 'leave' || msg.t === 'combatTarget' ||
-          msg.t === 'monsterTarget' || msg.t === 'threatState'))) {
+        else if (data.publicChat || (socket && data.scene)) {
           // 队列非空时已有广播或更早的普通调度，不必为每条群聊再次入队。
           if (count === 1) scheduleBroadcast(flush);
         } else scheduleFlush(flush);
@@ -200,4 +209,5 @@ export function createConnection(
       }
     },
   };
+  return connection;
 }

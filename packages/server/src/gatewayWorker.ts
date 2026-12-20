@@ -1,0 +1,100 @@
+import { createServer } from 'node:http';
+import { parentPort, workerData } from 'node:worker_threads';
+import type { FromGateway, Incoming, ToGateway, Writes } from './gatewayBridge';
+import { socketEndpoint, type SocketPeer } from './socketEndpoint';
+
+const port = parentPort!;
+const { listenPort, limit } = workerData as { listenPort: number; limit: number };
+const peers = new Map<number, SocketPeer>();
+const wire = { bytes: 0, skippedSnapshots: 0, slowDisconnects: 0, sentSnapshots: 0, controlWrites: 0, controlMessages: 0 };
+let next = 0, outstanding = 0, rejected = 0;
+let inputs: Incoming[] = [];
+let scheduled: NodeJS.Immediate | undefined;
+const MAX_INPUTS = 32768;
+
+function post(msg: FromGateway): void {
+  port.postMessage(msg, msg.type === 'ack' ? [msg.sent.buffer as ArrayBuffer] : []);
+}
+
+function flush(): void {
+  clearImmediate(scheduled);
+  scheduled = undefined;
+  if (!inputs.length) return;
+  post({ type: 'inputs', events: inputs });
+  inputs = [];
+}
+
+function enqueue(event: Incoming): void {
+  outstanding++;
+  inputs.push(event);
+  if (inputs.length >= 256) flush();
+  else scheduled ??= setImmediate(flush);
+}
+
+// 仅处理开发机的 WebSocket，账号接口和统计仍由原 HTTP 服务提供。
+const server = createServer((_, res) => { res.writeHead(404); res.end(); });
+const endpoint = socketEndpoint(server, peer => {
+  // 达到上限后只允许已登记连接的关闭通知，避免在世界中留下永久在线的角色。
+  if (outstanding >= MAX_INPUTS || next >= 0x7fffffff) {
+    rejected++;
+    peer.close(1013, 'overload');
+    return { message() {}, closed() {} };
+  }
+  const id = ++next;
+  peers.set(id, peer);
+  enqueue({ event: 'open', id });
+  return {
+    message(msg, receivedAt) {
+      if (outstanding >= MAX_INPUTS) {
+        rejected++;
+        peer.close(1013, 'overload');
+      } else enqueue({ event: 'input', id, msg, receivedAt });
+    },
+    closed() {
+      peers.delete(id);
+      enqueue({ event: 'close', id });
+    },
+  };
+}, wire, undefined, limit);
+
+function write({ serial, ops, controls, frames }: Writes): void {
+  const flags: number[] = [];
+  let at = 0;
+  for (let i = 0; i < ops.length; i += 2) {
+    const peer = peers.get(ops[i]), code = ops[i + 1];
+    if (code >= 0) {
+      peer?.conn.sendEncoded(controls[code]);
+    } else {
+      const end = at - code;
+      // 断开的连接也要消费段长和确认槽，不能让下一位收到它的数据。
+      flags.push(peer?.conn.sendSnapshot!(frames.subarray(at, end)) ? 1 : 0);
+      at = end;
+    }
+  }
+  post({ type: 'ack', serial, sent: Uint8Array.from(flags), wire });
+}
+
+let reporting = false;
+const stats = setInterval(() => {
+  if (reporting) return;
+  reporting = true;
+  post({ type: 'stats', wire, buffered: endpoint.bufferedBytes, rejected });
+}, 250);
+port.on('message', (msg: ToGateway) => {
+  switch (msg.type) {
+    case 'write': write(msg); break;
+    case 'consumed': outstanding -= msg.count; break;
+    case 'statsRead': reporting = false; break;
+    case 'close': peers.get(msg.id)?.close(msg.code, msg.reason); break;
+    case 'stop':
+      clearInterval(stats);
+      endpoint.close();
+      server.close(() => port.close());
+      break;
+  }
+});
+server.listen(listenPort, '127.0.0.1', () => {
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('网关监听失败');
+  post({ type: 'ready', port: address.port });
+});

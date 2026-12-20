@@ -18,11 +18,25 @@ import {
   MAX_NAME_LENGTH,
   MAX_TOKEN_LENGTH,
   MAX_TRADE_COUNT,
+  patchSnapshotPlayer,
   sanitizeName,
   snapshotByteLength,
 } from '../src/index';
 
 describe('protocol', () => {
+  it('入场修补只写匹配的邻居，拒绝本人、错位、错号或超过玩家段的偏移', () => {
+    const frame = encodeSnapshot({ seq: 3, base: 2, time: 300,
+      entities: [[1, 20, 30, 0, 90], [2, 21, 31, 0, 95], [3, 22, 32, 0, 98]] });
+    const before = frame.slice(), data = new DataView(frame.buffer, 0, snapshotByteLength(2));
+    expect(patchSnapshotPlayer(data, snapshotByteLength(0), [1, 1, 2, 0, 70])).toBe(false);
+    expect(patchSnapshotPlayer(data, snapshotByteLength(1) - 1, [2, 1, 2, 0, 70])).toBe(false);
+    expect(patchSnapshotPlayer(data, snapshotByteLength(2), [3, 1, 2, 0, 70])).toBe(false);
+    expect(patchSnapshotPlayer(data, snapshotByteLength(1), [5, 1, 2, 0, 70])).toBe(false);
+    expect(frame).toEqual(before);
+    expect(patchSnapshotPlayer(data, snapshotByteLength(1), [2, 23, 33, 2, 0])).toBe(true);
+    expect(decodeSnapshot(frame)?.entities).toEqual([[1, 20, 30, 0, 90], [2, 23, 33, 2, 0], [3, 22, 32, 0, 98]]);
+  });
+
   it('压紧玩家段时保留本人、怪物、基线和相邻连接的字节', () => {
     const frame = encodeSnapshot({ seq: 2, base: 1, time: 200,
       entities: Array.from({ length: 9 }, (_, i) => [i + 1, 15, 20, 0, 80000]) });

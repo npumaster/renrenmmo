@@ -180,6 +180,14 @@ export function snapshotByteLength(entityCount: number): number {
   return HEADER_BYTES + entityCount * ENTITY_BYTES;
 }
 
+/** 仅供发送端按编码时记录的偏移更新进场者。无法核对编号时退回逐项修复。 */
+export function patchSnapshotPlayer(view: DataView, at: number, entity: SnapEntity): boolean {
+  if (at < HEADER_BYTES + ENTITY_BYTES || at + ENTITY_BYTES > view.byteLength ||
+      (at - HEADER_BYTES) % ENTITY_BYTES !== 0 || view.getUint32(at, true) !== entity[0]) return false;
+  writeSnapshotEntity(view, at, entity);
+  return true;
+}
+
 /** 只处理本端编码的玩家段。跳过本人，移除离场者，按最新入场状态改写旧记录，保留怪物段。 */
 export function compactSnapshotPlayers(bytes: Uint8Array, playerBytes: number, visible: ReadonlySet<number> | undefined,
   entered?: ReadonlyMap<number, SnapEntity>): number {

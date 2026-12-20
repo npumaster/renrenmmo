@@ -28,10 +28,10 @@ function recorder() {
 }
 const profile = (characterId: number, faction: Faction = 'stonewatch') => ({ characterId, faction, appearance: defaultAppearance('male') });
 
-function delayedWorld() {
+function delayedWorld(workerViews = true) {
   const planner = new SnapshotPlanner();
   let pending: (() => void) | undefined;
-  const workers: WorldCompute = { hasPaths: false, pathCapacity: 0, submit() {}, sync: {
+  const workers: WorldCompute = { hasPaths: false, pathCapacity: 0, workerViews, submit() {}, sync: {
     get status() { return pending ? 'busy' : 'idle'; },
     run(input, done) {
       const batch = planner.build(input);
@@ -336,16 +336,22 @@ describe('单世界同步', () => {
     expect(replay(true)).toEqual(replay(false));
   });
 
-  it('新邻居在投递时移动、下次采样前返回原位，增量仍补发一次原位', () => {
-    const { w, release } = delayedWorld(), a = recorder(), conn = { send() {} };
+  it.each([true, false])('后台名单 %s：新邻居投递时移动、下次采样前返回原位，增量仍补发一次原位', workerViews => {
+    const { w, release } = delayedWorld(workerViews), a = recorder(), conn = { send() {} };
     const at = { x: 70, z: 70 };
     w.join('观察者', a.conn, 0, at);
     for (let i = 0; i < MAX_VISIBLE_PLAYERS; i++) w.join('远处', conn, 0, { x: 78, z: 70 });
     const other = w.join('脚边', conn, 0, at);
     expect(a.known.has(other)).toBe(false);
+    a.controls.length = 0;
     w.tick(50); w.tick(100);
     w.moveTo(other, 70.2, 70);
     w.tick(150); release();
+    expect(a.controls.filter(m => m.t === 'enter' || m.t === 'leave')).toMatchObject([
+      { t: 'leave' }, { t: 'enter', entities: [{ id: other, x: 70.2 }] },
+    ]);
+    expect(w.syncStats.appliedViews > 0).toBe(workerViews);
+    expect(w.syncStats.patchedEntries > 0).toBe(workerViews);
     expect(a.frames[0].entities.find(s => s[0] === other)?.[1]).toBe(70.2);
     w.moveTo(other, 70, 70);
     w.tick(200); release();
@@ -364,6 +370,7 @@ describe('单世界同步', () => {
     a.socket.blocked = true;
     release();
     expect(w.syncStats).toMatchObject({ repairedFrames: 2, sentRepairedFrames: 1 });
+    expect(w.syncStats).toMatchObject({ preparedViews: 2, appliedViews: 0 });
     expect(w.syncStats.revisionCauses.keyframe).toBe(2);
     a.socket.blocked = false;
     w.tick(150); w.tick(200); release();
@@ -394,10 +401,10 @@ describe('单世界同步', () => {
     expect(a.frames[2].entities.map(s => s[0])).toEqual([self, wolf]);
   });
 
-  it('接受单挑前排队的后台快照不能挤掉已进入视野的对手', () => {
+  it.each([false, true])('后台名单 %s：接受单挑前排队的快照不能挤掉已进入视野的对手', workerViews => {
     const planner = new SnapshotPlanner();
     let release!: () => void;
-    const workers: WorldCompute = { hasPaths: false, pathCapacity: 0, submit() {},
+    const workers: WorldCompute = { hasPaths: false, pathCapacity: 0, workerViews, submit() {},
       sync: { status: 'idle', run(input, done) { release = () => done(planner.build(input)); } } };
     const w = new World(emptyMap(), () => .99, undefined, workers), a = recorder(), b = recorder();
     const self = w.join('甲', a.conn, 0, { x: 70, z: 70 }, undefined, undefined, undefined, profile(1));
@@ -414,7 +421,8 @@ describe('单世界同步', () => {
     expect(a.known.size).toBe(MAX_VISIBLE_PLAYERS + 1);
     expect(a.frames.at(-1)?.entities.some(([id]) => id === other)).toBe(true);
     expect(a.frames.at(-1)?.base).toBe(0);
-    expect(w.syncStats.repairedFrames).toBeGreaterThan(0);
+    expect(w.syncStats.pinnedRepairs).toBeGreaterThan(0);
+    expect(w.syncStats.preparedViews > 0).toBe(workerViews);
   });
 
   it('人群重复点击脚下时，后来需要移动的人仍能在本步出发', () => {
@@ -500,6 +508,31 @@ describe('单世界同步', () => {
     expect(w.syncStats).toMatchObject({ busyFrames: 2, coalescedFrames: 1 });
   });
 
+  it('首片失败后整组回到关键帧；迟到回调不能重复投递或覆盖新一轮的名单', () => {
+    const planner = new SnapshotPlanner(), a = recorder(), at = { x: 70, z: 70 };
+    const releases: (() => void)[] = [];
+    const workers: WorldCompute = { hasPaths: false, pathCapacity: 0, workerViews: true, submit() {}, sync: {
+      status: 'idle', run(input, done) {
+        const batch = planner.build(input);
+        expect(input.rosters).toBeDefined();
+        if (input.seq === 2) done(null, true);
+        releases.push(() => done(batch, false));
+      },
+    } };
+    const w = new World(emptyMap(), () => .5, undefined, workers);
+    w.join('观察者', a.conn, 0, at);
+    w.tick(50); w.tick(100); releases[0]();
+    w.tick(150); w.tick(200);
+    w.tick(250); w.tick(300);
+    expect(releases).toHaveLength(2);
+    releases[1]();
+    expect(releases).toHaveLength(3);
+    releases[1]();
+    releases[2]();
+    releases[2]();
+    expect(a.frames.map(f => [f.seq, f.base])).toEqual([[1, 0], [2, 1], [3, 0]]);
+  });
+
   it('一组阻塞时另一组仍按 10 Hz 投递，不消费另一组的怪物变更或跳过帧基线', () => {
     const plans = [new SnapshotPlanner(), new SnapshotPlanner()];
     const release: (() => void)[] = [];
@@ -551,10 +584,10 @@ describe('单世界同步', () => {
     expect(w.syncStats.revisionCauses.respawn).toBe(1);
   });
 
-  it('后台刚选中的陌生人已用同一 id 回村时，旧帧的尸体不会覆盖新造型', () => {
+  it.each([false, true])('后台名单 %s：刚选中的陌生人已用同一 id 回村时，旧帧的尸体不会覆盖新造型', workerViews => {
     const planner = new SnapshotPlanner();
     let release: (() => void) | undefined;
-    const workers: WorldCompute = { hasPaths: false, pathCapacity: 0, submit() {}, sync: {
+    const workers: WorldCompute = { hasPaths: false, pathCapacity: 0, workerViews, submit() {}, sync: {
       get status() { return release ? 'busy' : 'idle'; },
       run(input, done) { const batch = planner.build(input); release = () => { release = undefined; done(batch); }; },
     } };

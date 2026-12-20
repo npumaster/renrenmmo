@@ -33,10 +33,9 @@ import {
   BATTLE_FURY_DAMAGE_MULTIPLIER, BATTLE_FURY_INTERVAL_MULTIPLIER, BATTLE_SIGIL_DROP_CHANCE,
   CHARGED_STRIKE_DAMAGE_MULTIPLIER, GUARD_DAMAGE_MULTIPLIER,
   CHESTS,
-  compactSnapshotPlayers, decodeSnapshot, encodeSnapshot, snapshotByteLength, MAX_VISIBLE_PLAYERS, SNAPSHOT_KEYFRAME_MS,
   AOI_CELL_SIZE,
   ATTACK_RANGE,
-  attackProfile, firearmProblem, isPistol, isTwoHandedMelee, GAME_PROTOCOL_VERSION, PISTOL_MAGAZINE_SIZE, PISTOL_RELOAD_MS,
+  attackProfile, firearmProblem, isPistol, GAME_PROTOCOL_VERSION, PISTOL_MAGAZINE_SIZE, PISTOL_RELOAD_MS,
   MANUAL_ATTACK_TIMEOUT_MS,
   armoredDamage, bagRoom, bagTotals, cloneSlots, combatStats, contractBoardPosition,
   lifestealHeal, thornsDamage, THORNS_ARMOR_BREAK_MS,
@@ -129,11 +128,7 @@ import {
   sellProblem,
   SKILLS,
   setPath,
-  SNAPSHOT_EVERY_TICKS,
   SPAWN_RADIUS,
-  STATE_DEAD,
-  STATE_IDLE,
-  STATE_MOVING,
   stepMover,
   SWORD_DROP_CHANCE, SWORD_DROP_MAX_LEVEL,
   TICK_RATE, TICK_MS,
@@ -159,9 +154,7 @@ import { BattleContributions } from './contributions';
 import type { Contribution } from './contributions';
 import type {
   Appearance, CharacterProfile, ClientMsg, BagSlots, Equipment, EquipSlot, DiscardRequest, DiscardErrorReason, Affix, AffixMap,
-  CharacterInfo,
   EntityInfo,
-  EntityState,
   ContractOffer,
   ContractProgress,
   WeeklyErrorReason,
@@ -180,12 +173,15 @@ import type {
   SetFxKind,
   SetId,
   SetEffects, ArmorSeriesId, MilitaryCraft,
-  SnapEntity,
   Village,
 } from '@mmo/shared';
 import { AoiGrid } from './aoi';
 import { WorldChat } from './chat';
-import type { CellChange } from './aoi';
+import { carriesTwoHandedAxe, info, round2 } from './entityProjection';
+import { MessageDispatcher } from './messageDispatcher';
+import { VisibilityManager } from './visibilityManager';
+import { ReplicationService } from './replicationService';
+import { SnapshotPublisher } from './snapshotPublisher';
 import { DropGrid } from './drops';
 import { activeEffects } from './entity';
 import type { Character, Connection, Drop, Entity, Monster, MonsterAiState, Player } from './entity';
@@ -198,10 +194,8 @@ import { planPvpLoss } from './pvpLoss';
 import type { WorldCompute, PathJob, PathResult } from './compute';
 import { Durations, WorldProfile } from './metrics';
 import { Parties } from './parties';
-import { snapshotChanged, SnapshotPlanner } from './snapshots';
 import { Duels } from './duels';
 import type { DuelRequest } from '@mmo/shared';
-import type { SyncActor, SyncBatch } from './snapshots';
 
 export type { Connection } from './entity';
 
@@ -378,11 +372,10 @@ export class World {
   private readonly questSites: ReturnType<typeof patrolSites>;
   private readonly patrolPoints: [PatrolSiteId, Point][];
   private readonly aoi: AoiGrid;
-  /** 与 AOI 同步进出格，避免密集怪群每次索敌、闲逛都扫描其他怪物和掉落。 */
-  private readonly playersByCell: Set<Player>[] = [];
-  // 玩家满员后仍须接收怪物和掉落，但无需为远处每个跨格玩家尝试占位。
-  private readonly openViews: Set<Player>[] = [];
-  private readonly nonPlayers: Set<Monster | Drop>[] = [];
+  private readonly view: VisibilityManager;
+  private readonly messages: MessageDispatcher;
+  private readonly publisher: SnapshotPublisher;
+  private readonly replication: ReplicationService;
   /** 驻点与怪物当前位置分开索引，追击离家后也不能让另一只怪占据它的家。 */
   private readonly monsterHomes: AoiGrid;
   private habitatPlanner?: MonsterHabitatPlanner;
@@ -404,7 +397,6 @@ export class World {
   readonly storySites: readonly StorySite[];
   private readonly ai: MonsterAi;
   private readonly lootRandom: () => number;
-  private readonly nearby: Player[] = [];
   private readonly nearbyDrops: Drop[] = [];
   /** 这个 tick 里每堆掉落最近的合法拾取者，以及对应的距离。 */
   private readonly nearestPickers = new Map<number, Player>();
@@ -421,25 +413,18 @@ export class World {
     stopSeq?: number;
   }>();
   private completedPaths: { paths: PathResult[]; receivedAt: number }[] = [];
-  // 每组只处理固定观察者；单线程回退也不能借用另一组的增量基线。
-  private readonly syncGroups = Array.from({ length: 2 }, () => ({
-    planner: new SnapshotPlanner(), seq: 0, pending: false, refresh: new Set<number>(),
-  }));
   private clock = 0;
   readonly moveWait = new Durations();
   readonly pathDispatch = new Durations();
   readonly pathApply = new Durations();
-  readonly syncWait = new Durations();
-  readonly syncDelivery = new Durations();
   readonly profile = process.env.WORLD_PROFILE === '1' ? new WorldProfile() : undefined;
-  private readonly deltaRepair = process.env.SYNC_DELTA_REPAIR === '1';
   readonly phases = {
     tickPaths: new Durations(), tickMonsters: new Durations(), tickPickupPlan: new Durations(),
     tickPlayers: new Durations(), tickEvents: new Durations(), syncCollect: new Durations(),
   };
-  readonly syncStats = { busyFrames: 0, coalescedFrames: 0, repairedFrames: 0, sentRepairedFrames: 0, monsterRepairs: 0, peakOthers: 0,
-    revisionRepairs: 0, partialRepairs: 0, membershipRepairs: 0, invalidAdditions: 0, pinnedRepairs: 0,
-    revisionCauses: { reconnect: 0, respawn: 0, crossCell: 0, keyframe: 0, mixed: 0, incoming: 0 } };
+  get syncStats() { return this.replication.syncStats; }
+  get syncWait() { return this.publisher.syncWait; }
+  get syncDelivery() { return this.replication.syncDelivery; }
   private nextId = 1;
   private tickCount = 0;
 
@@ -497,7 +482,7 @@ export class World {
       visible: (a, b) => this.pathfinder.lineOfSight(a.x, a.z, b.x, b.z),
       start: (p, other) => {
         this.stopPlayer(p); this.interactions.cancel(p); this.relics.cancel(p);
-        this.pinPlayer(p, other);
+        this.view.pinPlayer(p, other);
       },
       finish: (p, other, now) => {
         if (p.targetId === other.id) this.stopPlayer(p);
@@ -505,10 +490,16 @@ export class World {
         this.checkpoint(p);
       },
     });
+    this.view = new VisibilityManager(this.aoi, this.players, this.entities, this.duels, this.profile);
+    this.messages = new MessageDispatcher(this.players, this.view);
+    const clock = () => this.clock;
+    this.replication = new ReplicationService(this.players, this.entities, this.view, clock, this.profile);
+    this.publisher = new SnapshotPublisher(this.players, this.monsters, this.view, this.replication,
+      clock, this.phases.syncCollect, this.compute);
     this.military = new MilitaryService({
       find: id => this.characters.get(id),
       players: () => this.players.values(),
-      badge: (p, badge) => this.broadcastNear(p.id, { t: 'militaryBadge', id: p.id, badge }),
+      badge: (p, badge) => this.messages.broadcastNear(p.id, { t: 'militaryBadge', id: p.id, badge }),
       notice: (faction, text) => {
         const msg = this.chat.systemNotice(text);
         for (const p of this.players.values()) if (p.faction === faction && p.disconnectedUntil === null) p.conn.send(msg);
@@ -525,9 +516,9 @@ export class World {
     this.relics = new RelicTransport(map, {
       character: id => this.characters.get(id),
       near: (p, at) => this.nearQuestPoint(p, at),
-      broadcast: msg => this.broadcastAll(msg),
-      notice: text => this.broadcastAll(this.chat.systemNotice(text)),
-      carrier: (p, until) => this.broadcastNear(p.id, { t: 'relicCarrier', id: p.id, until }),
+      broadcast: msg => this.messages.broadcastAll(msg),
+      notice: text => this.messages.broadcastAll(this.chat.systemNotice(text)),
+      carrier: (p, until) => this.messages.broadcastNear(p.id, { t: 'relicCarrier', id: p.id, until }),
       guard: point => this.spawnRelicGuard(point),
       escorts: (p, now) => this.parties.members(p.characterId).filter(m => m !== p && m.faction === p.faction &&
         !m.dead && m.disconnectedUntil === null && Math.hypot(m.x - p.x, m.z - p.z) <= 25 &&
@@ -557,8 +548,8 @@ export class World {
       inSafeZone: (x, z) => this.inSafeZone(x, z),
       canRespawn: (m, point) => this.canRespawnMonster(m, point),
       dealDamage: (attacker, target, amount, now) => this.dealDamage(attacker, target, amount, now),
-      healed: (m, amount) => this.broadcastNear(m.id, { t: 'heal', id: m.id, amount }),
-      moved: (m) => this.afterMove(m),
+      healed: (m, amount) => this.messages.broadcastNear(m.id, { t: 'heal', id: m.id, amount }),
+      moved: (m) => this.view.afterMove(m),
       hide: (m) => {
         this.removeFromView(m, false);
         m.inWorld = false;
@@ -566,7 +557,7 @@ export class World {
       show: (m) => {
         this.monsterHomes.move(m.id, m.homeX, m.homeZ);
         m.inWorld = true;
-        this.addToView(m);
+        this.view.addToView(m);
       },
       targetChanged: (m, previousId) => this.monsterTargetChanged(m, previousId),
     };
@@ -576,15 +567,15 @@ export class World {
       blocked: p => !!this.duels.opponentId(p.id) || this.keyboardSteps.has(p) || this.relics.channeling(p),
       work: (p, object, startedAt = this.clock) => {
         p.work = object ? { objectId: object.id, startedAt, x: object.x, z: object.z, tool: object.mine ? p.publishedPickaxe : 'axe' } : undefined;
-        this.broadcastNear(p.id, { t: 'workPose', id: p.id, pose: p.work ?? null });
+        this.messages.broadcastNear(p.id, { t: 'workPose', id: p.id, pose: p.work ?? null });
       },
       worldKey: chestWorldKey(map.seed), objects: map.sites?.objects ?? [],
       reachable: (p, o) => this.pathfinder.lineOfSight(p.x, p.z, o.at.x, o.at.z),
-      broadcast: msg => this.broadcastAll(msg),
-      notice: text => this.broadcastAll(this.chat.systemNotice(text)),
+      broadcast: msg => this.messages.broadcastAll(msg),
+      notice: text => this.messages.broadcastAll(this.chat.systemNotice(text)),
       rest: (p, facing) => {
         p.restAt = facing ? { x: facing.x, z: facing.z } : undefined;
-        this.broadcastNear(p.id, { t: 'restPose', id: p.id, at: p.restAt ?? null });
+        this.messages.broadcastNear(p.id, { t: 'restPose', id: p.id, at: p.restAt ?? null });
       },
       transfer: (p, change, now, done) => {
         if (change.kind === 'chest') for (const stack of change.stacks)
@@ -683,7 +674,7 @@ export class World {
     }
     p.appearance = { ...appearance };
     p.nextAppearanceAt = now + APPEARANCE_CHANGE_COOLDOWN_MS;
-    this.broadcastNear(p.id, { t: 'appearance', id: p.id, appearance: { ...appearance } });
+    this.messages.broadcastNear(p.id, { t: 'appearance', id: p.id, appearance: { ...appearance } });
     this.persistence?.appearance?.(p.characterId, appearance);
     return true;
   }
@@ -815,7 +806,7 @@ export class World {
     this.entities.set(id, player);
     if (profile?.respawning) this.military.respawn(player, now);
     this.sendWelcome(player, now);
-    this.addToView(player);
+    this.view.addToView(player);
     this.parties.online(player, now);
     this.grantPendingDragonRewards(player, now);
     this.sendSetState(player, now);
@@ -835,6 +826,7 @@ export class World {
     this.interactions.cancel(p);
     this.relics.cancel(p);
     this.parties.offline(p, now);
+    p.pendingSnapshot = undefined;
     p.conn = DISCONNECTED;
     this.cancelTechnique(p, now);
     p.disconnectedUntil = p.dead ? p.respawnAt : p.lastPvpAt + PVP_DISCONNECT_MS;
@@ -871,6 +863,7 @@ export class World {
     this.parties.online(p, now);
     p.viewReset ??= 'reconnect';
     p.viewRevision++;
+    p.pendingSnapshot = undefined;
     p.lastFrame = 0;
     this.stopPlayer(p);
     // 新客户端的目标序号从 0 开始，旧连接的受击提示不能延续到新会话。
@@ -883,7 +876,7 @@ export class World {
       for (const near of this.aoi.neighbors(cell)) {
         for (const otherId of this.aoi.idsIn(near)) {
           const entity = this.entities.get(otherId);
-          if (entity && this.canSee(p, entity) && (entity.kind !== 'player' || entity === p || p.visiblePlayers.has(otherId))) entities.push(info(entity, p));
+          if (entity && this.view.canSee(p, entity) && (entity.kind !== 'player' || entity === p || p.visiblePlayers.has(otherId))) entities.push(info(entity, p));
         }
       }
       conn.send({ t: 'enter', entities });
@@ -913,7 +906,7 @@ export class World {
     this.cancelCast(p.id, this.clock);
     p.manualAttackUntil = 0;
     p.targetId = targetId;
-    this.broadcastNear(p.id, { t: 'combatTarget', id: p.id, targetId });
+    this.messages.broadcastNear(p.id, { t: 'combatTarget', id: p.id, targetId });
   }
 
   requestKeyframe(id: number): void {
@@ -978,7 +971,7 @@ export class World {
     this.refreshAttributes(p);
     this.syncSetRuntime(p, now);
     if (this.aoi.cellOf(p.id) !== undefined)
-      this.broadcastNear(p.id, { t: 'equipment', id: p.id, equipment: p.publishedEquipment, equipmentEnhance: p.publishedEnhance });
+      this.messages.broadcastNear(p.id, { t: 'equipment', id: p.id, equipment: p.publishedEquipment, equipmentEnhance: p.publishedEnhance });
     // 退回和卸下写入同一幂等事务。待领区在下次有空间登录时自动补发。
     this.transferLoot(p, { kind: 'inventory', returnedGear }, now, () => {
       p.conn.send({ t: 'villageHint', text: '已卸下 ' + removed + ' 件不满足穿戴条件的套装。' +
@@ -1095,7 +1088,7 @@ export class World {
     if (p.manualAttack !== manual) p.manualAttackUntil = 0;
     p.manualAttack = manual;
     const target = this.players.get(targetId);
-    if (target) this.pinPlayer(p, target);
+    if (target) this.view.pinPlayer(p, target);
     return true;
   }
 
@@ -1323,7 +1316,7 @@ export class World {
     if (p.firearm.reloadUntil === null) return;
     p.firearm.reloadUntil = null;
     this.sendFirearmState(p);
-    this.broadcastNear(p.id, { t: 'reloadPose', id: p.id, until: null });
+    this.messages.broadcastNear(p.id, { t: 'reloadPose', id: p.id, until: null });
   }
 
   private canHandleFirearm(p: Player, now: number): boolean {
@@ -1342,7 +1335,7 @@ export class World {
     p.firearm.reloadUntil = now + (gun?.reloadMs ?? PISTOL_RELOAD_MS);
     this.stats.reloadsStarted++;
     this.sendFirearmState(p);
-    this.broadcastNear(p.id, { t: 'reloadPose', id: p.id, until: p.firearm.reloadUntil });
+    this.messages.broadcastNear(p.id, { t: 'reloadPose', id: p.id, until: p.firearm.reloadUntil });
     return true;
   }
 
@@ -1357,7 +1350,7 @@ export class World {
       p.firearm.reloadUntil = null;
       this.stats.reloadsCompleted++;
       this.sendFirearmState(p);
-      this.broadcastNear(p.id, { t: 'reloadPose', id: p.id, until: null, completed: true });
+      this.messages.broadcastNear(p.id, { t: 'reloadPose', id: p.id, until: null, completed: true });
     } else if (p.firearm.rounds === 0) this.reload(p.id, now);
   }
 
@@ -1853,7 +1846,7 @@ export class World {
       if (skill === 'whirlwind') state.spin = now + def.durationMs;
       p.nextAttackAt = Math.max(p.nextAttackAt, now + Math.max(p.stats.interval, skill === 'arrowRain' ? 0 : def.durationMs));
     }
-    this.broadcastNear(p.id, { t: 'technique', id: p.id, skill, target: target?.id, center, at: now,
+    this.messages.broadcastNear(p.id, { t: 'technique', id: p.id, skill, target: target?.id, center, at: now,
       ...(pistol ? { weapon: 'pistol' as const } : isBow(p.publishedEquipment) ? { weapon: 'bow' as const } : {}),
       ...(sparkBonus ? { overcharge: true as const } : {}) });
     this.sendSkillState(p, now);
@@ -1959,7 +1952,7 @@ export class World {
     p.mageCast = undefined;
     p.spellReadyAt = Math.max(p.spellReadyAt, now + MAGE.cancelRecoveryMs);
     this.stats.spellsCancelled++;
-    this.broadcastNear(id, { t: 'castState', id, castId: cast.id, cast: null });
+    this.messages.broadcastNear(id, { t: 'castState', id, castId: cast.id, cast: null });
     this.sendSkillState(p, now);
   }
 
@@ -1984,7 +1977,7 @@ export class World {
       p.profession.flow = { next: now + 1000, remaining: 5 };
       p.spellReadyAt = now + MAGE.globalCooldownMs;
       p.skillCooldowns[skill] = now + def.cooldownMs;
-      this.broadcastNear(p.id, { t:'technique', id:p.id, skill, center:{x:p.x,z:p.z}, at:now });
+      this.messages.broadcastNear(p.id, { t:'technique', id:p.id, skill, center:{x:p.x,z:p.z}, at:now });
       this.sendSkillState(p, now);
       this.broadcastEffects(p, now);
       if (this.creditWeekly(p, 'skill')) { this.sendQuests(p); this.checkpoint(p); }
@@ -2005,7 +1998,7 @@ export class World {
     if (skill === 'arcaneBurst' || skill === 'starfall') {
       p.mageCast = { id: this.nextMageCastId++, skill, start: now, until: now + def.castMs!, center: { x: target!.x, z: target!.z }, cost };
       p.spellReadyAt = now + MAGE.globalCooldownMs;
-      this.broadcastNear(p.id, { t: 'castState', id: p.id, castId: p.mageCast.id, cast: p.mageCast });
+      this.messages.broadcastNear(p.id, { t: 'castState', id: p.id, castId: p.mageCast.id, cast: p.mageCast });
       this.sendSkillState(p, now);
     } else this.releaseMageSpell(p, skill, now, target ? { x: target.x, z: target.z } : p, target ? [target] : [], cost);
     return true;
@@ -2019,7 +2012,7 @@ export class World {
     p.nextAttackAt = Math.max(p.nextAttackAt, now + p.stats.interval);
     p.firearmBlockedUntil = Math.max(p.firearmBlockedUntil, p.spellReadyAt);
     this.stats.spellsCompleted++;
-    this.broadcastNear(p.id, { t: 'spellRelease', id: p.id, skill, from: { x: p.x, z: p.z }, to: { x: center.x, z: center.z },
+    this.messages.broadcastNear(p.id, { t: 'spellRelease', id: p.id, skill, from: { x: p.x, z: p.z }, to: { x: center.x, z: center.z },
       ...(isStaff(p.publishedEquipment) ? { staff: true as const } : {}) });
     if (skill === 'arcaneShield') {
       const shieldBonus = this.setActive(p, 'moonveil', 4) ? SET_MOON_SHIELD_BONUS : 0;
@@ -2110,7 +2103,7 @@ export class World {
     const cost = cast.cost ?? this.mageManaCost(p, cast.skill, now, pvp, duel);
     if (p.mana < cost) { this.cancelCast(p.id, now); return; }
     p.mageCast = undefined;
-    this.broadcastNear(p.id, { t: 'castState', id: p.id, castId: cast.id, cast: null });
+    this.messages.broadcastNear(p.id, { t: 'castState', id: p.id, castId: cast.id, cast: null });
     this.releaseMageSpell(p, cast.skill, now, cast.center, selected, cost);
   }
 
@@ -2134,7 +2127,7 @@ export class World {
     e.motion = { skill, from: { x: e.x, z: e.z }, to, start: now, until: now + SKILLS[skill].durationMs };
     if (e.kind === 'player') e.staffStillSince = now;
     e.moving = true;
-    this.broadcastNear(e.id, { t: 'combatMotion', id: e.id, motion: e.motion });
+    this.messages.broadcastNear(e.id, { t: 'combatMotion', id: e.id, motion: e.motion });
   }
 
   private updateCombatMotion(e: Character, now: number): void {
@@ -2147,7 +2140,7 @@ export class World {
       // 位移期间不换目标，结束后立刻按最新仇恨重选，不等下一次决策。
       if (e.kind === 'monster') e.nextThinkAt = 0;
     }
-    this.afterMove(e);
+    this.view.afterMove(e);
     if (!e.moving && e.kind === 'player' && motion.skill === 'jump') {
       const target = e.jumpMoveTarget;
       e.jumpMoveTarget = undefined;
@@ -2188,7 +2181,7 @@ export class World {
     p.maxHp = playerMaxHp(p.level, p.classId, p.activePoints);
     p.hp = Math.min(p.hp, p.maxHp);
     p.mana = Math.min(p.mana, maxMana(p.classId, p.level, p.activePoints));
-    if (oldMax !== p.maxHp) this.broadcastNear(p.id, { t: 'maxHpChanged', id: p.id,
+    if (oldMax !== p.maxHp) this.messages.broadcastNear(p.id, { t: 'maxHpChanged', id: p.id,
       maxHp: playerMaxHp(p.publishedLevel, p.classId, p.activePoints) });
   }
 
@@ -2266,7 +2259,7 @@ export class World {
   }
 
   private broadcastEffects(p: Character, now: number): void {
-    this.broadcastNear(p.id, { t: 'effects', id: p.id, effects: activeEffects(p, now) });
+    this.messages.broadcastNear(p.id, { t: 'effects', id: p.id, effects: activeEffects(p, now) });
   }
 
   private checkpoint(p: Player): void {
@@ -2322,7 +2315,7 @@ export class World {
     if (healAmount) {
       // 绷带、食物与治疗药水共用回血逻辑，只有药水需要播放举瓶动作。
       const potion = item === 'potion' || item === 'greater_potion' || item === 'concentrated_potion';
-      this.broadcastNear(id, { t: 'heal', id, amount: healAmount, ...(potion ? { source: 'potion' as const } : {}) });
+      this.messages.broadcastNear(id, { t: 'heal', id, amount: healAmount, ...(potion ? { source: 'potion' as const } : {}) });
     }
     return true;
   }
@@ -2568,7 +2561,7 @@ export class World {
     const title = honorTitle(p.assets.earned);
     if (title === p.publishedHonor) return;
     p.publishedHonor = title;
-    this.broadcastNear(p.id, { t: 'honor', id: p.id, title });
+    this.messages.broadcastNear(p.id, { t: 'honor', id: p.id, title });
   }
 
   private canTrade(p: Player): boolean {
@@ -2632,7 +2625,7 @@ export class World {
     this.dropGrid.add(drop, this.clock);
     this.entities.set(drop.id, drop);
     this.stats.dropped++;
-    this.addToView(drop);
+    this.view.addToView(drop);
   }
 
   /** 手动放置时建立局部固定栖息地；世界初始化传入共享的生态区候选表。 */
@@ -2690,7 +2683,7 @@ export class World {
     this.monstersById.set(id, monster);
     this.entities.set(id, monster);
     this.monsterHomes.add(id, x, z);
-    this.addToView(monster);
+    this.view.addToView(monster);
     return id;
   }
 
@@ -2764,7 +2757,7 @@ export class World {
     this.monstersById.set(id, monster);
     this.entities.set(id, monster);
     this.monsterHomes.add(id, x, z);
-    if (!sleeping) this.addToView(monster);
+    if (!sleeping) this.view.addToView(monster);
     return id;
   }
 
@@ -2774,7 +2767,7 @@ export class World {
     if (now < this.dragonNextSpawnAt) {
       if (!this.dragonWarned && now >= this.dragonNextSpawnAt - ANCIENT_DRAGON.warnMs) {
         this.dragonWarned = true;
-        this.broadcastAll(this.chat.systemNotice(`${ANCIENT_DRAGON.name}将在 5 分钟后刷新。`));
+        this.messages.broadcastAll(this.chat.systemNotice(`${ANCIENT_DRAGON.name}将在 5 分钟后刷新。`));
       }
       return;
     }
@@ -2787,13 +2780,13 @@ export class World {
     this.dragon.awaken(level);
     this.createDragon(now, level, false);
     const status = this.dragon.status;
-    this.broadcastAll({ t: 'bossStatus', status, notice: this.chat.systemNotice(`${ANCIENT_DRAGON.name}已在南三桥刷新（${level} 级）。`) });
+    this.messages.broadcastAll({ t: 'bossStatus', status, notice: this.chat.systemNotice(`${ANCIENT_DRAGON.name}已在南三桥刷新（${level} 级）。`) });
   }
 
   private removeDragon(): void {
     const boss = this.boss;
     if (!boss) return;
-    if (boss.bossCast) this.broadcastNear(boss.id, { t: 'bossCast', id: boss.id, cast: null });
+    if (boss.bossCast) this.messages.broadcastNear(boss.id, { t: 'bossCast', id: boss.id, cast: null });
     if (boss.inWorld) this.removeFromView(boss, false);
     this.monsterHomes.remove(boss.id);
     this.entities.delete(boss.id);
@@ -2811,8 +2804,8 @@ export class World {
     boss.targetId = 0;
     clearThreat(boss);
     this.dragonLastEngagedAt = null;
-    if (this.dragon.reset()) this.broadcastAll({ t: 'bossStatus', status: this.dragon.status });
-    if (amount > 0) this.broadcastNear(boss.id, { t: 'heal', id: boss.id, amount });
+    if (this.dragon.reset()) this.messages.broadcastAll({ t: 'bossStatus', status: this.dragon.status });
+    if (amount > 0) this.messages.broadcastNear(boss.id, { t: 'heal', id: boss.id, amount });
   }
 
   restoreDragonRewards(rewards: readonly DragonReward[]): void {
@@ -2849,6 +2842,11 @@ export class World {
 
   /** 推进一个固定步长（1 / TICK_RATE 秒）。now 是这个 tick 对应的服务器时间。 */
   tick(now: number): void {
+    this.simulate(now);
+    this.publisher.publish(now, this.tickCount);
+  }
+
+  private simulate(now: number): void {
     const start = performance.now();
     if (now - this.clock > TICK_MS + .001) this.skipKeyboardTime(now - TICK_MS);
     this.clock = now;
@@ -2907,7 +2905,7 @@ export class World {
       if (p.rationsUntil && now >= (p.nextRationAt ?? Infinity)) {
         if (now <= p.rationsUntil) {
           const amount = Math.min(3, p.maxHp - p.hp);
-          if (amount > 0) { p.hp += amount; this.broadcastNear(p.id, { t: 'heal', id: p.id, amount }); }
+          if (amount > 0) { p.hp += amount; this.messages.broadcastNear(p.id, { t: 'heal', id: p.id, amount }); }
         }
         p.nextRationAt = now + 1000;
         if (now >= p.rationsUntil || p.hp >= p.maxHp) p.rationsUntil = p.nextRationAt = undefined;
@@ -2925,7 +2923,7 @@ export class World {
           p.moving = stepMover(p, MOVE_SPEED * speed * dt);
         }
         profile?.movement.finish(movedAt);
-        this.afterMove(p);
+        this.view.afterMove(p);
       }
       p.keyboardRemainingMs = undefined;
       p.jumpLandedAt = undefined;
@@ -2967,8 +2965,6 @@ export class World {
     this.phases.tickPickupPlan.add(pickupsDone - monstersDone);
     this.phases.tickPlayers.add(playersDone - pickupsDone);
     this.phases.tickEvents.add(performance.now() - playersDone);
-    const phase = this.tickCount % SNAPSHOT_EVERY_TICKS;
-    if (phase === 0 || (phase === 1 && this.compute?.syncAlt)) this.sendSnapshots(now, phase);
   }
 
   private setCombatStance(p: Player, until: number | undefined): void {
@@ -2977,7 +2973,7 @@ export class World {
     const changed = (p.combatStanceUntil === undefined) !== (until === undefined);
     p.combatStanceUntil = until;
     if (changed && carriesTwoHandedAxe(p))
-      this.broadcastNear(p.id, { t: 'combatStance', id: p.id, active: until !== undefined });
+      this.messages.broadcastNear(p.id, { t: 'combatStance', id: p.id, active: until !== undefined });
   }
 
   private expireEffects(p: Player, now: number): void {
@@ -3103,7 +3099,7 @@ export class World {
         segments.splice(0, done);
         if (p.x !== probe.x || p.z !== probe.z) {
           p.x = probe.x; p.z = probe.z;
-          this.afterMove(p);
+          this.view.afterMove(p);
         }
       }
       // 等待检查的时间不计入移动，未结算的片段也不能提前确认。
@@ -3225,7 +3221,7 @@ export class World {
       this.resolveBossCast(boss, boss.bossCast, now, scale);
       boss.bossCast = null;
       boss.nextBossSkillAt = now + ANCIENT_DRAGON.skillIntervalMs;
-      this.broadcastNear(boss.id, { t: 'bossCast', id: boss.id, cast: null });
+      this.messages.broadcastNear(boss.id, { t: 'bossCast', id: boss.id, cast: null });
     }
     const ready = !boss.bossCast && now >= boss.nextBossSkillAt;
     const { engaged, melee: target, breath } = this.bossTargets(boss, now, ready && boss.nextBossSkill === 'breath');
@@ -3251,7 +3247,7 @@ export class World {
         : ANCIENT_DRAGON.slam.warningMs;
       boss.bossCast = { skill: boss.nextBossSkill, x: boss.x, z: boss.z, yaw, resolvesAt: now + delay };
       boss.nextBossSkill = boss.nextBossSkill === 'breath' ? 'slam' : 'breath';
-      this.broadcastNear(boss.id, { t: 'bossCast', id: boss.id, cast: boss.bossCast });
+      this.messages.broadcastNear(boss.id, { t: 'bossCast', id: boss.id, cast: boss.bossCast });
       return;
     }
     if (!target || boss.bossCast || now < boss.nextAttackAt) return;
@@ -3268,7 +3264,7 @@ export class World {
   /** 巨龙挨打或出手都算交战：第一次交战开始狂暴计时。 */
   private engageDragon(now: number): void {
     if (!this.boss || this.boss.hp <= 0) return;
-    if (this.dragon.engage(now)) this.broadcastAll({ t: 'bossStatus', status: this.dragon.status });
+    if (this.dragon.engage(now)) this.messages.broadcastAll({ t: 'bossStatus', status: this.dragon.status });
     this.dragonLastEngagedAt = now;
   }
 
@@ -3399,7 +3395,7 @@ export class World {
     if (!source) return;
     const msg: Extract<ServerMsg, { t: 'setFx' }> = { t: 'setFx', id: p.id, set: source.id, effect,
       ...(amount === undefined ? {} : { amount }) };
-    if (nearby) this.broadcastNear(p.id, msg);
+    if (nearby) this.messages.broadcastNear(p.id, msg);
     else p.conn.send(msg);
   }
 
@@ -3603,7 +3599,7 @@ export class World {
 
   private broadcastMiss(p: Player, interval: number, direction: Point, targetId?: number, dry = false): void {
     const bow = isBow(p.publishedEquipment), staff = isStaff(p.publishedEquipment);
-    this.broadcastNear(p.id, { t: 'attackMiss', id: p.id, direction, ...(targetId !== undefined && { targetId }),
+    this.messages.broadcastNear(p.id, { t: 'attackMiss', id: p.id, direction, ...(targetId !== undefined && { targetId }),
       ...(bow || staff || isPistol(p.publishedEquipment) ? { shot: { interval,
         ...(bow ? { bow: true as const } : staff ? { staff: true as const } : {}), ...(dry ? { dry: true as const } : {}) } } : {}) });
   }
@@ -3633,7 +3629,7 @@ export class World {
   /** 怪物的攻击目标变了：统计切换次数，并可靠通知能看到它的连接。 */
   private monsterTargetChanged(m: Monster, previousId: number): void {
     if (THREAT_ENABLED && previousId && m.targetId) this.stats.threatSwitches++;
-    this.broadcastNear(m.id, { t: 'monsterTarget', id: m.id, targetId: m.targetId || null });
+    this.messages.broadcastNear(m.id, { t: 'monsterTarget', id: m.id, targetId: m.targetId || null });
   }
 
   /** 给怪记一笔仇恨；玩家自己的仇恨符文乘在它产生的全部仇恨上。 */
@@ -3711,7 +3707,7 @@ export class World {
     for (const p of this.players.values()) {
       if (p.dead || p.disconnectedUntil !== null || !p.targetId) continue;
       const m = this.monstersById.get(p.targetId);
-      if (!m || m.dead || !m.inWorld || !m.threat.size || !m.targetId || !this.near(p, m)) continue;
+      if (!m || m.dead || !m.inWorld || !m.threat.size || !m.targetId || !this.view.near(p, m)) continue;
       let summary = summaries.get(m.id);
       if (!summary) {
         summary = threatSummary(m, now, id => {
@@ -3811,7 +3807,7 @@ export class World {
       target.setRuntime.moonReviveReadyAt = now + SET_MOON_REVIVE_COOLDOWN_MS;
       target.lastCombatAt = now;
       this.sendMana(target);
-      this.broadcastNear(target.id, { t: 'heal', id: target.id, amount: target.hp - before });
+      this.messages.broadcastNear(target.id, { t: 'heal', id: target.id, amount: target.hp - before });
       this.setFx(target, 5, 'moonRevive', target.hp - before, true);
       this.sendSetState(target, now);
       return 0;
@@ -3823,7 +3819,7 @@ export class World {
       target.setRuntime.lastStandUntil = now + SET_LAST_STAND_DURATION_MS;
       target.setRuntime.lastStandReadyAt = now + SET_LAST_STAND_COOLDOWN_MS;
       target.lastCombatAt = now;
-      this.broadcastNear(target.id, { t: 'heal', id: target.id, amount: target.hp - before });
+      this.messages.broadcastNear(target.id, { t: 'heal', id: target.id, amount: target.hp - before });
       this.setFx(target, 5, 'lastStand', target.hp - before, true);
       this.sendSetState(target, now);
       return 0;
@@ -3846,10 +3842,10 @@ export class World {
       }
       target.lastAttacker = attacker.id;
       target.attackedAt = now;
-      this.pinPlayer(target, attacker);
+      this.view.pinPlayer(target, attacker);
     }
 
-    this.broadcastNear(target.id, { t: 'hit', from: attacker.id, to: target.id, damage: amount,
+    this.messages.broadcastNear(target.id, { t: 'hit', from: attacker.id, to: target.id, damage: amount,
       ...(shot ? { shot } : {}), ...(Object.keys(skillFx).length ? { skillFx } : {}) });
 
     // hit 会在拥堵时丢弃，选敌不能依赖它。这里只提示本人，不代替客户端选敌或追击。
@@ -3883,7 +3879,7 @@ export class World {
         const before = attacker.hp;
         attacker.hp = Math.min(attacker.maxHp, attacker.hp + heal);
         if (target.kind === 'monster') this.addHealThreat(attacker, attacker, attacker.hp - before, now);
-        this.broadcastNear(attacker.id, { t: 'heal', id: attacker.id, amount: heal, source: 'lifesteal' });
+        this.messages.broadcastNear(attacker.id, { t: 'heal', id: attacker.id, amount: heal, source: 'lifesteal' });
       }
     }
     if (!duel && target.hp === 0) this.kill(target, attacker, now);
@@ -3931,9 +3927,9 @@ export class World {
       }
       attacker.lastAttacker = source.id;
       attacker.attackedAt = now;
-      this.pinPlayer(attacker, source);
+      this.view.pinPlayer(attacker, source);
     }
-    this.broadcastNear(attacker.id, { t: 'hit', from: source.id, to: attacker.id, damage: dealt, skillFx: { thorns: true, ...(absorbed ? { absorbed } : {}) } });
+    this.messages.broadcastNear(attacker.id, { t: 'hit', from: source.id, to: attacker.id, damage: dealt, skillFx: { thorns: true, ...(absorbed ? { absorbed } : {}) } });
     if (attacker.kind === 'monster') {
       this.recordMonsterHit(attacker, source, dealt, now);
     }
@@ -3975,9 +3971,9 @@ export class World {
       }
       target.lastAttacker = attacker.id;
       target.attackedAt = now;
-      this.pinPlayer(target, attacker);
+      this.view.pinPlayer(target, attacker);
     }
-    this.broadcastNear(target.id, { t: 'hit', from: attacker.id, to: target.id, damage: dealt,
+    this.messages.broadcastNear(target.id, { t: 'hit', from: attacker.id, to: target.id, damage: dealt,
       skillFx: { set: effect } });
     if (target.kind === 'monster') {
       this.recordMonsterHit(target, attacker, dealt, now);
@@ -4061,7 +4057,7 @@ export class World {
     } else {
       // 死亡立即清除战斗仇恨，结算只读独立的奖励贡献。
       this.ai.onDeath(e, now);
-      if (e.bossCast) this.broadcastNear(e.id, { t: 'bossCast', id: e.id, cast: null });
+      if (e.bossCast) this.messages.broadcastNear(e.id, { t: 'bossCast', id: e.id, cast: null });
       e.bossCast = null;
       if (this.relics.guardDied(e.id)) { e.contributions.clear(); return; }
       if (e.monsterKind === 'ancientDragon') {
@@ -4095,7 +4091,7 @@ export class World {
     p.lastAttacker = 0;
     p.enteredWorldAt = now;
     p.setRuntime.nextOathShieldAt = now + SET_OATH_SHIELD_INTERVAL_MS;
-    this.addToView(p);
+    this.view.addToView(p);
     this.sendSetState(p, now);
   }
 
@@ -4164,7 +4160,7 @@ export class World {
       const owner = drop && this.characters.get(drop.ownerId);
       if (owner && drop) this.growth.produced(owner, 'dragon', drop.item, drop.count);
     }
-    this.broadcastAll({ t: 'bossStatus', status: this.dragon.status });
+    this.messages.broadcastAll({ t: 'bossStatus', status: this.dragon.status });
     this.dragon.remember(battle.rewards);
     // 固定钟点刷新：击败后不再单独计时，等下一个刷新钟点。
     boss.respawnAt = Infinity;
@@ -4176,7 +4172,7 @@ export class World {
         ? this.dragonNextSpawnAt : this.toWorldTime(nextDragonSpawnAt(this.wallClock()));
       this.dragon.confirm(battle.encounter, nextSpawnAt);
       if (battle.military) this.military.confirm(battle.military);
-      this.broadcastAll({ t: 'bossStatus', status: this.dragon.status });
+      this.messages.broadcastAll({ t: 'bossStatus', status: this.dragon.status });
       this.dropDragonEquipment(battle, settledAt);
       this.dropDragonMageWeapon(battle, settledAt);
     };
@@ -4350,7 +4346,7 @@ export class World {
   private publishLevel(p: Player): void {
     if (p.level === p.publishedLevel || p.dragonClaims.size) return;
     p.publishedLevel = p.level;
-    this.broadcastNear(p.id, { t: 'level', id: p.id, level: p.level, maxHp: p.maxHp });
+    this.messages.broadcastNear(p.id, { t: 'level', id: p.id, level: p.level, maxHp: p.maxHp });
     this.sendAttributes(p);
   }
 
@@ -4597,10 +4593,10 @@ export class World {
         p.publishedEnhance = { ...p.equipmentEnhance };
         p.stats = combatStats(p.equipment, p.equipmentAffixes, p.equipmentEnhance, p.classId, p.level);
         this.syncSetRuntime(p, this.clock);
-        this.broadcastNear(p.id, { t: 'equipment', id: p.id, equipment: { ...p.equipment },
+        this.messages.broadcastNear(p.id, { t: 'equipment', id: p.id, equipment: { ...p.equipment },
           ...(Object.keys(p.equipmentEnhance).length ? { equipmentEnhance: { ...p.equipmentEnhance } } : {}) });
         if (p.combatStanceUntil !== undefined && wasAxe !== carriesTwoHandedAxe(p))
-          this.broadcastNear(p.id, { t: 'combatStance', id: p.id, active: !wasAxe });
+          this.messages.broadcastNear(p.id, { t: 'combatStance', id: p.id, active: !wasAxe });
       }
     };
     if (this.persistence) this.persistence.transfer(p.characterId, this.getSaveState(p.id)!, change, confirm);
@@ -4725,7 +4721,7 @@ export class World {
     if (drop.count === 0) this.removeDrop(drop);
     else {
       this.removeFromView(drop, false);
-      this.addToView(drop);
+      this.view.addToView(drop);
     }
   }
 
@@ -4769,454 +4765,17 @@ export class World {
     this.transferLoot(p, { kind: 'inventory' }, this.clock, done);
   }
 
-  // ---- 视野 ----
-
-  /** 把消息发给能看到实体 id 的所有玩家（它自己是玩家的话也包括在内）。 */
-  private broadcastNear(id: number, msg: ServerMsg): void {
-    const cell = this.aoi.cellOf(id);
-    if (cell === undefined) return;
-    const player = this.players.get(id);
-    if (player) {
-      if (msg.t !== 'hit' || this.knowsPlayer(player, msg.from)) player.conn.send(msg);
-      for (const observer of player.observers) {
-        if (msg.t !== 'hit' || this.knowsPlayer(observer, msg.from)) observer.conn.send(msg);
-      }
-      return;
-    }
-    for (const c of this.aoi.neighbors(cell)) {
-      const observers = this.playersByCell[c];
-      if (!observers?.size) continue;
-      for (const observer of observers) {
-        if (msg.t === 'hit' && !this.knowsPlayer(observer, msg.from)) continue;
-        observer.conn.send(msg);
-      }
-    }
-  }
-
   /** 运维公告与游戏事件共用编号和系统频道，返回在线接收连接数。 */
   announceSystem(text: string): number {
-    return this.broadcastAll(this.chat.systemNotice(text));
-  }
-
-  private broadcastAll(msg: ServerMsg): number {
-    let sent = 0;
-    for (const p of this.players.values()) {
-      if (p.disconnectedUntil !== null || p.conn.canSend?.() === false) continue;
-      p.conn.send(msg);
-      sent++;
-    }
-    return sent;
-  }
-
-  private knowsPlayer(p: Player, id: number): boolean {
-    return p.id === id || !this.players.has(id) || p.visiblePlayers.has(id);
-  }
-
-  private near(p: Player, other: Character): boolean {
-    const cell = this.aoi.cellOf(p.id), target = this.aoi.cellOf(other.id);
-    return cell !== undefined && target !== undefined && this.aoi.neighbors(cell).includes(target);
-  }
-
-  private changeView(p: Player, e: Entity, enter: boolean): boolean {
-    if (!this.canSee(p, e)) return false;
-    if (e.kind === 'player' && p !== e) {
-      if (enter) {
-        if (p.visiblePlayers.size >= MAX_VISIBLE_PLAYERS || p.visiblePlayers.has(e.id)) return false;
-        p.visiblePlayers.add(e.id);
-        e.observers.add(p);
-        // 上限外只留一个溢出标记，慢帧期间不能无限积累进场记录。
-        if (p.pendingEntries && p.pendingEntries.length <= MAX_VISIBLE_PLAYERS) p.pendingEntries.push(e.id);
-        if (p.visiblePlayers.size === MAX_VISIBLE_PLAYERS) this.openViews[this.aoi.cellOf(p.id)!].delete(p);
-      } else {
-        if (!p.visiblePlayers.delete(e.id)) return false;
-        e.observers.delete(p);
-        if (p.visiblePlayers.size === MAX_VISIBLE_PLAYERS - 1) this.openViews[this.aoi.cellOf(p.id)!].add(p);
-      }
-    }
-    if (e.kind === 'player') p.viewRevision++;
-    else if (e.kind === 'monster') p.monstersChanged = true;
-    return true;
-  }
-
-  private canSee(p: Player, e: Entity): boolean {
-    return e.kind !== 'drop' || !e.persistent?.ownerOnly || e.persistent.ownerId === p.characterId;
-  }
-
-  private pinPlayer(p: Player, other: Player): void {
-    if (p === other || p.visiblePlayers.has(other.id) || !this.near(p, other)) return;
-    if (p.visiblePlayers.size >= MAX_VISIBLE_PLAYERS) {
-      let farthest = 0, distance = -1;
-      for (const id of p.visiblePlayers) {
-        if (id === p.targetId || id === p.lastAttacker || id === this.duels.opponentId(p.id)) continue;
-        const a = this.players.get(id)!;
-        const d = (a.x - p.x) ** 2 + (a.z - p.z) ** 2;
-        if (d > distance) { distance = d; farthest = id; }
-      }
-      if (farthest) {
-        this.changeView(p, this.players.get(farthest)!, false);
-        p.conn.send({ t: 'leave', ids: [farthest] });
-      }
-    }
-    if (this.changeView(p, other, true)) p.conn.send({ t: 'enter', entities: [info(other)] });
+    return this.messages.broadcastAll(this.chat.systemNotice(text));
   }
 
   private playersNear(m: Monster): readonly Player[] {
-    const out = this.nearby;
-    out.length = 0;
-    if (!this.players.size) return out;
-    const cell = this.aoi.cellOf(m.id);
-    if (cell === undefined) return out;
-    for (const c of this.aoi.neighbors(cell)) {
-      const players = this.playersByCell[c];
-      if (players?.size) for (const p of players) if (!p.dead) out.push(p);
-    }
-    return out;
+    return this.view.playersNear(m);
   }
 
-  /** 把实体放进 AOI：周围的玩家收到它的 enter；它自己是玩家的话，收到视野内所有实体（包括自己）。 */
-  private addToView(e: Entity): void {
-    const cell = this.aoi.add(e.id, e.x, e.z);
-    if (e.kind === 'player') {
-      (this.playersByCell[cell] ??= new Set()).add(e);
-      (this.openViews[cell] ??= new Set()).add(e);
-    } else (this.nonPlayers[cell] ??= new Set()).add(e);
-    // 只为有归属限制的掉落按观察者标记资格，普通掉落和角色仍共用消息。
-    const personal = e.kind === 'drop' && (e.reservedFor || e.partyEligibleIds || e.persistent);
-    const selfEnter: ServerMsg | null = personal ? null : { t: 'enter', entities: [info(e)] };
-    const visible: EntityInfo[] = [];
-    for (const c of this.aoi.neighbors(cell)) {
-      for (const otherId of this.aoi.idsIn(c)) {
-        const other = this.entities.get(otherId) as Entity;
-        if (e.kind === 'player' && this.changeView(e, other, true)) visible.push(info(other, e));
-        if (other !== e && other.kind === 'player' && this.changeView(other, e, true))
-          other.conn.send(selfEnter ?? { t: 'enter', entities: [info(e, other)] });
-      }
-    }
-    if (e.kind === 'player') e.conn.send({ t: 'enter', entities: visible });
-  }
-
-  /**
-   * 把实体移出 AOI：周围的玩家收到它的 leave。
-   * notifySelf 为 true 时（复活前），它自己也收到 leave，忘掉原来视野里的所有实体。
-   */
   private removeFromView(e: Entity, notifySelf: boolean): void {
-    const cell = this.aoi.remove(e.id);
-    if (cell === undefined) return;
-    const msg: ServerMsg = { t: 'leave', ids: [e.id] };
-    if (e.kind === 'player') {
-      this.playersByCell[cell].delete(e);
-      this.openViews[cell].delete(e);
-      for (const observer of e.observers) {
-        this.changeView(observer, e, false);
-        observer.conn.send(msg);
-      }
-      const seen = notifySelf ? [...e.visiblePlayers] : [];
-      for (const id of e.visiblePlayers) this.players.get(id)?.observers.delete(e);
-      if (notifySelf) for (const c of this.aoi.neighbors(cell)) {
-        for (const id of this.aoi.idsIn(c)) if (!this.players.has(id)) seen.push(id);
-      }
-      e.visiblePlayers.clear();
-      // 复活会一次清空整张名单，人数差不再等于逐项进出次数。旧帧必须完整重建。
-      e.sampledViewSize = undefined;
-      e.viewReset ??= 'respawn';
-      e.viewRevision++;
-      e.lastFrame = 0;
-      if (seen.length) e.conn.send({ t: 'leave', ids: seen });
-      return;
-    }
-    this.nonPlayers[cell].delete(e);
-    for (const c of this.aoi.neighbors(cell)) {
-      const players = this.playersByCell[c];
-      if (players?.size) for (const other of players) if (this.changeView(other, e, false)) other.conn.send(msg);
-    }
-  }
-
-  /** 实体移动之后更新 AOI，跨格时通知视野的变化。 */
-  private afterMove(e: Character): void {
-    const change = this.aoi.move(e.id, e.x, e.z);
-    if (change) {
-      const crossAt = e.kind === 'player' ? this.profile?.crossCell.start() : undefined;
-      if (e.kind === 'player') {
-        this.playersByCell[change.from].delete(e);
-        (this.playersByCell[change.to] ??= new Set()).add(e);
-        const open = this.openViews[change.to] ??= new Set();
-        if (this.openViews[change.from].delete(e)) open.add(e);
-        e.viewReset ??= 'crossCell';
-        e.viewRevision++;
-      } else {
-        this.nonPlayers[change.from].delete(e);
-        (this.nonPlayers[change.to] ??= new Set()).add(e);
-      }
-      this.onCellChange(e, change);
-      if (crossAt !== undefined) this.profile!.crossCell.finish(crossAt);
-    }
-  }
-
-  private crowded(cell: number): boolean {
-    let players = 0;
-    for (const c of this.aoi.neighbors(cell)) {
-      players += this.playersByCell[c]?.size ?? 0;
-      if (players > MAX_VISIBLE_PLAYERS + 1) return true;
-    }
-    return false;
-  }
-
-  /** 实体跨格后，和新进入、离开视野的实体互相通知。 */
-  private onCellChange(e: Character, change: CellChange): void {
-    if (change.left.length > 0) {
-      const selfLeave: ServerMsg = { t: 'leave', ids: [e.id] };
-      const left: number[] = [];
-      if (e.kind === 'player') {
-        for (const c of change.left) {
-          const others = this.nonPlayers[c];
-          if (others?.size) for (const other of others) if (this.changeView(e, other, false)) left.push(other.id);
-        }
-        // 只查实际互见的两张名单，不能假设双方都看得见对方。
-        for (const id of e.visiblePlayers) {
-          if (change.left.includes(this.aoi.cellOf(id)!) && this.changeView(e, this.players.get(id)!, false)) left.push(id);
-        }
-        for (const other of e.observers) {
-          if (change.left.includes(this.aoi.cellOf(other.id)!) && this.changeView(other, e, false)) other.conn.send(selfLeave);
-        }
-      } else {
-        for (const c of change.left) {
-          const players = this.playersByCell[c];
-          if (players?.size) for (const other of players) if (this.changeView(other, e, false)) other.conn.send(selfLeave);
-        }
-      }
-      if (e.kind === 'player' && left.length > 0) e.conn.send({ t: 'leave', ids: left });
-    }
-    // 先扣除离场者。名单清空时从整个新九宫格补首批，包括两次视野重叠的格子。
-    // 拥挤区仍有邻居时，空位交给最近邻排名，避免远端玩家反复进出。
-    const entered: EntityInfo[] = [];
-    if (e.kind === 'player' && (!e.visiblePlayers.size || !this.crowded(change.to))) {
-      const cells = e.visiblePlayers.size ? change.entered : this.aoi.neighbors(change.to);
-      for (const c of cells) {
-        const players = this.playersByCell[c];
-        if (players?.size) for (const other of players) {
-          if (e.visiblePlayers.size >= MAX_VISIBLE_PLAYERS) break;
-          if (other !== e && this.changeView(e, other, true)) entered.push(info(other, e));
-        }
-      }
-    }
-    let selfEnter: ServerMsg | undefined;
-    for (const c of change.entered) {
-      if (e.kind === 'player') {
-        const others = this.nonPlayers[c];
-        if (others?.size) for (const other of others) if (this.changeView(e, other, true)) entered.push(info(other, e));
-      }
-      const observers = e.kind === 'player' ? this.openViews[c] : this.playersByCell[c];
-      if (e.kind === 'player' && observers?.size && this.crowded(c)) continue;
-      if (observers?.size) for (const other of observers) {
-        if (this.changeView(other, e, true)) other.conn.send(selfEnter ??= { t: 'enter', entities: [info(e)] });
-      }
-    }
-    if (e.kind === 'player' && entered.length > 0) e.conn.send({ t: 'enter', entities: entered });
-  }
-
-  private sendSnapshots(now: number, phase: number): void {
-    if (!this.players.size) return;
-    const group = this.syncGroups[phase];
-    const lane = phase ? this.compute?.syncAlt : this.compute?.sync;
-    if (lane?.status === 'busy') {
-      this.syncStats.busyFrames++;
-      if (group.pending) this.syncStats.coalescedFrames++;
-      group.pending = true;
-      return;
-    }
-    const started = performance.now();
-    const actors: SyncActor[] = [];
-    const sampled = lane?.status === 'idle' ? new Map<number, SnapEntity>() : undefined;
-    for (const p of this.players.values()) {
-      const actor: SyncActor = { snap: snapshot(p), cell: this.aoi.cellOf(p.id)!, player: true, refresh: group.refresh.has(p.id) };
-      sampled?.set(p.id, actor.snap);
-      actors.push(actor);
-      // 两组交错采样，但都需要完整邻居。不能提前消费另一组的怪物变更。
-      if (this.compute?.syncAlt && p.id % 2 !== phase) continue;
-      p.sampledViewSize = p.visiblePlayers.size;
-      p.viewReset = undefined;
-      p.pendingEntries = this.deltaRepair && sampled && p.lastFrame && now < p.nextKeyframe ? [] : undefined;
-      if (p.disconnectedUntil === null) actor.viewer = {
-        revision: p.viewRevision, base: p.conn.sendSnapshot && now < p.nextKeyframe ? p.lastFrame : 0,
-        stable: p.lastFrame !== 0 && p.sentViewRevision === p.viewRevision,
-        fullMonsters: p.monstersChanged,
-        target: p.targetId, attacker: now - p.attackedAt < REGEN_DELAY_MS ? p.lastAttacker : 0,
-        duel: this.duels.opponentId(p.id),
-      };
-      p.monstersChanged = false;
-    }
-    group.refresh.clear();
-    for (const m of this.monsters) if (m.inWorld) actors.push({ snap: snapshot(m), cell: this.aoi.cellOf(m.id)!, player: false });
-    group.seq = (group.seq + 1) >>> 0 || 1;
-    const input = { seq: group.seq, time: now, cols: this.aoi.cols, actors };
-    this.phases.syncCollect.add(performance.now() - started);
-    if (lane?.status === 'idle') {
-      const submitted = performance.now();
-      lane.run(input, (batch, more) => {
-        this.syncWait.add(performance.now() - submitted);
-        if (batch) this.deliverSnapshots(batch, group.refresh, sampled);
-        if (!more && group.pending) {
-          // 线程刚错过同步时刻就发最新状态；只记一次需求，过时的世界无需排队或复制。
-          group.pending = false;
-          this.sendSnapshots(this.clock, phase);
-        }
-      });
-    } else this.deliverSnapshots(group.planner.build(input), group.refresh);
-  }
-
-  private deliverSnapshots(batch: SyncBatch, refresh: Set<number>, sampled?: ReadonlyMap<number, SnapEntity>): void {
-    const started = performance.now();
-    const current = new Map<number, SnapEntity>(), monsters = new Map<number, SnapEntity[]>();
-    const tails = new Map<number, Uint8Array>();
-    const read = (id: number) => {
-      let s = current.get(id);
-      if (!s) { s = snapshot(this.entities.get(id) as Character); current.set(id, s); }
-      return s;
-    };
-    const entities: SnapEntity[] = [];
-    const additions: Player[] = [];
-    const replacements = new Map<number, SnapEntity>();
-    const profile = this.profile;
-    for (const r of batch.recipients) {
-      const p = this.players.get(r.id);
-      if (!p || p.disconnectedUntil !== null) continue;
-      const reviewAt = profile?.review.start() ?? -1;
-      let bytes = batch.bytes.subarray(r.offset, r.offset + r.length);
-      // 线程计算期间可能复活、跨格或顶号。修复这一个连接，禁止旧帧复活已离场的实体。
-      let playerBytes = r.playerBytes;
-      let stale = r.revision !== p.viewRevision;
-      // 每次进出都令版本加一，换人、跨格或重连都不可能满足等式。
-      const change = p.visiblePlayers.size - (p.sampledViewSize ?? p.visiblePlayers.size);
-      const arrivals = p.pendingEntries;
-      p.pendingEntries = undefined;
-      // 纯离场允许重选名单。混合进出或重选时有新人，沿用当前可靠名单，不能应用过时的排名。
-      const oneWay = !p.viewReset && (r.keep || change < 0) && Math.abs(change) === p.viewRevision - r.revision;
-      const preserve = stale && !oneWay && r.canPreserve && !p.viewReset && !!arrivals && arrivals.length <= MAX_VISIBLE_PLAYERS;
-      const partial = stale && (oneWay || preserve);
-      if (partial) stale = false;
-      if (stale) {
-        this.syncStats.revisionRepairs++;
-        this.syncStats.revisionCauses[p.viewReset ?? (change === p.viewRevision - r.revision ? 'incoming' : 'mixed')]++;
-      }
-      additions.length = 0;
-      let count = r.count;
-      if (!stale && !r.keep && !preserve) {
-        for (let i = r.first; i < r.first + r.count; i++) {
-          const id = batch.ids[i];
-          if (p.visiblePlayers.has(id)) continue;
-          const other = this.players.get(id);
-          if (!other || other.enteredWorldAt > batch.time || !this.near(p, other)) {
-            if (partial) { count--; continue; }
-            stale = true;
-            this.syncStats.invalidAdditions++;
-            break;
-          }
-          additions.push(other);
-        }
-      }
-      profile?.review.finish(reviewAt);
-      const membershipAt = profile?.membership.start() ?? -1;
-      // 关键帧或刚修复过的连接也可能名单完全不变。只在确有离场时构建差集。
-      if (!stale && (preserve || (!r.keep && count - additions.length < p.visiblePlayers.size))) {
-        const selected = batch.ids.subarray(r.first, r.first + r.count);
-        // keep 省略了原名单，只能保证没有重新进场的老成员仍在采样中。
-        const excludesPin = (id: number) => p.visiblePlayers.has(id) &&
-          (r.keep ? arrivals!.includes(id) : !selected.includes(id));
-        stale = excludesPin(p.targetId) || excludesPin(this.duels.opponentId(p.id)) ||
-          (this.clock - p.attackedAt < REGEN_DELAY_MS && excludesPin(p.lastAttacker));
-        if (stale) this.syncStats.pinnedRepairs++;
-        if (!stale && !preserve) {
-          const left: number[] = [], next = new Set(selected);
-          for (const id of p.visiblePlayers) if (!next.has(id)) {
-            this.changeView(p, this.players.get(id)!, false);
-            left.push(id);
-          }
-          if (left.length) p.conn.send({ t: 'leave', ids: left });
-        }
-      }
-      if (replacements.size) replacements.clear();
-      if (!stale && preserve) {
-        this.syncStats.membershipRepairs++;
-        for (const id of arrivals) if (p.visiblePlayers.has(id)) {
-          // 同一编号可在采样后重新进场。即使回到旧采样值，也要覆盖中间发出的 enter。
-          replacements.set(id, read(id));
-          refresh.add(id);
-        }
-      }
-      if (!stale && additions.length) {
-        const entered: EntityInfo[] = [];
-        for (const other of additions) {
-          this.changeView(p, other, true);
-          entered.push(info(other));
-          // 同一编号可能在采样后离开又返回。旧坐标、血量不能覆盖刚发出的 enter。
-          if (sampled && snapshotChanged(sampled.get(other.id), read(other.id))) {
-            replacements.set(other.id, read(other.id));
-            refresh.add(other.id);
-          }
-        }
-        p.conn.send({ t: 'enter', entities: entered });
-      }
-      profile?.membership.finish(membershipAt);
-      const repairAt = profile?.repair.start() ?? -1;
-      const trim = !stale && partial && (preserve || change < 0);
-      if (trim || replacements.size) {
-        playerBytes = compactSnapshotPlayers(bytes, r.playerBytes, trim ? p.visiblePlayers : undefined,
-          replacements.size ? replacements : undefined);
-        bytes = bytes.subarray(0, playerBytes + r.length - r.playerBytes);
-      }
-      if (!stale && partial) this.syncStats.partialRepairs++;
-      if (stale || p.monstersChanged) {
-        const cell = this.aoi.cellOf(p.id)!;
-        let nearby = monsters.get(cell);
-        if (!nearby) {
-          nearby = [];
-          for (const c of this.aoi.neighbors(cell)) {
-            const others = this.nonPlayers[c];
-            if (others?.size) for (const m of others) if (m.kind === 'monster' && m.inWorld) nearby.push(read(m.id));
-          }
-          monsters.set(cell, nearby);
-        }
-        if (stale) {
-          entities.length = 0;
-          entities.push(read(p.id), ...nearby);
-          for (const id of p.visiblePlayers) entities.push(read(id));
-          bytes = encodeSnapshot({ seq: batch.seq, base: 0, time: this.clock, entities });
-          this.syncStats.repairedFrames++;
-        } else {
-          // 只有怪物进出时，保留后台算好的玩家段。下一轮再全发怪物，对齐线程采样的增量基线。
-          let tail = tails.get(cell);
-          if (!tail) {
-            tail = encodeSnapshot({ seq: batch.seq, base: 0, time: batch.time, entities: nearby }).subarray(snapshotByteLength(0));
-            tails.set(cell, tail);
-          }
-          const length = playerBytes + tail.length;
-          if (length > bytes.length) {
-            const next = new Uint8Array(length);
-            next.set(bytes.subarray(0, playerBytes));
-            bytes = next;
-          } else bytes = bytes.subarray(0, length);
-          bytes.set(tail, playerBytes);
-          this.syncStats.monsterRepairs++;
-        }
-      }
-      profile?.repair.finish(repairAt);
-      this.syncStats.peakOthers = Math.max(this.syncStats.peakOthers, p.visiblePlayers.size);
-      if (p.conn.sendSnapshot) {
-        if (!p.conn.sendSnapshot(bytes)) { p.lastFrame = 0; continue; }
-        if (stale) this.syncStats.sentRepairedFrames++;
-      } else {
-        const frame = decodeSnapshot(bytes)!;
-        p.conn.send({ t: 'snap', time: frame.time, entities: frame.entities });
-      }
-      p.lastFrame = stale ? 0 : batch.seq;
-      // 局部修复后线程仍持有采样时的名单，下一帧必须再核对一次。
-      p.sentViewRevision = partial ? -1 : p.viewRevision;
-      if (batch.time >= p.nextKeyframe) {
-        const offset = (p.id * 97) % SNAPSHOT_KEYFRAME_MS;
-        p.nextKeyframe = (Math.floor((batch.time - offset) / SNAPSHOT_KEYFRAME_MS) + 1) * SNAPSHOT_KEYFRAME_MS + offset;
-      }
-    }
-    this.syncDelivery.add(performance.now() - started);
+    this.view.removeFromView(e, notifySelf);
   }
 
   private randomSpawn(faction: Faction = 'stonewatch'): Point {
@@ -5270,81 +4829,4 @@ function withSafeZonesBlocked(map: GameMap, villages: readonly Village[]): GameM
 function onDragonChapter(p: Player): boolean {
   const story = STORY_CHAPTERS[p.quests.storyChapter];
   return story?.target === 'ancientDragon' && p.quests.storyCount < story.count;
-}
-
-function stateOf(e: Character): EntityState {
-  return e.dead ? STATE_DEAD : e.moving ? STATE_MOVING : STATE_IDLE;
-}
-
-function publishedHp(e: Character): number {
-  if (e.kind !== 'player' || e.level === e.publishedLevel || e.dead) return e.hp;
-  return Math.max(1, e.hp - (e.maxHp - playerMaxHp(e.publishedLevel, e.classId, e.activePoints)));
-}
-
-function snapshot(e: Character): SnapEntity {
-  return [e.id, round2(e.x), round2(e.z), stateOf(e), publishedHp(e)];
-}
-
-function carriesTwoHandedAxe(p: Player): boolean {
-  const { mainHand, offHand } = p.publishedEquipment;
-  return !!mainHand && !offHand && ITEMS[mainHand].weapon?.kind === 'axe' && isTwoHandedMelee(ITEMS[mainHand]);
-}
-
-function info(e: Entity, viewer?: Player): EntityInfo {
-  if (e.kind === 'drop') {
-    // 全员拾取的巨龙装备也有落库 ownerId，不能把这个记账角色当成独占人。
-    const ownerId = e.reservedFor?.characterId ?? (e.partyEligibleIds ? undefined : e.persistent?.ownerId);
-    const priority = viewer && viewer.characterId === ownerId ? 'owner'
-      : viewer && e.partyEligibleIds?.includes(viewer.characterId) ? 'eligible' : undefined;
-    return { id: e.id, kind: 'drop', x: e.x, z: e.z, item: e.item, count: e.count,
-      ...(e.affixes?.length ? { affixes: [...e.affixes] } : {}),
-      ...(e.gem && { gem: e.gem }),
-      ...(e.enhance ? { enhance: e.enhance } : {}),
-      ...(e.persistent && !e.persistent.ownerOnly ? { publicAt: e.persistent.publicAt } : {}),
-      ...(e.partyPublicAt !== undefined ? { partyPublicAt: e.partyPublicAt } : {}),
-      ...(priority ? { pickupPriority: priority } : {}),
-      ...(e.persistent?.ownerOnly ? { ownerOnly: true as const } : {}),
-      ...(e.reservedFor ? { reservedFor: { ...e.reservedFor } } : {}) };
-  }
-  const out: CharacterInfo = {
-    id: e.id,
-    kind: e.kind,
-    name: e.name,
-    x: round2(e.x),
-    z: round2(e.z),
-    state: stateOf(e),
-    hp: publishedHp(e),
-    maxHp: e.kind === 'player' && e.level !== e.publishedLevel ? playerMaxHp(e.publishedLevel, e.classId, e.activePoints) : e.maxHp,
-    level: e.kind === 'player' ? e.publishedLevel : e.level,
-  };
-  if (e.motion) out.motion = e.motion;
-  const effects = activeEffects(e, 0);
-  if (effects.length) out.effects = effects;
-  if (e.kind === 'player') {
-    out.classId = e.classId;
-    if (e.mageCast) out.mageCast = e.mageCast;
-    if (e.relicId) out.relicUntil = e.relicUntil;
-    if (e.publishedHonor) out.honor = e.publishedHonor;
-    if (e.military) out.military = e.military;
-    if (e.firearm.reloadUntil !== null) out.reloadUntil = e.firearm.reloadUntil;
-    if (e.targetId) out.combatTargetId = e.targetId;
-    if (e.combatStanceUntil !== undefined && carriesTwoHandedAxe(e)) out.combatStance = true;
-    if (e.work) out.work = { ...e.work };
-    if (e.restAt) out.restAt = { ...e.restAt };
-    if (Object.keys(e.publishedEquipment).length) out.equipment = { ...e.publishedEquipment };
-    if (Object.keys(e.publishedEnhance).length) out.equipmentEnhance = { ...e.publishedEnhance };
-    if (e.faction) out.faction = e.faction;
-    if (e.appearance) out.appearance = e.appearance;
-    if (e.dead) out.respawnAt = e.respawnAt;
-  } else {
-    out.monsterKind = e.monsterKind;
-    if (e.bossCast) out.cast = e.bossCast;
-    // 中途进入视野时也要知道它正在打谁，不必等下一次目标变化。
-    if (e.targetId) out.combatTargetId = e.targetId;
-  }
-  return out;
-}
-
-function round2(v: number): number {
-  return Math.round(v * 100) / 100;
 }

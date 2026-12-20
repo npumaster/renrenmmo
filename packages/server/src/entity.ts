@@ -16,6 +16,8 @@ export interface Connection {
   canSend?(): boolean;
   /** 返回 true 表示已进入此连接的有序发送队列。 */
   sendSnapshot?(frame: Uint8Array): boolean;
+  /** 远端写入结果只能异步确认；排入线程队列不代表已提交给 WebSocket。 */
+  sendSnapshotAsync?(frame: Uint8Array, complete: (sent: boolean) => void): void;
   send(msg: ServerMsg): void;
 }
 
@@ -124,6 +126,7 @@ export interface Player extends EntityBase {
   /** 上次采样以来有怪物进出，需独立刷新怪物段，不能让玩家增量失效。 */
   monstersChanged: boolean;
   lastFrame: number;
+  pendingSnapshot?: (sent: boolean) => void;
   nextKeyframe: number;
   moveSeq: number;
   requestedAt: number;

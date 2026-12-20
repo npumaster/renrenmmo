@@ -18,6 +18,7 @@ export interface WorldCompute {
   readonly hasPaths: boolean;
   readonly sync?: SyncChannel;
   readonly syncAlt?: SyncChannel;
+  readonly workerViews?: boolean;
   submit(jobs: PathJob[], done: PathDone, valid?: (job: PathJob) => boolean): void;
 }
 
@@ -156,7 +157,8 @@ class SyncPool {
         offset = end;
         if (end === size) remaining--;
         this.active = remaining > 0;
-        if (part || !this.active) done(part ?? null, this.active);
+        // 非末片退出也要通知发布者，不能把部分成功当作整组提交。
+        done(part ?? null, this.active);
         return size - end;
       });
     });
@@ -185,7 +187,8 @@ export class ComputePool implements WorldCompute {
   readonly deliveries = new Deliveries();
   readonly sync?: SyncPool;
   readonly syncAlt?: SyncPool;
-  constructor(map: GameMap, pathCount: number, syncCount: number, private readonly batchSize = PATH_BATCH, stagger = false) {
+  constructor(map: GameMap, pathCount: number, syncCount: number, private readonly batchSize = PATH_BATCH,
+    stagger = false, readonly workerViews = false) {
     this.paths = Array.from({ length: pathCount }, () => new Lane('path', map));
     if (stagger && syncCount >= 2) {
       this.sync = new SyncPool(Math.ceil(syncCount / 2), this.deliveries, 2);

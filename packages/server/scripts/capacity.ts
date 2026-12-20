@@ -13,6 +13,7 @@ import { summarizeSnapshotRates, type SnapshotSamples } from './snapshotRates';
 
 const { values } = parseArgs({ options: {
   url: { type: 'string', default: 'ws://127.0.0.1:8080/ws' },
+  'gateway-port': { type: 'string' },
   count: { type: 'string', default: '1000' }, duration: { type: 'string', default: '600' },
   scenario: { type: 'string', default: 'mixed' }, suite: { type: 'boolean' },
   'egress-mbps': { type: 'string' }, 'local-cleanup': { type: 'boolean' },
@@ -45,6 +46,8 @@ if (values['local-cleanup']) {
 }
 
 interface Stats extends Sample {
+  gateway?: { online: boolean; port: number; bytesInFlight: number; peakBytes: number; batches: number;
+    rejected: number; overloadCloses: number; restarts: number };
   dbPool?: { waiting: number };
   saves: { failedFlushes: number; oldestPendingTransferMs: number };
   pendingPvpTransfers: number;
@@ -101,6 +104,13 @@ async function drain(waitForDrops = false): Promise<void> {
 
 async function stage(count: number, seconds: number, scenario: string): Promise<boolean> {
   await drain();
+  const gatewayPort = values['gateway-port'];
+  const gateway = (await stats()).gateway;
+  if (gatewayPort !== undefined || gateway) {
+    if (!gateway?.online || endpoint.hostname !== '127.0.0.1' || gateway.port !== Number(gatewayPort)) {
+      throw new Error('请核对开发服网关状态和 --gateway-port');
+    }
+  }
   console.log(`[容量] ${count} 人 ${scenario}，全员进场后计时 ${seconds} 秒，测试账号前缀 ${prefix}`);
   const children: ChildProcess[] = [];
   let baseline: Stats | undefined, finish: Stats | undefined, sampleTimer: NodeJS.Timeout | undefined;
@@ -120,6 +130,7 @@ async function stage(count: number, seconds: number, scenario: string): Promise<
   for (let offset = 0; offset < count; offset += 125) {
     children.push(fork(new URL('./bots.ts', import.meta.url), [
       '--url', values.url, '--prefix', prefix, '--offset', String(offset), '--count', String(Math.min(125, count - offset)),
+      ...(gatewayPort ? ['--gateway-port', gatewayPort] : []),
       '--scenario', scenario, '--duration', String(seconds), '--chat', '--chat-stride', '20',
       ...(values.professions ? ['--professions'] : []), ...(values.pistols ? ['--pistols'] : []), ...(values.mages ? ['--mages'] : []),
     ], { execArgv: ['--import','tsx'], env: { ...process.env, BENCH_PASSWORD: password }, stdio: ['ignore','ignore','inherit','ipc'] }));
@@ -213,7 +224,15 @@ async function stage(count: number, seconds: number, scenario: string): Promise<
       .map(([k, before]) => [k, summarizeHistogram(before, end.histograms[k])]));
     const { tick, lag, move, ...stagesMs } = hist;
     const snapshotRate = sum('snapshots') / seconds / count;
+    const networkWorker = end.gateway && baseline.gateway ? {
+      port: end.gateway.port, online: end.gateway.online, peakBytesSinceStart: end.gateway.peakBytes,
+      bytesInFlight: end.gateway.bytesInFlight, batches: end.gateway.batches - baseline.gateway.batches,
+      rejected: end.gateway.rejected - baseline.gateway.rejected,
+      overloadCloses: end.gateway.overloadCloses - baseline.gateway.overloadCloses,
+      restarts: end.gateway.restarts - baseline.gateway.restarts,
+    } : undefined;
     const result = { count, scenario, seconds: Math.min(...results.map(r => r.seconds)), online: sum('online'),
+      gateway: networkWorker,
       tickP95: tick.p95, tickP99: tick.p99, loopP99: lag.p99, moveP95: move.p95,
       tickSamples: tick.count, loopSamples: lag.count, moveSamples: move.count,
       workers: end.workers, peakPending, oldestPendingMs, peakPoolWaiters, stagesMs,
@@ -235,6 +254,8 @@ async function stage(count: number, seconds: number, scenario: string): Promise<
       pistolShots: sum('pistolShots'), reloadsCompleted: sum('reloadsCompleted'),
       peakOthers: Math.max(...results.map(r => r.maxOtherPlayers)) };
     const ok = result.seconds >= seconds && result.online === count && result.tickP95 <= 25 && result.tickP99 <= 40 &&
+      (!gateway || (networkWorker?.online === true && networkWorker.batches > 0 && !networkWorker.rejected &&
+        !networkWorker.overloadCloses && !networkWorker.restarts)) &&
       result.moveP95 <= 150 && result.skipped === 0 && result.unknown === 0 && result.brokenFrames === 0 &&
       !result.slowDisconnects && !congested && result.peakOthers <= 96 && (!bandwidth || result.peakMbps < bandwidth * .7) &&
       !failedFlushes && (!values.mages || scenario === 'village' ||

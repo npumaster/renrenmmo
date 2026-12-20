@@ -94,6 +94,13 @@ describe('稳态诊断', () => {
     });
   });
 
+  it('只报告稳态区间内后台名单的准备、采用及就地修复次数', () => {
+    const before = { ...start, sync: { ...start.sync, preparedViews: 15, appliedViews: 12, patchedEntries: 7 } };
+    const after = { ...end, sync: { ...end.sync, preparedViews: 25, appliedViews: 20, patchedEntries: 10 } };
+    expect(capacityDiagnostics(before, after)).toMatchObject({ preparedViews: 10, appliedViews: 8, patchedEntries: 3 });
+    expect(capacityDiagnostics(start, after).preparedViews).toBeUndefined();
+  });
+
   it('只外推本档有效采样，保留亚毫秒精度并分开报告视野失效原因', () => {
     const before = { ...start, sync: { ...start.sync, revisionCauses: { mixed: 4, reconnect: 2 } },
       profile: { review: { calls: 310, count: 10, ms: 3.3 }, repair: { calls: 2, count: 0, ms: 0 } } };
@@ -112,6 +119,15 @@ describe('稳态诊断', () => {
       sync: { repairedFrames: 52, sentRepairedFrames: 40 } })).toMatchObject({
       sentSnapshots: 1, repairedFrames: 2, sentRepairedFrames: 0, fullRepairRatio: 0,
     });
+  });
+
+  it('按实际确认计算跨稳态边界的网关修复，不把尚未确认的基线算作成功', () => {
+    const before = { ...start, sync: { ...start.sync, pendingRepairs: 3, unconfirmedBases: 4 } };
+    const after = { ...end, sync: { ...end.sync, sentRepairedFrames: 45, pendingRepairs: 1, unconfirmedBases: 6 } };
+    expect(capacityDiagnostics(before, after)).toMatchObject({
+      repairedFrames: 3, sentRepairedFrames: 5, pendingRepairChange: -2, unconfirmedBases: 2, fullRepairRatio: .05,
+    });
+    expect(capacityDiagnostics(before, { ...after, sync: { ...after.sync, pendingRepairs: 2 } }).fullRepairRatio).toBeNull();
   });
 
   it('没有发送或缺少新字段时不虚报修复率和利用率', () => {

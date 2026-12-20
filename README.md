@@ -183,10 +183,12 @@
 | `STATIC_DIR` | 否 | | 构建好的客户端目录。设置后服务器同时提供页面；开发时页面由 Vite 提供，不用设置 |
 | `MAP_SEED` | 否 | `20261127` | 地图种子。换种子后，存档位置落在河水或障碍物里的存活角色会回到村里，保留血量和物品 |
 | `MAX_PLAYERS` | 否 | `2000` | 同时在线人数上限 |
+| `WS_GATEWAY_PORT` | 否 | `0` | 本机独立 WebSocket 线程原型，0 为原路径。仅 `HOST=127.0.0.1` 可指定独立端口 1024–65535，不能用 5173 或 HTTP 端口 |
 | `PATH_WORKERS` | 否 | `2` 或 `4` | 玩家绕墙寻路线程数 0–8。可用逻辑 CPU ≥8 时默认 4，否则 2；0 为主线程 |
 | `PATH_BATCH_SIZE` | 否 | `32` | 每批后台寻路任务数 1–32，每线程最多预留两批 |
 | `SYNC_WORKER` | 否 | `1`、`2` 或 `4` | 视野和快照线程总数 0–6。可用逻辑 CPU 不足 6 时默认 1，6–11 默认 2，≥12 默认 4；0 为主线程 |
 | `SYNC_PIPELINE` | 否 | `1` | 同步线程不少于 2 时按观察者奇偶分组，轮流采样，组间计算和投递可重叠；设为 0 恢复单组 |
+| `SYNC_WORKER_VIEWS` | 否 | `0` | 开发服设为 1 时，同步线程根据已可靠通知的玩家名单计算进出差集和修补偏移；无同步线程时走主线程 |
 | `SYNC_DELTA_REPAIR` | 否 | `0` | 设为 1 在测试服尝试局部修复后台增量帧的混合进出；默认只做原有的单向修复 |
 | `WORLD_PROFILE` | 否 | `0` | 设为 1 抽样主线程工作耗时和控制帧等待，供开发服对照 |
 | `SAVE_CONCURRENCY` | 否 | `4` | 独立角色的普通背包事务并发数 1–8，1 为串行。共用连接池，不改变游戏判定 |
@@ -200,7 +202,7 @@ packages/
   shared/   客户端和服务器共用的代码
     src/      协议、常量、物品定义、买卖规则、地图生成、A* 寻路、移动、账号校验规则
   server/   游戏服务器
-    src/      入口和主循环、世界模拟、怪物 AI 和软分离、AOI、掉落物、账号与会话、角色存档
+    src/      入口和主循环、世界模拟、怪物 AI 和软分离、视野、快照发布与投递、掉落物、账号与会话、角色存档
     migrations/  数据库表结构
     scripts/  机器人压测脚本
   client/   浏览器客户端
@@ -287,6 +289,15 @@ pnpm capacity --url ws://127.0.0.1:8080/ws --count 2000 --duration 60 --scenario
 pnpm capacity --url ws://测试服地址:8080/ws --count 3750 --suite
 ```
 
+独立网关仅作本机对照，启用后 `/ws` 移至指定端口，原端口仍提供 HTTP、账号接口和统计。仅在核对开发库 `dev`、Redis 1 后，在两个终端分别执行：
+
+```bash
+HOST=127.0.0.1 PORT=18080 WS_GATEWAY_PORT=18081 MAX_PLAYERS=3000 WORLD_PROFILE=1 pnpm start
+pnpm capacity --url ws://127.0.0.1:18080/ws --gateway-port 18081 --count 2000 --duration 60 --scenario mixed --local-cleanup
+```
+
+`--url` 保留原端口，`--gateway-port` 只改变 WebSocket 目的端口。对照组重启测试服时设 `WS_GATEWAY_PORT=0`，发压命令去掉 `--gateway-port`。`bots` 也支持同一参数。网关拒收、过载断开、重启或没有写入批次时本档不通过。页面和线上反代未改为分端口，不要在线上开启。详见[网关与合批](docs/NETWORK_BATCHING.md)。
+
 | 场景 | 运行方式与观察项 |
 | --- | --- |
 | 混合玩法 `mixed` | 两阵营分散探索、打怪、拾取和聊天，检查命中和拾取 |
@@ -308,7 +319,9 @@ pnpm capacity --url ws://测试服地址:8080/ws --count 3750 --suite
 
 报告中的 `snapshotsPerPlayerSecond` 来自机器人实际收到的快照。服务端按本档增量统计：`repairedFrames` 是完整修复尝试数，`sentRepairedFrames` 仅计成功提交给 WebSocket 的完整修复帧。`fullRepairRatio` 为后者除以同期成功提交的全部快照数 `sentSnapshots`，不把被丢弃的修复或局部修复计入分子。缺少发送计数、没有快照发出、计数回退或相互矛盾时比值为 `null`，不通过严格验收。
 
-`snapshotRates` 按每个发压进程实际稳态时长计算逐人实收频率（最低、P5、中位数），合并同一玩家相邻快照间隔统计 P95/P99。`maxGapMs` 还计入首尾等待，零帧玩家按整个窗口停更。缺进程或样本不一致时整组为 `null`。`revisionCauses` 拆分视野版本失效导致的完整修复，`membershipRepairs` 是 `partialRepairs` 中新增的局部修复次数。开启采样时另有 `profile` 与 `stagesMs.controlWait`。这些诊断项不改变两条验收线，三档对照见[单世界性能回归](docs/WORLD_PERFORMANCE.md)。
+`snapshotRates` 按每个发压进程实际稳态时长计算逐人实收频率（最低、P5、中位数），合并同一玩家相邻快照间隔统计 P95/P99。`maxGapMs` 还计入首尾等待，零帧玩家按整个窗口停更。缺进程或样本不一致时整组为 `null`。`revisionCauses` 拆分视野版本失效导致的完整修复，`membershipRepairs` 是 `partialRepairs` 中新增的局部修复次数。开启采样时另有 `profile`，直连可看 `stagesMs.controlWait`，网关模式看 `stagesMs.gatewayInput` 和 `stagesMs.gatewayAck`。三档对照见[单世界性能回归](docs/WORLD_PERFORMANCE.md)。
+
+`World` 执行权威模拟，`VisibilityManager` 维护实际可见关系，`SnapshotPublisher` 在模拟后发布只读状态。`ReplicationService` 校验后台结果，先提交可靠进出再发快照，`MessageDispatcher` 按已生效的视野广播。开启 `SYNC_WORKER_VIEWS` 时，用 `preparedViews`、`appliedViews` 和 `patchedEntries` 分别核对后台名单差分准备数、采用数和就地修补的进场记录数。它与 `SYNC_DELTA_REPAIR` 独立，均默认关闭。
 
 同步线程忙时保留最近一次同步需求，线程就绪后立刻读取当前世界。若多个同步时刻合并，`coalescedFrames` 会计数。游戏循环跳过的模拟步另记在 `skippedTicks`。消息带宽峰值按 5 秒窗口统计。
 

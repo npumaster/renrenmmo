@@ -6,7 +6,6 @@ import { relocateLoot } from './relocateLoot';
 import { createServer } from 'node:http';
 import type { Server as NetServer } from 'node:net';
 import { performance, PerformanceObserver } from 'node:perf_hooks';
-import { WebSocket, WebSocketServer } from 'ws';
 import {
   CHAT_VERSION,
   CLOSE_AUTH_FAILED,
@@ -16,7 +15,6 @@ import {
   CLOSE_ACCOUNT_DISABLED,
   CLOSE_REPLACED,
   CLOSE_SERVER_FULL,
-  decodeClientMsg,
   generateMap,
   isWalkable,
   MAP_LAYOUT_VERSION,
@@ -39,7 +37,8 @@ import type { Vitals, CharacterState, SavedCharacter } from './characters';
 import { ComputePool } from './compute';
 import { Durations } from './metrics';
 import { loadConfig } from './config';
-import { createConnection } from './connection';
+import { Gateway } from './gateway';
+import { socketEndpoint, type Intent, type Peer, type Receiver } from './socketEndpoint';
 import { createPool, migrate } from './db';
 import { dragonWorldKey } from './dragonChallenge';
 import { DragonConflictError, loadDragonCycle, loadDragonRewards } from './dragonStore';
@@ -51,15 +50,9 @@ import { loadStaticFiles } from './static';
 import { World } from './world';
 import type { Connection, PlayerState } from './world';
 
-/** 客户端消息的大小上限（字节）。正常消息只有几十字节。 */
-const MAX_PAYLOAD_BYTES = 1024;
-/** 每个连接每秒允许的消息数，以及允许的突发量。 */
-const MESSAGES_PER_SECOND = 30;
-const MESSAGE_BURST = 40;
 /** 落后太多时一次最多补几个 tick，再多就直接跳过。 */
 const MAX_CATCHUP_TICKS = 5;
 const STATS_WINDOW_MS = 5000;
-const HEARTBEAT_MS = 30000;
 /** 每隔这么久把在线玩家的位置、血量和背包写进数据库。 */
 const AUTOSAVE_MS = 5000;
 const SAVE_BUCKETS = 10;
@@ -71,7 +64,7 @@ const SHUTDOWN_FLUSH_TIMEOUT_MS = 5000;
 
 /** 一个 WebSocket 连接。进入世界之前 player 为空。 */
 interface Client {
-  readonly ws: WebSocket;
+  readonly ws: Peer;
   conn: Connection;
   joining: boolean;
   session: Session | null;
@@ -122,7 +115,8 @@ async function main(): Promise<void> {
   const clients = new Set<Client>();
   const detached = new Set<OnlinePlayer>();
   const saveBuckets = Array.from({ length: SAVE_BUCKETS }, () => new Set<OnlinePlayer>());
-  const compute = new ComputePool(map, config.pathWorkers, config.syncWorkers, config.pathBatch, config.syncPipeline);
+  const compute = new ComputePool(map, config.pathWorkers, config.syncWorkers, config.pathBatch,
+    config.syncPipeline, config.syncWorkerViews);
   const wire = { bytes: 0, skippedSnapshots: 0, slowDisconnects: 0, sentSnapshots: 0, controlWrites: 0, controlMessages: 0 };
   let shuttingDown = false;
   let adminServer: NetServer | undefined;
@@ -332,7 +326,7 @@ async function main(): Promise<void> {
   }
 
   function canEnter(client: Client, session: Session): boolean {
-    return !shuttingDown && client.ws.readyState === WebSocket.OPEN && checkSession(client, session);
+    return !shuttingDown && client.ws.open && checkSession(client, session);
   }
 
   function resume(client: Client, session: Session, existing: OnlinePlayer): void {
@@ -353,7 +347,7 @@ async function main(): Promise<void> {
   async function enter(client: Client, token: string): Promise<void> {
     try {
       const accepted = await entryGate.run(async () => {
-        if (shuttingDown || client.ws.readyState !== WebSocket.OPEN) return;
+        if (shuttingDown || !client.ws.open) return;
         const { session, disabled } = await auth.resolveSessionForEntry(token);
         if (!session) {
           client.ws.close(disabled ? CLOSE_ACCOUNT_DISABLED : CLOSE_AUTH_FAILED,
@@ -479,10 +473,12 @@ async function main(): Promise<void> {
   });
   gcObserver.observe({ entryTypes: ['gc'] });
   const chatDispatch = new Durations();
+  const gateway = config.gatewayPort ? new Gateway(config.gatewayPort, config.maxPlayers * 2 + 128, accept, wire, world.profile) : undefined;
   let bytesPerSecond = 0, lastBytes = 0, wireAt = performance.now();
   const stages = {
     ...world.phases, gc, chatDispatch,
-    ...(world.profile ? { controlWait: world.profile.controlWait } : {}),
+    ...(gateway ? { gatewayAck: gateway.metrics.ack, gatewayInput: gateway.metrics.input }
+      : world.profile ? { controlWait: world.profile.controlWait } : {}),
     pathDispatch: world.pathDispatch, pathQueue: compute.pathQueue, pathCompute: compute.pathCompute,
     pathRoundTrip: compute.pathRoundTrip, pathApply: world.pathApply,
     syncPack: compute.deliveries.pack, syncCompute: compute.deliveries.compute,
@@ -509,7 +505,8 @@ async function main(): Promise<void> {
       skippedTicks,
       tickDelayMs: tickLag.read(),
       process: { cpuMs: (cpu.user + cpu.system) / 1000, rssBytes: process.memoryUsage.rss(),
-        activeMs: loopTime.active, elapsedMs: loopTime.active + loopTime.idle, workerActiveMs: compute.workerActiveMs },
+        activeMs: loopTime.active, elapsedMs: loopTime.active + loopTime.idle,
+        workerActiveMs: { ...compute.workerActiveMs, ...(gateway && { gateway: [gateway.activeMs] }) } },
       dbPool: { total: pool.totalCount, idle: pool.idleCount, waiting: pool.waitingCount },
       moveWaitMs: world.moveWait.read(),
       workers: { path: config.pathWorkers, batch: config.pathBatch, sync: config.syncWorkers,
@@ -520,7 +517,8 @@ async function main(): Promise<void> {
       }).map(([name, metric]) => [name, metric.histogram()])) } : {}),
       sync: world.syncStats,
       profile: world.profile?.read(),
-      network: { ...wire, bytesPerSecond, bufferedBytes: [...wss.clients].reduce((n, ws) => n + ws.bufferedAmount, 0) },
+      network: { ...wire, bytesPerSecond, bufferedBytes: gateway?.bufferedBytes ?? direct?.bufferedBytes ?? 0 },
+      gateway: gateway?.stats,
       unsavedCharacters: characters.pendingCount,
       pendingPvpTransfers: characters.pendingLootCount,
       saves: characters.saveStats,
@@ -534,35 +532,13 @@ async function main(): Promise<void> {
   // ---- HTTP 与 WebSocket ----
 
   const httpServer = createServer(createHttpHandler({ auth, stats: statsSnapshot, staticFiles }));
-  const wss = new WebSocketServer({ server: httpServer, path: WS_PATH, maxPayload: MAX_PAYLOAD_BYTES });
-  const alive = new WeakMap<WebSocket, boolean>();
+  const direct = gateway ? undefined : socketEndpoint(httpServer, accept, wire, world.profile);
 
-  wss.on('connection', (ws, { socket }) => {
-    const client: Client = { ws, conn: createConnection(ws, undefined, wire, true, socket, world.profile), joining: false, session: null, creation: null, choosing: false, player: null, allowKeyframeAt: 0 };
+  function accept(ws: Peer): Receiver {
+    const client: Client = { ws, conn: ws.conn, joining: false, session: null, creation: null, choosing: false, player: null, allowKeyframeAt: 0 };
     clients.add(client);
-    let tokens = MESSAGE_BURST;
-    let lastMessageAt = performance.now();
-    alive.set(ws, true);
-
-    ws.on('pong', () => alive.set(ws, true));
-
-    ws.on('message', (data, isBinary) => {
-      if (ws.readyState !== WebSocket.OPEN) return;
-      const now = performance.now();
-      tokens = Math.min(MESSAGE_BURST, tokens + ((now - lastMessageAt) / 1000) * MESSAGES_PER_SECOND);
-      lastMessageAt = now;
-      if (tokens < 1) {
-        ws.close(1008, 'rate limit');
-        return;
-      }
-      tokens--;
-
-      if (isBinary) return;
-      const decodeAt = world.profile?.decodeInput.start() ?? -1;
-      const msg = decodeClientMsg(data.toString());
-      world.profile?.decodeInput.finish(decodeAt);
-      if (!msg) return;
-
+    function message(msg: Intent, now: number) {
+      if (shuttingDown || !ws.open) return;
       switch (msg.t) {
         case 'duelInvite':
         case 'duelReply':
@@ -582,7 +558,7 @@ async function main(): Promise<void> {
             ws.close(CLOSE_MAP_MISMATCH, '游戏版本不一致，请刷新页面');
             break;
           }
-          if (msg.chatVersion === CHAT_VERSION) client.conn = createConnection(ws, CHAT_VERSION, wire, true, socket, world.profile);
+          if (msg.chatVersion === CHAT_VERSION) client.conn = { ...ws.conn, chatVersion: CHAT_VERSION };
           void enter(client, msg.token);
           break;
         case 'confirmProfession':
@@ -731,31 +707,16 @@ async function main(): Promise<void> {
           client.conn.send({ t: 'pong', c: msg.c, s: now });
           break;
       }
-    });
-
-    ws.on('close', () => {
+    }
+    return { message, closed() {
       clients.delete(client);
       disconnect(client);
-    });
-
-    ws.on('error', () => ws.terminate());
-  });
-
-  // 定期 ping，清理已经断开但没有正常关闭的连接。
-  const heartbeat = setInterval(() => {
-    for (const ws of wss.clients) {
-      if (alive.get(ws) === false) {
-        ws.terminate();
-        continue;
-      }
-      alive.set(ws, false);
-      ws.ping();
-    }
-  }, HEARTBEAT_MS);
+    } };
+  }
 
   // ---- 固定步长的主循环 ----
 
-  const startedAt = performance.now();
+  let startedAt: number;
   let tickIndex = 0;
   let loopTimer: NodeJS.Timeout | undefined;
 
@@ -833,7 +794,6 @@ async function main(): Promise<void> {
     for (const timer of chestRecoveryTimers.values()) clearTimeout(timer);
     clearTimeout(saveTimer);
     clearInterval(statsTimer);
-    clearInterval(heartbeat);
     clearInterval(autosaveTimer);
     clearInterval(accountStatusTimer);
     gcObserver.disconnect();
@@ -841,8 +801,8 @@ async function main(): Promise<void> {
 
     // 先把所有人的位置、血量和背包记下来，再断开连接、写库。
     for (const player of [...online.values()]) removeFromWorld(player);
-    for (const ws of wss.clients) ws.close(1001, 'server shutting down');
-    wss.close();
+    direct?.close();
+    gateway?.close();
     adminServer?.close();
     httpServer.close();
 
@@ -871,7 +831,7 @@ async function main(): Promise<void> {
     process.exit(1);
   };
   httpServer.on('error', onListenError);
-  wss.on('error', onListenError);
+  direct?.wss.on('error', onListenError);
   if (config.adminSocket) {
     adminServer = await listenAdminNotices(config.adminSocket, text => {
       const recipients = world.announceSystem(text);
@@ -880,10 +840,21 @@ async function main(): Promise<void> {
     });
     adminServer.on('error', err => console.error(`[admin] 公告接口异常：${errorText(err)}`));
   }
-  httpServer.listen({ port: config.port, host: config.host }, () => {
+  httpServer.listen({ port: config.port, host: config.host }, async () => {
+    if (gateway) {
+      try { await gateway.listen(); }
+      catch (err) {
+        if (shuttingDown) return;
+        console.error(`[网关] 启动失败：${errorText(err)}`);
+        process.exit(1);
+      }
+    }
+    if (shuttingDown) return;
+    // 监听就绪后才开始计模拟步，加载线程期间尚未接入游戏。
+    startedAt = performance.now();
     const host = config.host?.includes(':') ? `[${config.host}]` : (config.host ?? 'localhost');
     console.log(
-      `[server] listening on http://${host}:${config.port} (WebSocket path ${WS_PATH}), ` +
+      `[server] listening on http://${host}:${config.port} (WebSocket path ${gateway ? `ws://127.0.0.1:${config.gatewayPort}` : ''}${WS_PATH}), ` +
         `map seed ${config.mapSeed}, ${monsters} monsters${boss ? ' + world boss' : ''}` +
         (staticFiles ? `, serving client from ${config.staticDir}` : ''),
     );

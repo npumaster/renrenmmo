@@ -1,5 +1,6 @@
 import { AOI_CELL_SIZE, MAX_VISIBLE_PLAYERS, snapshotByteLength, writeSnapshot } from '@mmo/shared';
 import type { SnapEntity, SnapshotFrame } from '@mmo/shared';
+import { ROSTER_STRIDE } from './syncFrame';
 
 export interface SyncActor {
   snap: SnapEntity;
@@ -9,12 +10,37 @@ export interface SyncActor {
   refresh?: boolean;
   viewer?: { revision: number; base: number; stable?: boolean; fullMonsters?: boolean; target: number; attacker: number; duel?: number };
 }
-export interface SyncInput { seq: number; time: number; cols: number; actors: SyncActor[] }
+export interface SyncInput {
+  seq: number;
+  time: number;
+  cols: number;
+  actors: SyncActor[];
+  /** 与本次采样的观察者版本一起发布，不能把玩家对象或其可变 Set 交给线程。 */
+  readonly rosters?: ArrayLike<number>;
+}
 interface Recipient {
   id: number; revision: number; offset: number; length: number; playerBytes: number;
   first: number; count: number; keep: boolean; canPreserve: boolean;
+  /** 在选中名单后追加的差分长度。0 表示可靠名单无变化，省略表示未计算。 */
+  changeSize?: number;
 }
 export interface SyncBatch { seq: number; time: number; recipients: Recipient[]; ids: Uint32Array; bytes: Uint8Array }
+
+const EMPTY = new Uint32Array(0);
+const UNCHANGED = { enter: EMPTY, offsets: EMPTY, leave: EMPTY };
+
+/** 差集随 ids 一次转移。版本失效时连子视图也不创建，避免主线程反序列化整批过期数组。 */
+export function readViewChanges(ids: Uint32Array, r: Recipient) {
+  if (r.changeSize === undefined) return;
+  if (!r.changeSize) return UNCHANGED;
+  const first = r.first + r.count, end = first + r.changeSize;
+  const enter = first + 1 + ids[first], offsets = (enter + end) / 2;
+  return {
+    leave: ids.subarray(first + 1, enter),
+    enter: ids.subarray(enter, offsets),
+    offsets: ids.subarray(offsets, end),
+  };
+}
 
 const distance2 = (a: SnapEntity, x: number, z: number) => (a[1] - x) ** 2 + (a[2] - z) ** 2;
 const MICRO = AOI_CELL_SIZE / 8;
@@ -28,9 +54,37 @@ interface Candidate {
   changed: boolean;
   knownBy: number;
   includedBy: number;
+  selectedBy: number;
+  visibleBy: number;
+  offset: number;
   score: number;
 }
-interface View { members: number[]; frame: SnapshotFrame }
+interface View { members: number[]; frame: SnapshotFrame; changes?: Uint32Array }
+
+/** 排名基线不一定等于已经可靠投递的名单。按后者算差集，不能把上一次选中视为客户端已知。 */
+function prepareViewChanges(rosters: ArrayLike<number>, row: number, id: number, selected: Candidate[],
+  byId: ReadonlyMap<number, Candidate>, view: View): number | undefined {
+  const first = row * ROSTER_STRIDE, size = rosters[first];
+  if (first + ROSTER_STRIDE > rosters.length || size > MAX_VISIBLE_PLAYERS) return;
+  // [离场数, ...离场编号, ...进场编号, ...帧内偏移]。偏移 0 表示本次增量没有这条记录。
+  const out = view.changes ??= new Uint32Array(1 + 3 * MAX_VISIBLE_PLAYERS);
+  let left = 0;
+  for (let i = first + 1; i <= first + size; i++) {
+    const other = rosters[i], actor = byId.get(other);
+    if (actor?.selectedBy === id) actor.visibleBy = id;
+    else out[++left] = other;
+  }
+  if (!left && size === selected.length) return 0;
+  out[0] = left;
+  const added = selected.length - (size - left);
+  let next = 1 + left;
+  for (const actor of selected) if (actor.visibleBy !== id) {
+    out[next] = actor.snap[0];
+    out[next + added] = actor.offset;
+    next++;
+  }
+  return next + added;
+}
 
 const compare = (a: Candidate, b: Candidate) => a.score - b.score || a.snap[0] - b.snap[0];
 
@@ -73,12 +127,13 @@ export class SnapshotPlanner {
   private views = new Map<number, View>();
   private seq = 0;
 
-  build({ seq, time, cols, actors }: SyncInput): SyncBatch {
+  build({ seq, time, cols, actors, rosters }: SyncInput): SyncBatch {
     const cells = new Map<number, Candidate[]>(), byId = new Map<number, Candidate>();
     for (const actor of actors) {
       const s = actor.snap, id = s[0], old = this.prev.get(id)?.snap;
       const changed = actor.refresh || snapshotChanged(old, s);
-      const candidate = { snap: s, cell: actor.cell, player: actor.player, changed, knownBy: 0, includedBy: 0, score: 0 };
+      const candidate = { snap: s, cell: actor.cell, player: actor.player, changed, knownBy: 0, includedBy: 0,
+        selectedBy: 0, visibleBy: 0, offset: 0, score: 0 };
       byId.set(id, candidate);
       let cell = cells.get(actor.cell);
       if (!cell) cells.set(actor.cell, cell = []);
@@ -89,7 +144,8 @@ export class SnapshotPlanner {
     const selected: Candidate[] = [], prior: Candidate[] = [], ranked: Candidate[] = [];
     const recipients: Recipient[] = [];
     let offset = 0, idCount = 0;
-    for (const { snap: self, cell, viewer } of actors) {
+    for (let row = 0; row < actors.length; row++) {
+      const { snap: self, cell, viewer } = actors[row];
       if (!viewer) continue;
       const [id, x, z] = self;
       let near = neighborhoods.get(cell);
@@ -165,7 +221,12 @@ export class SnapshotPlanner {
         const a = selected[i], known = a.knownBy === id;
         members[i] = a.snap[0];
         if (!known) keep = false;
-        if (!base || a.changed || !known) entities[n++] = a.snap;
+        const send = !base || a.changed || !known;
+        if (rosters) {
+          a.selectedBy = id;
+          a.offset = send ? snapshotByteLength(n) : 0;
+        }
+        if (send) entities[n++] = a.snap;
       }
       members.length = selected.length;
       const playerBytes = snapshotByteLength(n);
@@ -173,11 +234,13 @@ export class SnapshotPlanner {
       entities.length = n;
       views.set(id, view);
       const length = snapshotByteLength(n), count = keep ? 0 : members.length;
+      const changeSize = rosters && !keep ? prepareViewChanges(rosters, row, id, selected, byId, view) : undefined;
       // 拥挤区重选可能漏掉仍可见的旧邻居，不能连续沿用不覆盖这些人的增量。
       recipients.push({ id, revision: viewer.revision, offset, length, playerBytes, first: idCount, count, keep,
+        changeSize,
         canPreserve: !!base && (keep || !crowded) });
       offset += length;
-      idCount += count;
+      idCount += count + (changeSize ?? 0);
     }
     this.views = views;
     this.prev = byId;
@@ -185,9 +248,10 @@ export class SnapshotPlanner {
     // 两块输出会被转移给主线程，不能跨帧复用；按实际长度一次分配、直接编码。
     const bytes = new Uint8Array(offset), output = new DataView(bytes.buffer), ids = new Uint32Array(idCount);
     for (const r of recipients) {
-      const { frame, members } = views.get(r.id)!;
+      const { frame, members, changes } = views.get(r.id)!;
       writeSnapshot(output, r.offset, frame);
       if (!r.keep) ids.set(members, r.first);
+      if (r.changeSize) ids.set(changes!.subarray(0, r.changeSize), r.first + r.count);
     }
     return { seq, time, recipients, bytes, ids };
   }

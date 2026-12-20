@@ -54,6 +54,7 @@ const { values } = parseArgs({
     count: { type: 'string', default: '200' },
     duration: { type: 'string', default: '30' },
     url: { type: 'string', default: `ws://localhost:${SERVER_PORT}${WS_PATH}` },
+    'gateway-port': { type: 'string' },
     password: { type: 'string', default: process.env.BENCH_PASSWORD || 'local-bots-only' },
     prefix: { type: 'string', default: '机器人' },
     offset: { type: 'string', default: '0' },
@@ -74,7 +75,16 @@ const OFFSET = Number(values.offset), SCENARIO = values.scenario;
 if (!Number.isInteger(COUNT) || COUNT < 1 || COUNT > 1000 || !Number.isSafeInteger(OFFSET) || OFFSET < 0 ||
     !['mixed', 'village', 'battle'].includes(SCENARIO)) throw new Error('人数范围 1–1000，场景可选 mixed、village、battle。');
 const DURATION_S = Math.max(0, Number(values.duration) || 0);
-const URL_WS = values.url;
+const socketUrl = new URL(values.url);
+if (values['gateway-port'] !== undefined) {
+  const port = Number(values['gateway-port']);
+  if (socketUrl.hostname !== '127.0.0.1' || socketUrl.protocol !== 'ws:' || socketUrl.port === '5173' ||
+      !Number.isInteger(port) || port < 1024 || port > 65535 || port === 5173 || port === Number(socketUrl.port)) {
+    throw new Error('网关测试仅限本机独立开发端口');
+  }
+  socketUrl.port = String(port);
+}
+const URL_WS = socketUrl.href;
 const PASSWORD = values.password;
 if (PASSWORD === 'local-bots-only' && !['localhost', '127.0.0.1', '[::1]'].includes(new URL(URL_WS).hostname)) {
   throw new Error('默认测试密码只用于本机。');
@@ -116,9 +126,9 @@ const SHOP_EVERY_MS = 500;
 /** 同时进行的登录请求数。服务端算密码哈希比较慢，开太多只会排队。 */
 const LOGIN_CONCURRENCY = 8;
 
-/** 和 WebSocket 地址同一个主机上的 HTTP 接口地址。 */
+/** 注册和注销始终使用原服务端口，不发给独立网关。 */
 function httpUrl(path: string): URL {
-  const url = new URL(URL_WS);
+  const url = new URL(values.url);
   url.protocol = url.protocol === 'wss:' ? 'https:' : 'http:';
   url.pathname = path;
   return url;

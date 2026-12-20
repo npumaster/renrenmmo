@@ -1,4 +1,35 @@
+import { MAX_VISIBLE_PLAYERS } from '@mmo/shared';
 import type { SyncActor, SyncInput } from './snapshots';
+
+// 行号与 actors 一致，只有属于当前分片的观察者可读。首项是长度，其后保持可靠名单顺序。
+export const ROSTER_STRIDE = MAX_VISIBLE_PLAYERS + 1;
+
+/** 每个交错组独占一份，沿用组内全部投递结束才复用的约束。只重写换人或版本改变的行。 */
+export class RosterBuffer {
+  private rows = new Uint32Array(new SharedArrayBuffer(0));
+  private owners = new Uint32Array(0);
+  private revisions = new Float64Array(0);
+
+  begin(players: number): Uint32Array {
+    if (players > this.owners.length) {
+      const capacity = Math.max(players, this.owners.length * 2);
+      this.owners = new Uint32Array(capacity);
+      this.revisions = new Float64Array(capacity);
+      this.rows = new Uint32Array(new SharedArrayBuffer(capacity * ROSTER_STRIDE * Uint32Array.BYTES_PER_ELEMENT));
+    }
+    return this.rows.subarray(0, players * ROSTER_STRIDE);
+  }
+
+  write(row: number, id: number, revision: number, visible: ReadonlySet<number>): void {
+    if (this.owners[row] === id && this.revisions[row] === revision) return;
+    if (visible.size > MAX_VISIBLE_PLAYERS || row >= this.owners.length) throw new Error('玩家名单超出共享帧容量');
+    let at = row * ROSTER_STRIDE;
+    this.rows[at++] = visible.size;
+    for (const other of visible) this.rows[at++] = other;
+    this.owners[row] = id;
+    this.revisions[row] = revision;
+  }
+}
 
 /** 一帧只有一个写者。所有分片返回（或退出）后才允许复用，线程之间不共享增量基线。 */
 export type PackedFrame = Omit<SyncInput, 'actors'> & { rows: Float64Array };
@@ -9,7 +40,7 @@ const PLAYER = 1, REFRESH = 2;
 export class FrameBuffer {
   private buffer = new SharedArrayBuffer(0);
 
-  pack({ seq, time, cols, actors }: SyncInput): PackedFrame {
+  pack({ seq, time, cols, actors, rosters }: SyncInput): PackedFrame {
     const length = STRIDE * actors.length;
     const size = length * Float64Array.BYTES_PER_ELEMENT;
     if (this.buffer.byteLength < size) this.buffer = new SharedArrayBuffer(Math.max(size, this.buffer.byteLength * 2));
@@ -30,12 +61,12 @@ export class FrameBuffer {
       }
       i += STRIDE;
     }
-    return { seq, time, cols, rows };
+    return { seq, time, cols, rows, rosters };
   }
 }
 
 /** 每个观察者固定归属一个线程。邻居即使属于其他分片，也必须在本帧的空间索引里。 */
-export function unpackFrame({ seq, time, cols, rows }: PackedFrame, shard: number, count: number, stride = 1): SyncInput {
+export function unpackFrame({ seq, time, cols, rows, rosters }: PackedFrame, shard: number, count: number, stride = 1): SyncInput {
   const actors: SyncActor[] = [];
   for (let i = 0; i < rows.length; i += STRIDE) {
     const id = rows[i];
@@ -52,5 +83,5 @@ export function unpackFrame({ seq, time, cols, rows }: PackedFrame, shard: numbe
     }
     actors.push(actor);
   }
-  return { seq, time, cols, actors };
+  return { seq, time, cols, actors, rosters };
 }
