@@ -17,18 +17,27 @@ describe('容量测试档位', () => {
 });
 
 describe('容量测试场景验收', () => {
+  const syncWait = { count: 100, p95: 130, p99: 180 };
+
+  it('3000 人档同步等待 P95 最多 130 毫秒，缺失或没有样本也不通过', () => {
+    expect(meetsSnapshotGoal(3000, 9, syncWait)).toBe(true);
+    expect(meetsSnapshotGoal(3000, 10, { ...syncWait, p95: 131 })).toBe(false);
+    expect(meetsSnapshotGoal(3000, 10, { count: 0, p95: 0, p99: 0 })).toBe(false);
+    expect(meetsSnapshotGoal(3000, 10, undefined)).toBe(false);
+  });
+
   it('3000 人每人每秒实收至少 9 帧，60 秒少一帧即使显示 9.00 也不通过', () => {
     const required = 3000 * 60 * 9;
     const short = (required - 1) / 60 / 3000;
     expect(short.toFixed(2)).toBe('9.00');
-    expect(meetsSnapshotGoal(3000, short)).toBe(false);
-    expect(meetsSnapshotGoal(3000, required / 60 / 3000)).toBe(true);
-    expect(meetsSnapshotGoal(3000, 10)).toBe(true);
-    expect(meetsSnapshotGoal(3000, NaN)).toBe(false);
+    expect(meetsSnapshotGoal(3000, short, syncWait)).toBe(false);
+    expect(meetsSnapshotGoal(3000, required / 60 / 3000, syncWait)).toBe(true);
+    expect(meetsSnapshotGoal(3000, 10, syncWait)).toBe(true);
+    expect(meetsSnapshotGoal(3000, NaN, syncWait)).toBe(false);
   });
 
   it.each([2000, 2999, 3001, 3500])('常规验收中 %i 人档沿用原有快照要求', count => {
-    expect(meetsSnapshotGoal(count, 8.8)).toBe(true);
+    expect(meetsSnapshotGoal(count, 8.8, { ...syncWait, p95: 150 })).toBe(true);
   });
 
   it.each([

@@ -5,9 +5,11 @@ export function meetsTickGoal({ tickP95, tickP99 }: { tickP95: number; tickP99: 
   return tickP95 <= 30 && tickP99 <= 40;
 }
 
-/** 常规验收只在 3000 人档检查人均实收。必须在报告取整前判定。 */
-export function meetsSnapshotGoal(count: number, receivedHz: number): boolean {
-  return count !== 3000 || (Number.isFinite(receivedHz) && receivedHz >= 9);
+/** 常规验收只在 3000 人档同时检查实收和同步等待。实收须在报告取整前判定。 */
+export function meetsSnapshotGoal(count: number, receivedHz: number, syncWait: Summary | undefined): boolean {
+  if (count !== 3000) return true;
+  return Number.isFinite(receivedHz) && receivedHz >= 9 &&
+    syncWait !== undefined && syncWait.count > 0 && syncWait.p95 <= 130;
 }
 
 export function capacityLadder(limit: number): number[] {

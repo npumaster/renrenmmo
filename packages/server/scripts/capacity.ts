@@ -256,7 +256,7 @@ async function stage(count: number, seconds: number, scenario: string): Promise<
       pistolShots: sum('pistolShots'), reloadsCompleted: sum('reloadsCompleted'),
       peakOthers: Math.max(...results.map(r => r.maxOtherPlayers)) };
     const ok = result.seconds >= seconds && result.online === count && meetsTickGoal(result) &&
-      meetsSnapshotGoal(count, snapshotRate) &&
+      meetsSnapshotGoal(count, snapshotRate, stagesMs.syncWait) &&
       (!gateway || (networkWorker?.online === true && networkWorker.batches > 0 && !networkWorker.rejected &&
         !networkWorker.overloadCloses && !networkWorker.restarts)) &&
       result.moveP95 <= 150 && result.skipped === 0 && result.unknown === 0 && result.brokenFrames === 0 &&
