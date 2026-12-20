@@ -236,6 +236,23 @@ describe('怪物掉落', () => {
 });
 
 describe('拾取', () => {
+  it('跨格等距时仍按永久角色编号分配，地图边缘过期和持久化掉落清理后没有残留候选格', () => {
+    const w = new World(emptyMap(256));
+    const joinAt = (characterId: number, x: number) => w.join('旅人', new FakeConn(), 0, { x, z: 64 }, 100, {}, null,
+      { characterId, faction: 'stonewatch', appearance: defaultAppearance('male') });
+    const first = joinAt(9, 63.5), second = joinAt(5, 64.5);
+    w.spawnDrop('gold', 2, 64, 64, 0);
+    w.spawnDrop('gold', 1, .5, .5, 0);
+    w.restoreLoot({ key: '边缘', item: 'gold', count: 1, ownerId: 9, x: 255, z: 255, settledAt: 0 });
+    w.tick(DROP_PICKUP_DELAY_MS + TICK_MS);
+    expect(w.getPlayer(first)!.items).toEqual({});
+    expect(w.getPlayer(second)!.items).toEqual({ gold: 2 });
+    expect(w['pickupCells'].size).toBe(2);
+    w.tick(DROP_LIFETIME_MS + TICK_MS);
+    expect(w.dropCount).toBe(0);
+    expect(w['pickupCells'].size).toBe(0);
+  });
+
   function setup(blockedCells: [number, number][] = []) {
     const map = emptyMap(256);
     for (const [cx, cz] of blockedCells) map.blocked[cz * 256 + cx] = 1;

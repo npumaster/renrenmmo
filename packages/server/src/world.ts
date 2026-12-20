@@ -84,6 +84,7 @@ import {
   Pathfinder,
   PICKUP_RADIUS,
   pickupRadiusFor,
+  SCAVENGER_PICKUP_BONUS,
   creditScavengerPickup,
   SCAVENGER_ITEMS,
   SCAVENGER_REWARD_GOLD,
@@ -396,6 +397,8 @@ export class World {
   private readonly craftRequests = new WeakMap<Connection, number>();
   private readonly equipRequests = new WeakMap<Connection, { last: number; confirmed?: number }>();
   private readonly dropGrid: DropGrid;
+  /** 最大拾取范围覆盖到的玩家格子和重叠的掉落堆数。 */
+  private readonly pickupCells = new Map<number, number>();
   readonly storySites: readonly StorySite[];
   private readonly ai: MonsterAi;
   private readonly lootRandom: () => number;
@@ -2639,6 +2642,7 @@ export class World {
     if (drop.persistent) this.persistentDrops.add(drop);
     else this.drops.set(drop.id, drop);
     this.dropGrid.add(drop, this.clock);
+    this.trackPickupCells(drop, 1);
     this.entities.set(drop.id, drop);
     this.stats.dropped++;
     this.view.addToView(drop);
@@ -4634,6 +4638,22 @@ export class World {
     else confirm(String(this.nextId), now);
   }
 
+  /** 掉落不移动。只在出现或消失时登记可能够得着它的格子，含边界外侧的套装玩家。 */
+  private trackPickupCells(drop: Drop, delta: 1 | -1): void {
+    const range = PICKUP_RADIUS + SCAVENGER_PICKUP_BONUS;
+    const first = this.aoi.cellAt(drop.x - range, drop.z - range);
+    const last = this.aoi.cellAt(drop.x + range, drop.z + range);
+    const cols = this.aoi.cols;
+    const width = last % cols - first % cols;
+    for (let row = first; row <= last; row += cols) {
+      for (let c = row; c <= row + width; c++) {
+        const count = (this.pickupCells.get(c) ?? 0) + delta;
+        if (count > 0) this.pickupCells.set(c, count);
+        else this.pickupCells.delete(c);
+      }
+    }
+  }
+
   /**
    * 先算出这个 tick 里每堆掉落最近的合法拾取者。
    * 自由拾取时几只手同时够得着很常见，按玩家遍历顺序决定会让先进场的人一直占便宜。
@@ -4643,8 +4663,16 @@ export class World {
     this.nearestPickerDist.clear();
     this.plannedPickers.clear();
     this.pickPlanAt = now;
-    if (this.dropCount === 0) return;
-    for (const p of this.players.values()) {
+    // 只缩小候选范围。使用完整玩家索引，仍按个人半径、归属、视线和距离判定。
+    for (const cell of this.pickupCells.keys()) {
+      const players = this.view.playersIn(cell);
+      if (players?.size) this.planCellPickUps(players, now);
+    }
+    for (const picker of this.nearestPickers.values()) this.plannedPickers.add(picker);
+  }
+
+  private planCellPickUps(players: ReadonlySet<Player>, now: number): void {
+    for (const p of players) {
       if (p.dead || p.disconnectedUntil !== null || p.motion || p.lootWrites !== 0) continue;
       let radius = this.pickupRadii.get(p.publishedEquipment);
       if (radius === undefined) {
@@ -4662,7 +4690,6 @@ export class World {
         }
       }
     }
-    for (const picker of this.nearestPickers.values()) this.plannedPickers.add(picker);
   }
 
   /** 这堆掉落现在能不能被 p 捡起来，不含“是不是离得最近的人”。 */
@@ -4772,6 +4799,7 @@ export class World {
     this.drops.delete(drop.id);
     this.persistentDrops.delete(drop);
     this.dropGrid.remove(drop);
+    this.trackPickupCells(drop, -1);
     this.entities.delete(drop.id);
   }
 

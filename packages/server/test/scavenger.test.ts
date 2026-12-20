@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   DROP_PICKUP_DELAY_MS,
   PICKUP_RADIUS,
@@ -44,6 +44,25 @@ function join(world: World, gear: Equipment) {
 }
 
 describe('拾荒者套装效果', () => {
+  it('跨格角拾取时涵盖最大套装范围，重叠的堆分别移除，空格跳过查询', () => {
+    const world = new World(emptyMap(256)), sim = new Sim(world);
+    const { id } = join(world, SCAVENGER);
+    const player = world['players'].get(id)!;
+    player.x = player.z = 30.5;
+    world['view'].afterMove(player);
+    world.join('远处', { send() {} }, 0, { x: 180, z: 180 });
+    const query = vi.spyOn(world['dropGrid'], 'near');
+    world.spawnDrop('gold', 5, 32.5, 32.5, 0);
+    world.spawnDrop('gold', 2, 32.6, 32.6, 200);
+    sim.runMs(DROP_PICKUP_DELAY_MS + 50);
+    expect(world.getPlayer(id)!.items).toEqual({ gold: 5 });
+    expect(world['pickupCells'].size).toBe(4);
+    sim.runMs(200);
+    expect(world.getPlayer(id)!.items).toEqual({ gold: 7 });
+    expect(world['pickupCells'].size).toBe(0);
+    expect(query.mock.calls.every(([x, z]) => x === 30.5 && z === 30.5)).toBe(true);
+  });
+
   it('3 件把 2 米外的掉落吸进背包，没穿套装时捡不到', () => {
     const world = new World(emptyMap(256));
     const sim = new Sim(world);
