@@ -12,14 +12,17 @@ export class ReplicationService {
   readonly syncDelivery = new Durations();
   readonly syncStats = { busyFrames: 0, coalescedFrames: 0, repairedFrames: 0, sentRepairedFrames: 0, monsterRepairs: 0, peakOthers: 0,
     preparedViews: 0, appliedViews: 0, patchedEntries: 0, pendingRepairs: 0, unconfirmedBases: 0, earlyConfirmed: 0,
+    gatewayCatchups: 0, unpostedSnapshots: 0,
     revisionRepairs: 0, partialRepairs: 0, membershipRepairs: 0, invalidAdditions: 0, pinnedRepairs: 0,
     revisionCauses: { reconnect: 0, respawn: 0, crossCell: 0, keyframe: 0, mixed: 0, incoming: 0 } };
 
   constructor(private readonly players: ReadonlyMap<number, Player>, private readonly entities: ReadonlyMap<number, Entity>,
     private readonly view: VisibilityManager, private readonly clock: () => number, private readonly profile?: WorldProfile) {}
 
-  deliver(batch: SyncBatch, refresh: Set<number>, sampled?: ReadonlyMap<number, SnapEntity>): void {
+  /** 返回本片是否使用过异步网关，供组内最后一片决定补采时机。 */
+  deliver(batch: SyncBatch, refresh: Set<number>, sampled?: ReadonlyMap<number, SnapEntity>): boolean {
     const started = performance.now();
+    let asyncDelivery = false;
     const current = new Map<number, SnapEntity>(), monsters = new Map<number, SnapEntity[]>();
     const tails = new Map<number, Uint8Array>();
     const read = (id: number) => {
@@ -182,6 +185,7 @@ export class ReplicationService {
       const revision = partial ? -1 : p.viewRevision;
       const seq = stale ? 0 : batch.seq;
       if (p.conn.sendSnapshotAsync) {
+        asyncDelivery = true;
         const conn = p.conn, time = batch.time;
         p.lastFrame = 0;
         if (stale) this.syncStats.pendingRepairs++;
@@ -209,6 +213,7 @@ export class ReplicationService {
       this.confirm(p, seq, revision, batch.time);
     }
     this.syncDelivery.add(performance.now() - started);
+    return asyncDelivery;
   }
 
   private confirm(p: Player, seq: number, revision: number, time: number): void {

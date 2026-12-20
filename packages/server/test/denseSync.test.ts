@@ -50,6 +50,34 @@ function delayedWorld(workerViews = true) {
 }
 
 describe('单世界同步', () => {
+  it.each(['常规采样', '关服', '分片失败', '正常补采'])('双组网关补采遇到%s时不会重用旧任务', async reason => {
+    const times: number[][] = [[], []], releases: (() => void)[] = [];
+    const lane = (phase: number): NonNullable<WorldCompute['sync']> => {
+      const planner = new SnapshotPlanner();
+      return { status: 'idle', run(input, done) {
+        times[phase].push(input.time);
+        const out = planner.build(input);
+        releases[phase] = () => {
+          done(out, true);
+          done(reason === '分片失败' ? null : { ...out, recipients: [] });
+        };
+      } };
+    };
+    const w = new World(emptyMap(), Math.random, undefined,
+      { hasPaths: false, pathCapacity: 0, submit() {}, sync: lane(0), syncAlt: lane(1) });
+    for (let i = 0; i < 2; i++) w.join('旅人', {
+      send() {}, sendSnapshotAsync(_bytes, done) { queueMicrotask(() => done(true)); },
+    }, 0, { x: 70, z: 70 });
+    for (let t = 50; t <= 250; t += 50) w.tick(t);
+    releases[1](); releases[0]();
+    if (reason === '常规采样') { w.tick(300); w.tick(350); }
+    if (reason === '关服') w.stopReplication();
+    await new Promise(resolve => setImmediate(resolve));
+    expect(times).toEqual(reason === '关服' || reason === '分片失败' ? [[100], [50]] :
+      reason === '常规采样' ? [[100, 300], [50, 350]] : [[100, 250], [50, 250]]);
+    expect(w.syncStats.gatewayCatchups).toBe(reason === '正常补采' ? 2 : 0);
+  });
+
   it('提前读取已写入的完整修复不建立增量基线，正式回执才结算一次跨窗口修复', () => {
     const { w, release } = delayedWorld();
     const frames: SnapshotFrame[] = [], acks: ((sent: boolean) => void)[] = [];

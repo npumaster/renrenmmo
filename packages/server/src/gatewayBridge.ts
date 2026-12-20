@@ -163,6 +163,7 @@ export class GatewayBridge {
       close,
       conn: {
         canSend: () => peer.open,
+        snapshotPendingPost: complete => this.current?.callbacks[peer.snapshotSlot] === complete,
         snapshotWritten: this.earlyAck ? complete => {
           const batch = peer.latest;
           return !!(peer.open && batch?.written && batch.callbacks[peer.snapshotSlot] === complete &&
@@ -203,10 +204,8 @@ export class GatewayBridge {
           if (!receipt.callbacks.length) queueMicrotask(() => {
             if (this.current === receipt && !this.stopped) this.flush();
           });
-          if (this.earlyAck) {
-            peer.latest = receipt;
-            peer.snapshotSlot = receipt.callbacks.length;
-          }
+          if (this.earlyAck) peer.latest = receipt;
+          peer.snapshotSlot = receipt.callbacks.length;
           receipt.callbacks.push(complete);
           this.frames.push(bytes);
           this.frameSize += bytes.length;

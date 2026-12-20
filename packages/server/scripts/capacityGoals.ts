@@ -62,6 +62,7 @@ export interface Sample {
   sync: { repairedFrames: number; sentRepairedFrames?: number; partialRepairs?: number; revisionRepairs?: number;
     preparedViews?: number; appliedViews?: number; patchedEntries?: number;
     pendingRepairs?: number; unconfirmedBases?: number; earlyConfirmed?: number;
+    gatewayCatchups?: number; unpostedSnapshots?: number;
     membershipRepairs?: number; invalidAdditions?: number; pinnedRepairs?: number; revisionCauses?: Record<string, number> };
   profile?: Record<string, { calls: number; count: number; ms: number }>;
 }
@@ -108,6 +109,8 @@ export function capacityDiagnostics(start: Sample, end: Sample) {
     pendingRepairChange: delta(start.sync.pendingRepairs, end.sync.pendingRepairs),
     unconfirmedBases: delta(start.sync.unconfirmedBases, end.sync.unconfirmedBases),
     earlyConfirmed: delta(start.sync.earlyConfirmed, end.sync.earlyConfirmed),
+    gatewayCatchups: delta(start.sync.gatewayCatchups, end.sync.gatewayCatchups),
+    unpostedSnapshots: delta(start.sync.unpostedSnapshots, end.sync.unpostedSnapshots),
     preparedViews: delta(start.sync.preparedViews, end.sync.preparedViews),
     appliedViews: delta(start.sync.appliedViews, end.sync.appliedViews),
     patchedEntries: delta(start.sync.patchedEntries, end.sync.patchedEntries),

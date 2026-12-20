@@ -122,10 +122,13 @@ describe('稳态诊断', () => {
   });
 
   it('按实际确认计算跨稳态边界的网关修复，不把尚未确认的基线算作成功', () => {
-    const before = { ...start, sync: { ...start.sync, pendingRepairs: 3, unconfirmedBases: 4, earlyConfirmed: 8 } };
-    const after = { ...end, sync: { ...end.sync, sentRepairedFrames: 45, pendingRepairs: 1, unconfirmedBases: 6, earlyConfirmed: 15 } };
+    const before = { ...start, sync: { ...start.sync, pendingRepairs: 3, unconfirmedBases: 4, earlyConfirmed: 8,
+      gatewayCatchups: 2, unpostedSnapshots: 1 } };
+    const after = { ...end, sync: { ...end.sync, sentRepairedFrames: 45, pendingRepairs: 1, unconfirmedBases: 6, earlyConfirmed: 15,
+      gatewayCatchups: 6, unpostedSnapshots: 3 } };
     expect(capacityDiagnostics(before, after)).toMatchObject({
       repairedFrames: 3, sentRepairedFrames: 5, pendingRepairChange: -2, unconfirmedBases: 2, earlyConfirmed: 7, fullRepairRatio: .05,
+      gatewayCatchups: 4, unpostedSnapshots: 2,
     });
     expect(capacityDiagnostics(before, { ...after, sync: { ...after.sync, pendingRepairs: 2 } }).fullRepairRatio).toBeNull();
   });

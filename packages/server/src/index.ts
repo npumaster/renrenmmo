@@ -841,6 +841,7 @@ async function main(): Promise<void> {
     clearInterval(autosaveTimer);
     clearInterval(accountStatusTimer);
     gcObserver.disconnect();
+    world.stopReplication();
     compute.close();
 
     // 先把所有人的位置、血量和背包记下来，再断开连接、写库。

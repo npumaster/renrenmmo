@@ -20,6 +20,8 @@ export interface Connection {
   sendSnapshotAsync?(frame: Uint8Array, complete: (sent: boolean) => void): void;
   /** 只读指定投递的写入结果，不等待、不提前释放批次额度。 */
   snapshotWritten?(complete: (sent: boolean) => void): boolean;
+  /** 这次投递是否仍在主线程组批，尚未交给网关。 */
+  snapshotPendingPost?(complete: (sent: boolean) => void): boolean;
   send(msg: ServerMsg): void;
 }
 

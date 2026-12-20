@@ -9,6 +9,8 @@ import { GatewayBridge, GatewayMetrics, type ToGateway } from '../src/gatewayBri
 import type { Peer } from '../src/socketEndpoint';
 import { WorldProfile } from '../src/metrics';
 import { World } from '../src/world';
+import type { WorldCompute } from '../src/compute';
+import { SnapshotPlanner } from '../src/snapshots';
 
 const totals = () => ({ bytes: 0, sentSnapshots: 0, skippedSnapshots: 0, slowDisconnects: 0, controlMessages: 0, controlWrites: 0 });
 const turn = () => new Promise<void>(resolve => setImmediate(resolve));
@@ -25,6 +27,44 @@ function channel(earlyAck = false) {
 }
 
 describe('独立网关', () => {
+  it.each([true, false])('积压先提交快照再补采，网关立即写入 %s，未写入的不能提前确认', async written => {
+    const planner = new SnapshotPlanner(), releases: (() => void)[] = [], frames: number[] = [];
+    const posts: Extract<ToGateway, { type: 'write' }>[] = [], metrics = new GatewayMetrics();
+    const workers: WorldCompute = { hasPaths: false, pathCapacity: 0, submit() {}, sync: {
+      status: 'idle', run(input, done) {
+        if (input.seq === 2) expect(posts).toHaveLength(1);
+        const batch = planner.build(input);
+        frames.push(batch.recipients.filter(r => decodeSnapshot(batch.bytes.subarray(r.offset, r.offset + r.length))!.base).length);
+        releases.push(() => done(batch));
+      },
+    } };
+    const w = new World(emptyMap(256), () => .5, undefined, workers);
+    const bridge = new GatewayBridge(peer => {
+      w.join('行者', peer.conn, 0, { x: 100, z: 100 });
+      return { message() {}, closed() {} };
+    }, post => {
+      if (post.type !== 'write' || !post.snapshots) return;
+      posts.push(post);
+      if (written) for (let i = 0; i < post.snapshots; i++) Atomics.store(post.written!, i, 1);
+    }, totals(), metrics, undefined, true);
+    bridge.receive({ type: 'inputs', events: Array.from({ length: 32 }, (_, id) => ({ id, event: 'open' })) });
+    await turn();
+    for (let t = 50; t <= 200; t += 50) w.tick(t);
+    releases[0](); releases[0]();
+    expect(frames).toEqual([0]);
+    await turn();
+    expect(frames).toEqual([0, written ? 30 : 0]);
+    expect(w.syncStats).toMatchObject({ gatewayCatchups: 1, unpostedSnapshots: 0,
+      earlyConfirmed: written ? 30 : 0, unconfirmedBases: written ? 0 : 32 });
+    const first = posts[0];
+    first.written!.fill(1);
+    bridge.receive({ type: 'ack', serial: first.serial, wire: totals() });
+    bridge.receive({ type: 'ack', serial: first.serial, wire: totals() });
+    releases[1]();
+    bridge.stop();
+    expect(metrics.counts.bytesInFlight).toBe(0);
+  });
+
   it.each([false, true])('同向续报和松键延迟到模拟步之后 %s，100 毫秒只走 0.60 米', delayed => {
     const world = new World(emptyMap(256)), stopped: number[] = [];
     const id = world.join('行者', { send(m) { if (m.t === 'moveStopped') stopped.push(m.x); } }, 0, { x:100, z:100 });
@@ -58,7 +98,10 @@ describe('独立网关', () => {
     shared.ids.push(11);
     a.conn.sendSnapshotAsync!(buffer.subarray(1, 3), doneA);
     b.conn.sendSnapshotAsync!(buffer.subarray(3), doneB);
+    expect(a.conn.snapshotPendingPost!(doneA)).toBe(true);
+    expect(a.conn.snapshotPendingPost!(doneB)).toBe(false);
     await turn();
+    expect(a.conn.snapshotPendingPost!(doneA)).toBe(false);
     const batch = posts.find(msg => msg.type === 'write')!;
     expect(batch.controls).toHaveLength(1);
     expect(JSON.parse(batch.controls[0].text)).toEqual({ t: 'leave', ids: [10] });

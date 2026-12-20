@@ -299,7 +299,7 @@ pnpm capacity --url ws://127.0.0.1:18080/ws --gateway-port 18081 --count 2000 --
 
 `--url` 保留原端口，`--gateway-port` 只改变 WebSocket 目的端口。对照组重启测试服时设 `WS_GATEWAY_PORT=0`，发压命令去掉 `--gateway-port`。`bots` 也支持同一参数。网关拒收、过载断开、重启或没有写入批次时本档不通过。页面和线上反代未改为分端口，不要在线上开启。详见[网关与合批](docs/NETWORK_BATCHING.md)。
 
-比较确认策略时保持网关端口不变，仅切换 `WS_GATEWAY_EARLY_ACK=0/1` 并重启测试服。核对 `gateway.earlyAck`、`earlyConfirmed` 和 `unconfirmedBases`，同时比较实收频率、同步等待、Tick、带宽和跳步。提前确认不是客户端收讫，不能当作额外发送量。结果见[单世界性能回归](docs/WORLD_PERFORMANCE.md)。
+比较确认策略时保持网关端口不变，仅切换 `WS_GATEWAY_EARLY_ACK=0/1` 并重启测试服。核对 `gateway.earlyAck`、`earlyConfirmed` 和 `unconfirmedBases`。网关忙时每组至多保留一次补采，按 `gatewayCatchups` 统计实际补采次数，`unpostedSnapshots` 应为零。同时比较实收频率、同步等待、Tick、带宽和跳步。提前确认不是客户端收讫，不能当作额外发送量。结果见[单世界性能回归](docs/WORLD_PERFORMANCE.md)。
 
 | 场景 | 运行方式与观察项 |
 | --- | --- |

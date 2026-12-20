@@ -15,7 +15,9 @@ export class SnapshotPublisher {
   private readonly syncGroups = Array.from({ length: 2 }, () => ({
     planner: new SnapshotPlanner(), seq: 0, pending: false, refresh: new Set<number>(),
     rosters: new RosterBuffer(), inFlight: false, reset: false,
+    catchup: undefined as NodeJS.Immediate | undefined,
   }));
+  private stopped = false;
   readonly syncWait = new Durations();
   private readonly deltaRepair = process.env.SYNC_DELTA_REPAIR === '1';
 
@@ -24,13 +26,28 @@ export class SnapshotPublisher {
     private readonly clock: () => number, private readonly syncCollect: Durations, private readonly compute?: WorldCompute) {}
 
   publish(now: number, tick: number): void {
+    if (this.stopped) return;
     const phase = tick % SNAPSHOT_EVERY_TICKS;
     if (phase === 0 || (phase === 1 && this.compute?.syncAlt)) this.sendSnapshots(now, phase);
   }
 
-  private sendSnapshots(now: number, phase: number): void {
-    if (!this.players.size) return;
+  close(): void {
+    this.stopped = true;
+    for (const group of this.syncGroups) {
+      clearImmediate(group.catchup);
+      group.catchup = undefined;
+      group.inFlight = group.pending = false;
+    }
+  }
+
+  private sendSnapshots(now: number, phase: number, catchup = false): void {
     const group = this.syncGroups[phase];
+    // 常规采样先到时直接接管。每组只允许一个待执行的补采任务。
+    if (group.catchup) {
+      clearImmediate(group.catchup);
+      group.catchup = undefined;
+    }
+    if (!this.players.size) return;
     const lane = phase ? this.compute?.syncAlt : this.compute?.sync;
     if (group.inFlight || lane?.status === 'busy') {
       this.replication.syncStats.busyFrames++;
@@ -38,6 +55,7 @@ export class SnapshotPublisher {
       group.pending = true;
       return;
     }
+    if (catchup) this.replication.syncStats.gatewayCatchups++;
     const started = performance.now();
     const actors: SyncActor[] = [];
     const sampled = lane?.status === 'idle' ? new Map<number, SnapEntity>() : undefined;
@@ -52,6 +70,7 @@ export class SnapshotPublisher {
       // 先按旧的重置原因校验写入。批次回执可能还在事件队列中，未写入时仍须发关键帧。
       const pending = p.pendingSnapshot;
       if (pending) {
+        if (catchup && p.conn.snapshotPendingPost?.(pending)) this.replication.syncStats.unpostedSnapshots++;
         const written = p.conn.snapshotWritten?.(pending);
         if (written) pending(true, true);
         else if (p.disconnectedUntil === null) this.replication.syncStats.unconfirmedBases++;
@@ -81,20 +100,27 @@ export class SnapshotPublisher {
     if (lane?.status === 'idle') {
       const submitted = performance.now();
       group.inFlight = true;
+      let asyncDelivery = false;
       lane.run(input, (batch, more) => {
         if (!group.inFlight || input.seq !== group.seq) return;
         this.syncWait.add(performance.now() - submitted);
         if (batch && batch.seq === input.seq && batch.time === input.time) {
-          this.replication.deliver(batch, group.refresh, sampled);
+          if (this.replication.deliver(batch, group.refresh, sampled)) asyncDelivery = true;
         } else {
           // 线程失败或结果不属于本帧时不能假定分片已提交，下一次从完整帧恢复。
           group.reset = true;
         }
         if (!more) group.inFlight = false;
         if (!more && group.pending) {
-          // 线程刚错过同步时刻就发最新状态；只记一次需求，过时的世界无需排队或复制。
           group.pending = false;
-          this.sendSnapshots(this.clock(), phase);
+          if (!asyncDelivery) this.sendSnapshots(this.clock(), phase);
+          else if (!group.reset) {
+            // 先让网关在微任务中提交最后一片。下一轮读取最新世界，不等写入回执。
+            group.catchup = setImmediate(() => {
+              group.catchup = undefined;
+              if (!this.stopped && !group.reset && group.seq === input.seq) this.sendSnapshots(this.clock(), phase, true);
+            });
+          }
         }
       });
     } else this.replication.deliver(group.planner.build(input), group.refresh);

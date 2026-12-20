@@ -425,6 +425,7 @@ export class World {
     tickPlayers: new Durations(), tickEvents: new Durations(), syncCollect: new Durations(),
   };
   get syncStats() { return this.replication.syncStats; }
+  stopReplication(): void { this.publisher.close(); }
   get syncWait() { return this.publisher.syncWait; }
   get syncDelivery() { return this.replication.syncDelivery; }
   private nextId = 1;
