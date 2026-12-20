@@ -500,7 +500,9 @@ async function main(): Promise<void> {
     syncPack: compute.deliveries.pack, syncCompute: compute.deliveries.compute,
     syncRoundTrip: compute.deliveries.roundTrip, syncQueue: compute.deliveries.queue,
     syncWait: world.syncWait, syncDelivery: world.syncDelivery,
-    transferWait: characters.transferWait, transferQueue: characters.transferQueue, transferWrite: characters.transferWrite,
+    transferWait: characters.transferWait, transferQueue: characters.transferQueue,
+    transferBatchWait: characters.transferBatchWait, transferDispatch: characters.transferDispatch,
+    transferWrite: characters.transferWrite, transferConfirm: characters.transferConfirm,
   };
 
   function statsSnapshot(histograms = false) {

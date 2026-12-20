@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { AOI_CELL_SIZE, decodeSnapshot, defaultAppearance, emptyMap, MAX_DIRECT_MOVES_PER_TICK, MAX_VISIBLE_PLAYERS, PLAYER_RESPAWN_MS, STATE_DEAD } from '@mmo/shared';
+import { AOI_CELL_SIZE, decodeSnapshot, defaultAppearance, emptyMap, encodeSnapshot, MAX_DIRECT_MOVES_PER_TICK, MAX_VISIBLE_PLAYERS, PLAYER_RESPAWN_MS, STATE_DEAD } from '@mmo/shared';
 import type { Faction, ServerMsg, SnapshotFrame } from '@mmo/shared';
 import { World } from '../src/world';
 import type { Connection } from '../src/entity';
@@ -50,6 +50,88 @@ function delayedWorld(workerViews = true) {
 }
 
 describe('单世界同步', () => {
+  it('同片多个观察者分别退场，前一人保留的编号不能混入下一人的名单', () => {
+    const w = new World(emptyMap()), sockets = [recorder(), recorder(), recorder()];
+    const [a, b, c] = sockets.map(r => w.join('旅人', r.conn, 0, { x: 70, z: 70 }));
+    const bytes = encodeSnapshot({ seq: 1, time: 0, base: 0, entities: [] });
+    const recipients = [a, c].map((id, first) => ({
+      id, first, count: 1, keep: false, canPreserve: false, revision: w['players'].get(id)!.viewRevision,
+      offset: first * bytes.length, length: bytes.length, playerBytes: bytes.length,
+    }));
+    w['replication'].deliver({ seq: 1, time: 0, ids: Uint32Array.of(b, a), recipients,
+      bytes: Uint8Array.from([...bytes, ...bytes]) }, new Set());
+    expect(sockets[0].known).toEqual(new Set([a, b]));
+    expect(sockets[2].known).toEqual(new Set([a, c]));
+    expect([...w['players'].get(b)!.observers].map(p => p.id)).toEqual([a]);
+  });
+
+  it('完整修复只覆盖本人预留段，空间不足时扩容，保留中间玩家和分片两端的字节', () => {
+    const w = new World(emptyMap()), sent: Uint8Array[] = [];
+    const ids = [70, 71, 72].map(x => w.join('旅人', {
+      send() {}, sendSnapshot(bytes) { sent.push(bytes); return true; },
+    }, 0, { x, z: 70 }));
+    const monster = w.spawnMonster(75, 70);
+    const players = ids.map(id => w['players'].get(id)!);
+    const chunks = [6, 1, 1].map((length, i) => encodeSnapshot({ seq: 1, time: 0, base: 0,
+      entities: Array.from({ length }, () => [ids[i], 71, 70, 0, 50]) }));
+    const raw = new Uint8Array(chunks.reduce((n, b) => n + b.length, 0) + 17).fill(99);
+    const bytes = raw.subarray(8, -9);
+    let offset = 0;
+    const recipients = players.map((p, i) => {
+      p.monstersChanged = false;
+      const length = chunks[i].length;
+      const r = { id: p.id, first: 0, count: 0, keep: true, canPreserve: false, revision: p.viewRevision,
+        offset, length, playerBytes: length };
+      bytes.set(chunks[i], offset); offset += length;
+      return r;
+    });
+    w.requestKeyframe(ids[0]); w.requestKeyframe(ids[2]);
+    players[2].dead = true; players[2].hp = 0;
+    w['replication'].deliver({ seq: 1, time: 0, ids: new Uint32Array(), recipients, bytes }, new Set());
+    expect(sent[0].buffer).toBe(raw.buffer);
+    expect(sent[2].buffer).not.toBe(raw.buffer);
+    for (const i of [0, 2]) {
+      const frame = decodeSnapshot(sent[i])!;
+      expect(frame.base).toBe(0);
+      expect(frame.entities.map(e => e[0]).sort()).toEqual([...ids, monster].sort());
+      expect(frame.entities.find(e => e[0] === ids[2])).toEqual([ids[2], 72, 70, STATE_DEAD, 0]);
+    }
+    expect(sent[1]).toEqual(chunks[1]);
+    expect([...raw.slice(0, 8), ...raw.slice(-9)]).toEqual(Array(17).fill(99));
+  });
+
+  it('拥挤阈值在边界、斜跨、远跳和复活前后与整张视野逐格计数一致', () => {
+    const w = new World(emptyMap(256)), view = w['view'], players = w['players'];
+    const grid = view.aoi;
+    const check = () => {
+      for (let c = 0; c < grid.cols ** 2; c++) {
+        let count = 0;
+        for (const cell of grid.neighbors(c)) for (const id of grid.idsIn(cell)) if (players.has(id)) count++;
+        expect(view['nearbyCounts'][c]).toBe(count);
+        expect(view['crowded'](c)).toBe(count > MAX_VISIBLE_PLAYERS + 1);
+      }
+      for (const p of players.values()) {
+        expect(p.visiblePlayers.size).toBeLessThanOrEqual(MAX_VISIBLE_PLAYERS);
+        for (const id of p.visiblePlayers) if (!players.get(id)!.observers.has(p)) throw Error('遗漏反向观察者');
+        for (const other of p.observers) if (!other.visiblePlayers.has(p.id)) throw Error('残留反向观察者');
+      }
+    };
+    const join = (x: number, z: number) => w.join('旅人', { send() {} }, 0, { x, z });
+    for (let i = 0; i <= MAX_VISIBLE_PLAYERS; i++) join(20, 20);
+    w.spawnMonster(64, 64);
+    check();
+    const p = players.get(join(18, 18))!;
+    check();
+    for (const [x, z] of [[33, 33], [65, 33], [240, 241], [15, 12], [33, 33]]) {
+      p.x = x; p.z = z;
+      view.afterMove(p);
+      check();
+    }
+    view.removeFromView(p, true); check();
+    view.addToView(p); check();
+    w.leave(p.id); check();
+  });
+
   it.each(['常规采样', '关服', '分片失败', '正常补采'])('双组网关补采遇到%s时不会重用旧任务', async reason => {
     const times: number[][] = [[], []], releases: (() => void)[] = [];
     const lane = (phase: number): NonNullable<WorldCompute['sync']> => {

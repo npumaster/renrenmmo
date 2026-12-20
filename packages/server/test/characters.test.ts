@@ -301,6 +301,26 @@ describe('CharacterStore', () => {
     expect(batches).toEqual([[DROP_LIFETIME_MS + 35, ['旧掉落'], confirmedIds], [DROP_LIFETIME_MS + 40, [], []]]);
   });
 
+  it('分开计量等候取批、本批派发、写库和回调，原确认时长不含回调执行', async () => {
+    let now = 100;
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
+    try {
+      const store = new CharacterStore({ async query() {
+        now += 7;
+        return { rows: [{ settled_at: 20 }] };
+      } });
+      for (let i = 0; i < 2; i++) store.queueLoot(1, state(6, 10, 75), { kind: 'inventory' }, () => { now += 3; });
+      now += 15;
+      await store.flush();
+      expect(store.transferBatchWait.histogram()).toEqual([[15, 2]]);
+      expect(store.transferDispatch.histogram()).toEqual([[0, 1], [10, 1]]);
+      expect(store.transferQueue.histogram()).toEqual([[15, 1], [25, 1]]);
+      expect(store.transferWrite.histogram()).toEqual([[7, 2]]);
+      expect(store.transferWait.histogram()).toEqual([[22, 1], [32, 1]]);
+      expect(store.transferConfirm.histogram()).toEqual([[3, 2]]);
+    } finally { clock.mockRestore(); }
+  });
+
   it('战利品交易结果丢失后，用同一标识重试，再写入较新的普通存档', async () => {
     const transferIds: unknown[] = [];
     const saves: unknown[] = [];
@@ -320,6 +340,8 @@ describe('CharacterStore', () => {
     store.queueLoot(1, state(7, 10, 0), { kind: 'death', stacks: [] }, () => { confirmations++; });
     store.markDirty(1, state(9, 10, 100));
     await expect(store.flush()).rejects.toThrow('提交后连接断开');
+    expect(store.transferWrite.read().count).toBe(1);
+    expect(store.transferConfirm.read().count).toBe(0);
     expect(saves).toEqual([]);
     expect(confirmations).toBe(0);
     await store.flush();

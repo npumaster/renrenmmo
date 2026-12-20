@@ -1,4 +1,4 @@
-import { compactSnapshotPlayers, decodeSnapshot, encodeSnapshot, patchSnapshotPlayer, snapshotByteLength,
+import { compactSnapshotPlayers, decodeSnapshot, encodeSnapshot, patchSnapshotPlayer, snapshotByteLength, writeSnapshot,
   MAX_VISIBLE_PLAYERS, REGEN_DELAY_MS, SNAPSHOT_KEYFRAME_MS } from '@mmo/shared';
 import type { EntityInfo, ServerMsg, SnapEntity } from '@mmo/shared';
 import type { Character, Entity, Player } from './entity';
@@ -32,7 +32,10 @@ export class ReplicationService {
     };
     const entities: SnapEntity[] = [];
     const additions: Player[] = [];
+    // 同一片内每个观察者只出现一次，用观察者编号区分各份名单。
+    let selectedBy: Map<number, number> | undefined;
     const replacements = new Map<number, SnapEntity>();
+    let packet: DataView | undefined;
     // 只在本次同步调用内复用公开玩家造型。不能跨模拟步缓存，掉落资格也不能共享。
     const entries = new Map<number, Extract<ServerMsg, { t: 'enter' }>>();
     const profile = this.profile;
@@ -93,8 +96,10 @@ export class ReplicationService {
           for (const id of left) this.view.changeView(p, this.players.get(id)!, false);
           p.conn.send({ t: 'leave', ids: left });
         } else if (!stale && !preserve) {
-          const left: number[] = [], next = new Set(selected);
-          for (const id of p.visiblePlayers) if (!next.has(id)) {
+          const left: number[] = [];
+          selectedBy ??= new Map();
+          for (let i = 0; i < selected.length; i++) selectedBy.set(selected[i], p.id);
+          for (const id of p.visiblePlayers) if (selectedBy.get(id) !== p.id) {
             this.view.changeView(p, this.players.get(id)!, false);
             left.push(id);
           }
@@ -161,7 +166,14 @@ export class ReplicationService {
           entities.length = 0;
           entities.push(read(p.id), ...nearby);
           for (const id of p.visiblePlayers) entities.push(read(id));
-          bytes = encodeSnapshot({ seq: batch.seq, base: 0, time: this.clock(), entities });
+          const frame = { seq: batch.seq, base: 0, time: this.clock(), entities };
+          const length = snapshotByteLength(entities.length);
+          // 网关可能仍引用同片其他人的缓冲，不能借用下一段的空间。
+          if (length <= bytes.byteLength) {
+            packet ??= new DataView(batch.bytes.buffer, batch.bytes.byteOffset, batch.bytes.byteLength);
+            writeSnapshot(packet, r.offset, frame);
+            if (length < bytes.byteLength) bytes = bytes.subarray(0, length);
+          } else bytes = encodeSnapshot(frame);
           this.syncStats.repairedFrames++;
         } else {
           // 只有怪物进出时，保留后台算好的玩家段。下一轮再全发怪物，对齐线程采样的增量基线。

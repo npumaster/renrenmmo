@@ -276,7 +276,7 @@ pnpm bots --count 200 --duration 30
 - `tickPaths`、`tickMonsters`、`tickPickupPlan`、`tickPlayers`、`tickEvents` 分别覆盖步首与路径处理、怪物、拾取规划、玩家循环、其余场景与定时事件。`gc` 记录主线程垃圾回收，`chatDispatch` 只计聊天同步处理。
 - `pathDispatch` 是移动请求到提交后台，`pathQueue` 是线程池排队，`pathCompute` 为批次计算，`pathRoundTrip` 包含计算及跨线程往返，`pathApply` 是结果返回后到下一步应用。
 - `syncCollect`、`syncPack`、`syncCompute`、`syncRoundTrip`、`syncQueue` 区分世界采集、共享缓冲写入、线程计算、线程往返和结果返回后的排队。`syncWait` 是提交到各投递批次开始，`syncDelivery` 是主线程投递一批的时间。控制帧与快照计数见[网络合批说明](docs/NETWORK_BATCHING.md)。
-- `transferQueue` 记录首次入队到每次派发，`transferWrite` 为单次事务执行，`transferWait` 为首次入队到成功确认（含等待和重试）。普通背包按角色有序并发，遇到军功、世界结算、退装待领或共享资源事务先等在途写入完成。
+- `transferQueue` 记录首次入队到每次派发，分为等候本轮取批的 `transferBatchWait` 和批内等待派发的 `transferDispatch`。`transferWrite` 记录一次写库调用的往返，`transferWait` 记录首次入队到成功确认回调开始（含等待和重试），`transferConfirm` 单列回调执行耗时。普通背包按角色有序并发，遇到军功、世界结算、退装待领或共享资源事务先等在途写入完成。
 
 持续失败时每 10 秒最多记录一次错误。待存档数据只在当前进程内，数据库备份只包含已提交的进度。遇到持续积压时，保留进程并排查日志，确认原队列完成后再切换版本。
 

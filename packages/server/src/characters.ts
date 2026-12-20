@@ -179,7 +179,10 @@ export class CharacterStore {
   readonly transferWait = new Durations();
   /** 每次实际派发距首次入队的时间；重试包含此前失败的写入与等待。 */
   readonly transferQueue = new Durations();
+  readonly transferBatchWait = new Durations();
+  readonly transferDispatch = new Durations();
   readonly transferWrite = new Durations();
+  readonly transferConfirm = new Durations();
   private readonly concurrency: number;
 
   constructor(private readonly db: Queryable, concurrency = 4) {
@@ -429,6 +432,7 @@ export class CharacterStore {
     const remember = (error: unknown) => { failure ??= error; };
 
     // 只处理本轮开始时已有的事务，持续入队也要让普通存档获得写入机会。
+    const batchAt = performance.now();
     const groups = new Map<number, InventoryAction[]>();
     for (const action of [...this.lootQueue]) {
       if (!this.lootQueue.has(action)) continue; // 前面的宝箱冲突可能撤销了后续快照。
@@ -441,7 +445,7 @@ export class CharacterStore {
       }
       // 只在连续的普通背包事务内并行。军功、共享对象和世界事务前后都排空在途写入。
       if (groups.size) {
-        await this.writeInventories(groups, blocked, remember);
+        await this.writeInventories(groups, blocked, remember, batchAt);
         groups.clear();
       }
       const characterId = 'characterId' in action ? action.characterId : undefined;
@@ -453,7 +457,7 @@ export class CharacterStore {
       if (!waiting && (characterId === undefined || !blocked.has(characterId)) && (!key || !resources.has(key))) {
         let confirm: (() => void) | undefined;
         try {
-          confirm = await this.attempt(action);
+          confirm = await this.attempt(action, batchAt);
         } catch (error) {
           if (error instanceof ChestConflictError && 'transfer' in action && action.transfer.kind === 'chest') {
             this.rejectChest(action.characterId, action.transfer);
@@ -475,7 +479,7 @@ export class CharacterStore {
       }
     }
 
-    if (groups.size) await this.writeInventories(groups, blocked, remember);
+    if (groups.size) await this.writeInventories(groups, blocked, remember, batchAt);
 
     // 新事务也可能在上一批写入期间入队。每次取批都复核，防止未确认的背包经普通存档写回。
     if (this.dirty.size) await this.writeRows(this.dirty, this.flushing, batch => this.writeBatch(batch),
@@ -487,7 +491,7 @@ export class CharacterStore {
   }
 
   private async writeInventories(
-    groups: Map<number, InventoryAction[]>, blocked: Set<number>, remember: (error: unknown) => void,
+    groups: Map<number, InventoryAction[]>, blocked: Set<number>, remember: (error: unknown) => void, batchAt: number,
   ): Promise<void> {
     // 每个角色最多占一个名额，确认后排到队尾，避免连续操作的角色独占连接。
     const ready = [...groups.values()].map(actions => ({ actions, index: 0 }));
@@ -498,7 +502,7 @@ export class CharacterStore {
         const action = group.actions[group.index++];
         let confirm: () => void;
         try {
-          confirm = await this.attempt(action);
+          confirm = await this.attempt(action, batchAt);
         } catch (error) {
           if (!isRowError(error)) { stopped = true; throw error; }
           remember(error);
@@ -530,12 +534,17 @@ export class CharacterStore {
       if (this.latestLootSave.get(action.characterId) === action) this.latestLootSave.delete(action.characterId);
       this.invalidateRead(action.characterId);
     }
-    this.transferWait.add(performance.now() - action.queuedAt);
-    confirm();
+    const started = performance.now();
+    this.transferWait.add(started - action.queuedAt);
+    try { confirm(); }
+    finally { this.transferConfirm.add(performance.now() - started); }
   }
 
-  private async attempt(action: QueuedAction): Promise<() => void> {
+  private async attempt(action: QueuedAction, batchAt: number): Promise<() => void> {
     const started = performance.now();
+    // 区分等待上一批结束与本批内按角色、共享资源顺序等待。失败重试沿用首次入队时间。
+    this.transferBatchWait.add(batchAt - action.queuedAt);
+    this.transferDispatch.add(started - batchAt);
     this.transferQueue.add(started - action.queuedAt);
     try {
       return await this.writeAction(action);

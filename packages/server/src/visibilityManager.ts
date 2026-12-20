@@ -11,13 +11,17 @@ export class VisibilityManager {
   private readonly nearby: Player[] = [];
   /** 与 AOI 同步进出格，避免密集怪群每次索敌、闲逛都扫描其他怪物和掉落。 */
   private readonly playersByCell: Set<Player>[] = [];
+  /** 以每格为中心的九宫格内玩家总数，包含观察者本人。 */
+  private readonly nearbyCounts: Uint32Array;
   // 玩家满员后仍须接收怪物和掉落，但无需为远处每个跨格玩家尝试占位。
   private readonly openViews: Set<Player>[] = [];
   private readonly nonPlayers: Set<Monster | Drop>[] = [];
 
   constructor(readonly aoi: AoiGrid, private readonly players: ReadonlyMap<number, Player>,
     private readonly entities: ReadonlyMap<number, Entity>, readonly duels: Pick<Duels, 'opponentId'>,
-    private readonly profile?: WorldProfile) {}
+    private readonly profile?: WorldProfile) {
+    this.nearbyCounts = new Uint32Array(aoi.cols * aoi.cols);
+  }
 
   playersIn(cell: number): ReadonlySet<Player> | undefined { return this.playersByCell[cell]; }
   nonPlayersIn(cell: number): ReadonlySet<Monster | Drop> | undefined { return this.nonPlayers[cell]; }
@@ -88,6 +92,7 @@ export class VisibilityManager {
     const cell = this.aoi.add(e.id, e.x, e.z);
     if (e.kind === 'player') {
       (this.playersByCell[cell] ??= new Set()).add(e);
+      for (const c of this.aoi.neighbors(cell)) this.nearbyCounts[c]++;
       (this.openViews[cell] ??= new Set()).add(e);
     } else (this.nonPlayers[cell] ??= new Set()).add(e);
     // 只为有归属限制的掉落按观察者标记资格，普通掉落和角色仍共用消息。
@@ -115,6 +120,7 @@ export class VisibilityManager {
     const msg: ServerMsg = { t: 'leave', ids: [e.id] };
     if (e.kind === 'player') {
       this.playersByCell[cell].delete(e);
+      for (const c of this.aoi.neighbors(cell)) this.nearbyCounts[c]--;
       this.openViews[cell].delete(e);
       for (const observer of e.observers) {
         this.changeView(observer, e, false);
@@ -151,6 +157,9 @@ export class VisibilityManager {
       if (e.kind === 'player') {
         this.playersByCell[change.from].delete(e);
         (this.playersByCell[change.to] ??= new Set()).add(e);
+        // 邻接关系对称，重叠部分的玩家总数不变。
+        for (const c of change.left) this.nearbyCounts[c]--;
+        for (const c of change.entered) this.nearbyCounts[c]++;
         const open = this.openViews[change.to] ??= new Set();
         if (this.openViews[change.from].delete(e)) open.add(e);
         e.viewReset ??= 'crossCell';
@@ -165,12 +174,7 @@ export class VisibilityManager {
   }
 
   private crowded(cell: number): boolean {
-    let players = 0;
-    for (const c of this.aoi.neighbors(cell)) {
-      players += this.playersByCell[c]?.size ?? 0;
-      if (players > MAX_VISIBLE_PLAYERS + 1) return true;
-    }
-    return false;
+    return this.nearbyCounts[cell] > MAX_VISIBLE_PLAYERS + 1;
   }
 
   /** 实体跨格后，和新进入、离开视野的实体互相通知。 */
@@ -206,14 +210,14 @@ export class VisibilityManager {
     }
     // 先扣除离场者。名单清空时从整个新九宫格补首批，包括两次视野重叠的格子。
     // 拥挤区仍有邻居时，空位交给最近邻排名，避免远端玩家反复进出。
-    const entered: EntityInfo[] = [];
+    let entered: EntityInfo[] | undefined;
     if (e.kind === 'player' && (!e.visiblePlayers.size || !this.crowded(change.to))) {
       const cells = e.visiblePlayers.size ? change.entered : this.aoi.neighbors(change.to);
       for (const c of cells) {
         const players = this.playersByCell[c];
         if (players?.size) for (const other of players) {
           if (e.visiblePlayers.size >= MAX_VISIBLE_PLAYERS) break;
-          if (other !== e && this.changeView(e, other, true)) entered.push(info(other, e));
+          if (other !== e && this.changeView(e, other, true)) (entered ??= []).push(info(other, e));
         }
       }
     }
@@ -221,7 +225,7 @@ export class VisibilityManager {
     for (const c of change.entered) {
       if (e.kind === 'player') {
         const others = this.nonPlayers[c];
-        if (others?.size) for (const other of others) if (this.changeView(e, other, true)) entered.push(info(other, e));
+        if (others?.size) for (const other of others) if (this.changeView(e, other, true)) (entered ??= []).push(info(other, e));
       }
       const observers = e.kind === 'player' ? this.openViews[c] : this.playersByCell[c];
       if (e.kind === 'player' && observers?.size && this.crowded(c)) continue;
@@ -229,6 +233,6 @@ export class VisibilityManager {
         if (this.changeView(other, e, true)) other.conn.send(selfEnter ??= { t: 'enter', entities: [info(e)] });
       }
     }
-    if (e.kind === 'player' && entered.length > 0) e.conn.send({ t: 'enter', entities: entered });
+    if (e.kind === 'player' && entered) e.conn.send({ t: 'enter', entities: entered });
   }
 }
