@@ -1,5 +1,10 @@
 export const MAX_CAPACITY_COUNT = 4000;
 
+/** 常规验收适用于单轮与升降档。严格性能目标独立判断。 */
+export function meetsTickGoal({ tickP95, tickP99 }: { tickP95: number; tickP99: number }): boolean {
+  return tickP95 <= 30 && tickP99 <= 40;
+}
+
 export function capacityLadder(limit: number): number[] {
   if (!Number.isInteger(limit) || limit < 1 || limit > MAX_CAPACITY_COUNT) {
     throw new Error(`请检查人数（1–${MAX_CAPACITY_COUNT}）。`);

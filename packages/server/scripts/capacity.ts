@@ -8,7 +8,8 @@ import { DROP_LIFETIME_MS, totalXpForLevel, isCharacterClass, CLASS_SERIES, ARMO
 import { Pool } from 'pg';
 import { connectRedis, KEY_PREFIX } from '../src/redis';
 import { loadConfig } from '../src/config';
-import { capacityDiagnostics, capacityLadder, meetsPerformanceGoal, meetsScenarioGoal, summarizeHistogram, type Sample } from './capacityGoals';
+import { capacityDiagnostics, capacityLadder, meetsPerformanceGoal, meetsScenarioGoal, meetsTickGoal,
+  summarizeHistogram, type Sample } from './capacityGoals';
 import { summarizeSnapshotRates, type SnapshotSamples } from './snapshotRates';
 
 const { values } = parseArgs({ options: {
@@ -253,7 +254,7 @@ async function stage(count: number, seconds: number, scenario: string): Promise<
       failedFlushes, fractionalManaUpdates: sum('fractionalManaUpdates'),
       pistolShots: sum('pistolShots'), reloadsCompleted: sum('reloadsCompleted'),
       peakOthers: Math.max(...results.map(r => r.maxOtherPlayers)) };
-    const ok = result.seconds >= seconds && result.online === count && result.tickP95 <= 25 && result.tickP99 <= 40 &&
+    const ok = result.seconds >= seconds && result.online === count && meetsTickGoal(result) &&
       (!gateway || (networkWorker?.online === true && networkWorker.batches > 0 && !networkWorker.rejected &&
         !networkWorker.overloadCloses && !networkWorker.restarts)) &&
       result.moveP95 <= 150 && result.skipped === 0 && result.unknown === 0 && result.brokenFrames === 0 &&

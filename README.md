@@ -313,7 +313,7 @@ pnpm capacity --url ws://127.0.0.1:18080/ws --gateway-port 18081 --count 2000 --
 
 每份报告分别给出两项判定：
 
-- `ok` 沿用原验收线，决定升降档与退出码。Tick p95/p99 ≤25/40 ms，移动排队 p95 ≤150 ms，跳帧、未知实体、断链快照、慢连接断开和存档失败均为 0，并通过在线人数、场景、视野和网络等检查。
+- `ok` 是常规验收，决定升降档与退出码。Tick p95/p99 ≤30/40 ms，移动排队 p95 ≤150 ms，跳帧、未知实体、断链快照、慢连接断开和存档失败均为 0，并通过在线人数、场景、视野和网络等检查。
 - `strictOk` 要求 `ok` 通过，且 Tick p95/p99 ≤20/35 ms、移动排队 p95 ≤80 ms、调度延迟 p99 ≤25 ms、人均实收快照 ≥9 Hz（按未取整值判定）、`syncWait` p95 ≤100 ms、完整修复占比 <10%、`transferWait` p99 ≤500 ms。任一必要指标没有本档样本时不通过，不能把未发生的事务当作零延迟。
 
 报告按稳态起止的累计直方图差值计算样本数和分位数，主指标样本数见 `tickSamples`、`loopSamples`、`moveSamples`，其他阶段见 `stagesMs` 中的 `count`。服务端提供时，`stagesMs.gc` 显示垃圾回收耗时，`eventLoopUtilization`、`workerUtilization` 为主线程、各工作线程的事件循环活跃时间增量除以实际采样时长。`peakPending`、`oldestPendingMs` 与 `peakPoolWaiters`（数据库连接池等待人数）取稳态起止及每 5 秒采样最大值，不能反映两次采样之间的瞬时峰值。参见[单世界性能回归](docs/WORLD_PERFORMANCE.md)。

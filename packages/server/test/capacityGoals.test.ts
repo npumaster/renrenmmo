@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { capacityDiagnostics, capacityLadder, meetsPerformanceGoal, meetsScenarioGoal, summarizeHistogram } from '../scripts/capacityGoals';
+import { capacityDiagnostics, capacityLadder, meetsPerformanceGoal, meetsScenarioGoal, meetsTickGoal, summarizeHistogram } from '../scripts/capacityGoals';
 
 describe('容量测试档位', () => {
   it('从低到高包含目标一次，不越过目标', () => {
@@ -16,6 +16,12 @@ describe('容量测试档位', () => {
 });
 
 describe('容量测试场景验收', () => {
+  it.each([
+    [26, 36, true], [30, 40, true], [31, 40, false], [30, 41, false],
+  ] as const)('常规 Tick 验收 P95 为 %i ms、P99 为 %i ms 时结果为 %s', (tickP95, tickP99, ok) => {
+    expect(meetsTickGoal({ tickP95, tickP99 })).toBe(ok);
+  });
+
   const battle = { scenario: 'battle', count: 1000, atRally: 600, hits: 1, pickups: 0, pvpHits: 1 };
 
   it('千人团战在 600 人集结时达标，599 人不达标，仍须有 PvP 命中', () => {
