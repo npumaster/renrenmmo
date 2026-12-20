@@ -1165,7 +1165,7 @@ export class Game {
       remote = {
         view: new EntityView(info, false, this.assets, this.itemAssets, this.world.reflections,
           Boolean(this.selfFaction && info.faction && this.selfFaction !== info.faction)),
-        buffer: new SnapshotBuffer(),
+        buffer: new SnapshotBuffer(info.kind),
         kind: info.kind,
         name: info.name,
         hp: info.hp,
@@ -1207,8 +1207,9 @@ export class Game {
     if (info.mageCast) this.setMageCast(info.id, info.mageCast, info.mageCast.id, true);
     this.applySkillPose(info.id, info.effects ?? []);
     if (info.motion) this.applyCombatMotion(info.id, info.motion, true);
-    // 先放一个初始状态，之后的快照会接着它插值。
-    remote.buffer.push(this.net.serverNow(), info.x, info.z, info.state === STATE_MOVING);
+    // enter 没有采样时间。怪物从当前画面的位置衔接，避免用收包时刻挤掉首段快照。
+    const initialTime = info.kind === 'monster' ? this.net.monsterTime() : this.net.serverNow();
+    remote.buffer.push(initialTime, info.x, info.z, info.state === STATE_MOVING);
   }
 
   private showCarrier(id: number, until: number): void {
@@ -2795,8 +2796,9 @@ export class Game {
       this.selfView.update(dt, this.rig.screenUp, now);
     }
 
-    // 其他实体显示的是稍早一点的状态，这样总有前后两个快照可以插值。
+    // 怪物按实际收包情况调整显示时刻，其他玩家仍使用固定延迟。
     const renderTime = this.net.serverNow() - INTERP_DELAY_MS;
+    const monsterTime = this.net.monsterTime();
     if (now >= this.nextCrowdAt) {
       this.nextCrowdAt = now + 250;
       const people: CrowdMember[] = [];
@@ -2816,7 +2818,7 @@ export class Game {
         remote.view.setForeground(foreground);
         if (foreground && !remote.dead) this.nearbyPlayers.push(remote.view);
       }
-      if (remote.buffer.sample(renderTime, this.sample)) {
+      if (remote.buffer.sample(remote.kind === 'monster' ? monsterTime : renderTime, this.sample)) {
         remote.view.setPose(this.sample.x, this.sample.z, this.sample.moving && !remote.dead, undefined,
           remote.kind === 'player' ? this.combatFacing(remote.combatTargetId ?? 0, this.sample.x, this.sample.z) : undefined);
         if (remote.restAt && !this.sample.moving && !remote.dead) {

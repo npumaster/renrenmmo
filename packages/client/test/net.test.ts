@@ -65,6 +65,37 @@ it('缺少首个基线时只请求一次关键帧，关键帧之后独立恢复�
   expect(socket.sent).toEqual(['syncReady', 'syncReady']);
 });
 
+it('怪物显示时钟只使用有效快照，空增量也能对时，重连后不沿用旧延迟', () => {
+  class Socket {
+    static OPEN = 1;
+    static current: Socket;
+    readyState = 1;
+    send = vi.fn();
+    onmessage!: (event: { data: ArrayBuffer }) => void;
+    constructor() { Socket.current = this; }
+    frame(seq: number, base: number, time: number) {
+      this.onmessage({ data: encodeSnapshot({ seq, base, time, entities: [] }).buffer });
+    }
+  }
+  vi.stubGlobal('WebSocket', Socket);
+  vi.stubGlobal('location', { protocol: 'http:', host: 'localhost' });
+  const net = new Net(), now = vi.spyOn(performance, 'now').mockReturnValue(1080);
+  try {
+    net.connect('第一次');
+    const old = Socket.current;
+    old.frame(1, 0, 1000);
+    expect(net.monsterTime()).toBe(860);
+    expect(net.serverNow()).toBe(1080);
+    now.mockReturnValue(1300);
+    old.frame(3, 2, 1200);
+    expect(net.monsterTime()).toBeLessThanOrEqual(1000);
+    net.connect('重连');
+    old.frame(4, 0, 1300);
+    Socket.current.frame(1, 0, 1295);
+    expect(net.monsterTime()).toBe(1150);
+  } finally { now.mockRestore(); }
+});
+
 it('跨整点的校时沿最近方向平滑修正，后台恢复和重新入场直接对齐', () => {
   const sky = new DayClock();
   sky.align(3_599_950, 109);

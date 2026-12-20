@@ -144,6 +144,7 @@ pnpm capacity --count 1000 --suite   # 独立测试服常规验收 Tick P95/P99 
 - 只有两种怪物会被推：正在走路的（不往前推，所以不会超过 `MONSTER_SPEED`；`MONSTER_SEPARATION_SPEED` 必须比 `MONSTER_SPEED` 小，被挤着的怪物才能走到目标跟前），和站在目标旁边打的（只绕着目标转，离目标的距离不变，否则它会被推出 `MONSTER_STOP_DISTANCE` 又走回来，来回抖）。停留状态的怪物不推；闲逛和巡逻中的怪物沿用走路软分离，并检查出生点活动圈边界。
 - 普通碰撞与软分离不推玩家，玩家也不挤开怪物。玩家的位置客户端要预测，服务器在路径之外随意挪它会导致不断纠正。震退技能是显式例外，必须走上述 `combatMotion` 同步，不能调用软分离来挪玩家。
 - 被推的怪物在快照里还是“站立”状态，客户端看到位置变了会自己播放跑步动作（`SnapshotBuffer.sample`）。所以分离必须能停下来：`separation.ts` 里该推的距离小于 `MIN_STEP` 就不推，改推力的算法时要保留“挤了很多只时最后都站住”这个单测。
+- 每条连接用一个 `MonsterClock`，只在快照基线校验通过后更新，包含没有怪物增量的快照。怪物显示缓冲目标为 150～250 毫秒，迟包时只沿已知路段减速。坐标取整修正仅用于怪物连续直行的显示点，不能回写 `remote.x/z`、影响选敌或延迟血量和死亡。其他玩家仍按 `INTERP_DELAY_MS` 插值。改动后复测 `interpolation.test.ts`、`net.test.ts` 和真实模型走跑。
 - 普通怪物沿用原始走跑方式。按位移相对追击速度的比例平滑播放倍率，走跑切换保留双阈值。只调移动片段，短暂停包时不冻结脚步，停步仍回到待机。软泥和小菇沿用模型内的弹跳。图鉴维护 `src/lib/creatureGait.ts`，游戏用 `node tools/models/import-creature-gait.mjs` 同步，加 `--check` 核对。换动作后用 `entityAnimation.test.ts` 复测真实模型。
 
 **地上的物品和背包**

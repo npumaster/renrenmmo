@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { SnapshotBuffer } from '../src/interpolation';
+import { MonsterClock, SnapshotBuffer } from '../src/interpolation';
 import type { Sample } from '../src/interpolation';
 
 function sampleAt(buffer: SnapshotBuffer, time: number): Sample | null {
@@ -63,5 +63,98 @@ describe('SnapshotBuffer', () => {
     // 最早的已经被丢掉，取很早的时间会落在仍保留的第一个快照上。
     expect(sampleAt(buffer, 0)?.x).toBe(68);
     expect(sampleAt(buffer, 9850)?.x).toBe(98.5);
+  });
+});
+
+describe('怪物显示时钟', () => {
+  it.each([30, 60, 120])('%i FPS 下持续行走遇到延迟、抖动和延迟恢复时不定格、不倒退、不突跳', fps => {
+    const clock = new MonsterClock(), buffer = new SnapshotBuffer('monster');
+    let next = 0, last = 0, worst = 0;
+    const dt = 1000 / fps;
+    // 10Hz 快照，起初单程 80ms，随后单程 30ms 且每五份中的一份额外迟到 50ms。
+    const arrival = (t: number) => t + (t < 2000 || (t < 4000 && t % 500 === 300) ? 80 : t < 4000 ? 30 : 5);
+    for (let frame = 0; frame < 14 * fps; frame++) {
+      const now = frame * dt;
+      while (arrival(next) <= now) {
+        clock.observe(next, arrival(next));
+        buffer.push(next, next * .002, 0, true);
+        next += 100;
+      }
+      const time = clock.sample(now, now);
+      if (now < 500) continue;
+      const x = sampleAt(buffer, time)!.x;
+      if (last) worst = Math.max(worst, Math.abs((x - last) / (.002 * dt) - 1));
+      last = x;
+      if (now === 1000) expect(now - time).toBeCloseTo(220);
+      if (now === 13000) expect(now - time).toBeCloseTo(150, 0);
+    }
+    expect(worst).toBeLessThan(.11);
+  });
+
+  it('首次遇到迟包时逐步减速，恢复时不跳到最新位置，断流最终停在最后一个已知点', () => {
+    const clock = new MonsterClock();
+    clock.observe(1000, 1000);
+    expect(clock.sample(1100, 1100)).toBe(950);
+    const a = clock.sample(1150, 1150), b = clock.sample(1200, 1200);
+    expect(a).toBeGreaterThan(950);
+    expect(b).toBeGreaterThan(a);
+    expect(b - a).toBeLessThan(a - 950);
+    expect(b).toBeLessThan(1000);
+    clock.observe(1100, 1201);
+    const c = clock.sample(1216, 1216);
+    expect(c - b).toBeGreaterThan(14);
+    expect(c - b).toBeLessThan(18);
+    expect(clock.sample(1600, 1600)).toBe(1100);
+  });
+
+  it('校时变化不回放，长时间断流或切回前台后重新对齐', () => {
+    const clock = new MonsterClock();
+    clock.observe(1000, 1000);
+    expect(clock.sample(1000, 1000)).toBe(850);
+    expect(clock.sample(1010, 930)).toBeGreaterThan(850);
+    clock.observe(4000, 4000);
+    expect(clock.sample(1020, 4010)).toBe(3860);
+    clock.observe(4900, 4900);
+    expect(clock.sample(2000, 5000)).toBe(4850);
+  });
+});
+
+describe('怪物坐标取整', () => {
+  it('直行时减小速度和朝向波动，其他玩家保留原始插值', () => {
+    const wolf = new SnapshotBuffer('monster'), player = new SnapshotBuffer('player');
+    const errors = [0, 0];
+    let last = [0, 0];
+    for (let i = 0; i < 30; i++) {
+      const x = i * .22 + (i % 2 ? .02 : 0), z = i % 2 ? .02 : 0;
+      for (const b of [wolf, player]) b.push(i * 100, x, z, true);
+      const pos = sampleAt(wolf, i * 100)!;
+      expect(sampleAt(player, i * 100)).toEqual({ x, z, moving: true });
+      if (i > 2) {
+        errors[0] = Math.max(errors[0], Math.abs(pos.x - last[0] - .22));
+        errors[1] = Math.max(errors[1], Math.abs(pos.z - last[1]));
+      }
+      last = [pos.x, pos.z];
+    }
+    expect(Math.max(...errors)).toBeLessThan(.015);
+  });
+
+  it('保留转弯、急停、站立软分离、久站起步与快照缺口的原坐标', () => {
+    const b = new SnapshotBuffer('monster');
+    b.push(0, 0, 0, true);
+    b.push(100, .22, 0, true);
+    b.push(200, .46, 0, true);
+    const shown = sampleAt(b, 175);
+    b.push(300, .46, .22, true);
+    expect(sampleAt(b, 175)).toEqual(shown);
+    expect(sampleAt(b, 300)).toEqual({ x: .46, z: .22, moving: true });
+    b.push(400, .46, .46, false);
+    b.push(500, .46, .48, false);
+    expect(sampleAt(b, 450)).toEqual({ x: .46, z: .47, moving: true });
+    expect(sampleAt(b, 500)).toEqual({ x: .46, z: .48, moving: false });
+    b.push(3000, .66, .48, true);
+    expect(sampleAt(b, 2890)).toEqual({ x: .46, z: .48, moving: false });
+    b.push(3100, .86, .48, true);
+    b.push(3300, 1.08, .48, true);
+    expect(sampleAt(b, 3300)).toEqual({ x: 1.08, z: .48, moving: true });
   });
 });
