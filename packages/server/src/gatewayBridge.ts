@@ -1,3 +1,4 @@
+import type { ServerMsg } from '@mmo/shared';
 import { DISCONNECT_BYTES, encodeControl, SNAPSHOT_DROP_BYTES, type Encoded, type WireStats } from './connection';
 import { Durations, type WorldProfile } from './metrics';
 import type { Accept, Intent, Peer, Receiver } from './socketEndpoint';
@@ -11,11 +12,13 @@ export interface Writes {
   ops: Int32Array<ArrayBuffer>;
   controls: Encoded[];
   frames: Uint8Array<ArrayBuffer>;
+  snapshots: number;
+  written?: Uint8Array<SharedArrayBuffer>;
 }
 export type ToGateway = Writes | { type: 'close'; id: number; code: number; reason: string } |
   { type: 'consumed'; count: number } | { type: 'statsRead' } | { type: 'stop' };
 export type FromGateway = { type: 'ready'; port: number } | { type: 'inputs'; events: Incoming[] } |
-  { type: 'ack'; serial: number; sent: Uint8Array; wire: Required<WireStats> } |
+  { type: 'ack'; serial: number; sent?: Uint8Array<ArrayBuffer>; wire: Required<WireStats>; began?: number; ended?: number } |
   { type: 'stats'; buffered: number; wire: Required<WireStats>; rejected: number };
 
 interface Remote {
@@ -23,6 +26,8 @@ interface Remote {
   queued: number;
   serial: number;
   slot: number;
+  latest?: Receipt;
+  snapshotSlot: number;
   receiver: Receiver;
 }
 interface Receipt {
@@ -31,12 +36,19 @@ interface Receipt {
   callbacks: ((sent: boolean) => void)[];
   size: number;
   start: number;
+  posted: number;
+  written?: Uint8Array<SharedArrayBuffer>;
 }
 const MAX_PENDING = 32 << 20;
 const MAX_BATCHES = 256;
+const MAX_COMMANDS = 4096;
 
 export class GatewayMetrics {
   readonly ack = new Durations();
+  readonly batchWait = new Durations();
+  readonly queue = new Durations();
+  readonly write = new Durations();
+  readonly returnWait = new Durations();
   readonly input = new Durations();
   readonly counts = { batches: 0, bytesInFlight: 0, peakBytes: 0, rejected: 0, overloadCloses: 0, restarts: 0 };
 }
@@ -50,7 +62,11 @@ export class GatewayBridge {
   private resume?: NodeJS.Immediate;
   private readonly pending = new Map<number, Receipt>();
   private readonly indexes = new Map<Encoded, number>();
-  private ops = new Int32Array(8192);
+  private lastMessage?: ServerMsg;
+  private lastData?: Encoded;
+  private lastIndex = 0;
+  private ops = new Int32Array(MAX_COMMANDS * 2);
+  private readonly freeFlags: Uint8Array<SharedArrayBuffer>[] = [];
   private used = 0;
   private readonly frames: Uint8Array[] = [];
   private frameSize = 0;
@@ -65,7 +81,7 @@ export class GatewayBridge {
 
   constructor(private readonly accept: Accept, private readonly post: (msg: ToGateway) => void,
     private readonly wire: Required<WireStats>, private readonly metrics: GatewayMetrics,
-    private readonly profile?: WorldProfile) {}
+    private readonly profile?: WorldProfile, private readonly earlyAck = false) {}
 
   receive(msg: Exclude<FromGateway, { type: 'ready' }>): void {
     if (this.stopped) return;
@@ -88,8 +104,17 @@ export class GatewayBridge {
     } else {
       const receipt = this.pending.get(msg.serial)!;
       this.pending.delete(msg.serial);
-      this.metrics.ack.add(performance.now() - receipt.start);
-      this.release(receipt, msg.sent);
+      const now = performance.now();
+      this.metrics.ack.add(now - receipt.start);
+      if (this.profile && msg.began !== undefined && msg.ended !== undefined) {
+        this.metrics.batchWait.add(receipt.posted - receipt.start);
+        this.metrics.queue.add(msg.began - receipt.posted);
+        this.metrics.write.add(msg.ended - msg.began);
+        this.metrics.returnWait.add(now - msg.ended);
+      }
+      this.release(receipt, receipt.written ?? msg.sent);
+      // 只回收当前通道已收到回执的槽。旧线程失效时连池一起丢弃。
+      if (receipt.written) this.freeFlags.push(receipt.written);
     }
   }
 
@@ -124,7 +149,7 @@ export class GatewayBridge {
   }
 
   private connect(id: number): void {
-    const peer: Remote = { open: true, queued: 0, serial: -1, slot: 0, receiver: undefined! };
+    const peer: Remote = { open: true, queued: 0, serial: -1, slot: 0, snapshotSlot: 0, receiver: undefined! };
     const close = (code: number, reason: string) => {
       if (!peer.open) return;
       peer.open = false;
@@ -136,10 +161,19 @@ export class GatewayBridge {
       close,
       conn: {
         canSend: () => peer.open,
+        snapshotWritten: this.earlyAck ? complete => {
+          const batch = peer.latest;
+          return !!(peer.open && batch?.written && batch.callbacks[peer.snapshotSlot] === complete &&
+            Atomics.load(batch.written, peer.snapshotSlot) === 1);
+        } : undefined,
         send: msg => {
           if (!peer.open) return;
-          const data = encodeControl(msg, this.profile);
-          if (data.transient && peer.queued > SNAPSHOT_DROP_BYTES) return;
+          const sample = this.profile?.inTick ? this.profile.tickEnqueue : this.profile?.outsideEnqueue;
+          const at = sample?.start() ?? -1;
+          // 同一对象连续广播时复用本批索引；背压和额度始终逐个连接计算。
+          const repeated = msg === this.lastMessage;
+          const data = repeated ? this.lastData! : encodeControl(msg, this.profile);
+          if (data.transient && peer.queued > SNAPSHOT_DROP_BYTES) { sample?.finish(at); return; }
           const receipt = this.reserve(peer, data.size);
           if (!receipt) {
             if (!data.transient) {
@@ -147,11 +181,18 @@ export class GatewayBridge {
               this.wire.slowDisconnects++;
               close(1013, 'overload');
             }
+            sample?.finish(at);
             return;
           }
-          let index = this.indexes.get(data);
-          if (index === undefined) { index = this.indexes.size; this.indexes.set(data, index); }
-          this.append(id, index, receipt);
+          if (!repeated) {
+            let index = this.indexes.get(data);
+            if (index === undefined) { index = this.indexes.size; this.indexes.set(data, index); }
+            this.lastMessage = msg;
+            this.lastData = data;
+            this.lastIndex = index;
+          }
+          this.append(id, this.lastIndex, receipt);
+          sample?.finish(at);
         },
         sendSnapshotAsync: (bytes, complete) => {
           const receipt = peer.open && peer.queued <= SNAPSHOT_DROP_BYTES && this.reserve(peer, bytes.byteLength);
@@ -160,6 +201,10 @@ export class GatewayBridge {
           if (!receipt.callbacks.length) queueMicrotask(() => {
             if (this.current === receipt && !this.stopped) this.flush();
           });
+          if (this.earlyAck) {
+            peer.latest = receipt;
+            peer.snapshotSlot = receipt.callbacks.length;
+          }
           receipt.callbacks.push(complete);
           this.frames.push(bytes);
           this.frameSize += bytes.length;
@@ -178,7 +223,7 @@ export class GatewayBridge {
     if (peer.queued + size > DISCONNECT_BYTES || counts.bytesInFlight + size > MAX_PENDING ||
         this.pending.size >= MAX_BATCHES) return;
     if (!this.current) {
-      this.current = { peers: [], costs: [], callbacks: [], size: 0, start: performance.now() };
+      this.current = { peers: [], costs: [], callbacks: [], size: 0, start: performance.now(), posted: 0 };
       this.scheduled = setImmediate(() => this.flush());
     }
     const batch = this.current;
@@ -207,6 +252,7 @@ export class GatewayBridge {
     if (!receipt) return;
     clearImmediate(this.scheduled);
     this.current = undefined;
+    const packAt = this.profile?.gatewayPack.start() ?? -1;
     // 多个连接可能引用同一分片的不同子段，不能转移原缓冲使其余连接失效。
     const frames = new Uint8Array(this.frameSize);
     let at = 0;
@@ -216,15 +262,30 @@ export class GatewayBridge {
     this.metrics.counts.batches++;
     const small = this.used < this.ops.length / 2;
     const ops = small ? this.ops.slice(0, this.used) : this.ops.subarray(0, this.used);
-    if (!small) this.ops = new Int32Array(8192);
-    this.post({ type: 'write', serial, ops, frames, controls: [...this.indexes.keys()] });
+    if (!small) this.ops = new Int32Array(MAX_COMMANDS * 2);
+    const snapshots = receipt.callbacks.length;
+    if (this.earlyAck && snapshots) {
+      const flags = this.freeFlags.pop();
+      receipt.written = flags ? flags.fill(0, 0, snapshots) : new Uint8Array(new SharedArrayBuffer(MAX_COMMANDS));
+    }
+    const controls = [...this.indexes.keys()];
+    this.profile?.gatewayPack.finish(packAt);
+    const postAt = this.profile?.gatewayPost.start() ?? -1;
+    if (this.profile) receipt.posted = performance.now();
+    this.post({ type: 'write', serial, ops, frames, controls, snapshots, written: receipt.written });
+    this.profile?.gatewayPost.finish(postAt);
     this.used = this.frames.length = this.frameSize = 0;
+    this.lastMessage = this.lastData = undefined;
     this.indexes.clear();
   }
 
   private release(receipt: Receipt, sent?: Uint8Array): void {
     this.metrics.counts.bytesInFlight -= receipt.size;
-    for (let i = 0; i < receipt.peers.length; i++) receipt.peers[i].queued -= receipt.costs[i];
+    for (let i = 0; i < receipt.peers.length; i++) {
+      const peer = receipt.peers[i];
+      peer.queued -= receipt.costs[i];
+      if (peer.latest === receipt) peer.latest = undefined;
+    }
     receipt.callbacks.forEach((done, index) => done(sent?.[index] === 1));
   }
 

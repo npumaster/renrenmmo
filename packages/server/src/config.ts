@@ -18,6 +18,7 @@ export interface Config {
   syncPipeline: boolean;
   syncWorkerViews: boolean;
   gatewayPort: number;
+  gatewayEarlyAck: boolean;
   saveConcurrency: number;
   databaseUrl: string;
   redisUrl: string;
@@ -48,6 +49,7 @@ export function loadConfig(): Config {
     syncPipeline: integer('SYNC_PIPELINE', 1, 0, 1) === 1,
     syncWorkerViews: integer('SYNC_WORKER_VIEWS', 0, 0, 1) === 1,
     gatewayPort,
+    gatewayEarlyAck: integer('WS_GATEWAY_EARLY_ACK', 0, 0, 1) === 1,
     saveConcurrency: integer('SAVE_CONCURRENCY', 4, 1, 8),
     databaseUrl: required('DATABASE_URL'),
     redisUrl: required('REDIS_URL'),

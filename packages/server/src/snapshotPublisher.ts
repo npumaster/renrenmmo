@@ -49,13 +49,17 @@ export class SnapshotPublisher {
       // 两组交错采样，但都需要完整邻居。不能提前消费另一组的怪物变更。
       if (this.compute?.syncAlt && p.id % 2 !== phase) continue;
       p.sampledViewSize = p.visiblePlayers.size;
-      p.viewReset = undefined;
-      // 到采样时尚未确认就从关键帧开始。晚到的确认仍计入吞吐，但不能回写基线。
-      if (p.pendingSnapshot) {
+      // 先按旧的重置原因校验写入。批次回执可能还在事件队列中，未写入时仍须发关键帧。
+      const pending = p.pendingSnapshot;
+      if (pending) {
+        const written = p.conn.snapshotWritten?.(pending);
+        if (written) pending(true, true);
+        else if (p.disconnectedUntil === null) this.replication.syncStats.unconfirmedBases++;
         p.pendingSnapshot = undefined;
-        if (p.disconnectedUntil === null) this.replication.syncStats.unconfirmedBases++;
       }
+      p.viewReset = undefined;
       const base = !group.reset && (p.conn.sendSnapshot || p.conn.sendSnapshotAsync) && now < p.nextKeyframe ? p.lastFrame : 0;
+      if (pending && base) this.replication.syncStats.earlyConfirmed++;
       p.pendingEntries = this.deltaRepair && sampled && base ? [] : undefined;
       if (p.disconnectedUntil !== null) continue;
       if (rosters) group.rosters.write(actors.length - 1, p.id, p.viewRevision, p.visiblePlayers);

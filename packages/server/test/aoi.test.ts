@@ -35,10 +35,24 @@ describe('AoiGrid', () => {
     expect(change).not.toBeNull();
     expect(change!.from).toBe(cell(3, 3));
     expect(change!.to).toBe(cell(4, 3));
-    expect(change!.entered.sort((a, b) => a - b)).toEqual([cell(5, 2), cell(5, 3), cell(5, 4)]);
-    expect(change!.left.sort((a, b) => a - b)).toEqual([cell(2, 2), cell(2, 3), cell(2, 4)]);
+    expect(change!.entered).toEqual([cell(5, 2), cell(5, 3), cell(5, 4)]);
+    expect(change!.left).toEqual([cell(2, 2), cell(2, 3), cell(2, 4)]);
     expect(grid.idsIn(cell(3, 3)).has(1)).toBe(false);
     expect(grid.idsIn(cell(4, 3)).has(1)).toBe(true);
+  });
+
+  it('相邻跨格复用几何差集，但逐个迁移实体；远跳和反向移动重新按方向计算', () => {
+    const grid = new AoiGrid(256, 32);
+    grid.add(1, 0, 0);
+    grid.add(2, 0, 0);
+    const forward = grid.move(1, 32, 32)!;
+    expect(grid.move(2, 32, 32)).toBe(forward);
+    expect([...grid.idsIn(cell(1, 1))]).toEqual([1, 2]);
+    expect(grid.move(1, 0, 0)!.left).toEqual(forward.entered);
+    const jump = grid.move(1, 255, 255)!;
+    expect(jump.left).toEqual(grid.neighbors(0));
+    expect(jump.entered).toEqual(grid.neighbors(63));
+    expect(grid.cellOf(2)).toBe(cell(1, 1));
   });
 
   it('移除实体后不再出现在格子里', () => {

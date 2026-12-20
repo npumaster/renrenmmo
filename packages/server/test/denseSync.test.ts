@@ -50,6 +50,29 @@ function delayedWorld(workerViews = true) {
 }
 
 describe('单世界同步', () => {
+  it('提前读取已写入的完整修复不建立增量基线，正式回执才结算一次跨窗口修复', () => {
+    const { w, release } = delayedWorld();
+    const frames: SnapshotFrame[] = [], acks: ((sent: boolean) => void)[] = [];
+    const id = w.join('甲', {
+      send() {},
+      sendSnapshotAsync(bytes, done) { frames.push(decodeSnapshot(bytes)!); acks.push(done); },
+      snapshotWritten: done => done === acks[0],
+    }, 0, { x: 70, z: 70 });
+    w.tick(50); w.tick(100);
+    w.requestKeyframe(id);
+    release();
+    w.tick(150); w.tick(200);
+    release();
+    expect(frames.map(f => f.base)).toEqual([0, 0]);
+    expect(w.syncStats).toMatchObject({ pendingRepairs: 1, sentRepairedFrames: 0, earlyConfirmed: 0 });
+    acks[0](true);
+    expect(w.syncStats).toMatchObject({ pendingRepairs: 0, sentRepairedFrames: 1 });
+    acks[1](true);
+    w.tick(250); w.tick(300);
+    release();
+    expect(frames[2].base).toBe(2);
+  });
+
   it('格子中心涌入人群后，站在自己脚边的老邻居还能留下', () => {
     const planner = new SnapshotPlanner(), cols = Math.ceil(256 / AOI_CELL_SIZE);
     const actor = (id: number, at: number): SyncActor => ({ snap: [id, at, at, 0, 100],

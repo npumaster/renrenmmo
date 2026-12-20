@@ -13,7 +13,7 @@ let scheduled: NodeJS.Immediate | undefined;
 const MAX_INPUTS = 32768;
 
 function post(msg: FromGateway): void {
-  port.postMessage(msg, msg.type === 'ack' ? [msg.sent.buffer as ArrayBuffer] : []);
+  port.postMessage(msg, msg.type === 'ack' && msg.sent ? [msg.sent.buffer] : []);
 }
 
 function flush(): void {
@@ -57,9 +57,10 @@ const endpoint = socketEndpoint(server, peer => {
   };
 }, wire, undefined, limit);
 
-function write({ serial, ops, controls, frames }: Writes): void {
-  const flags: number[] = [];
-  let at = 0;
+function write({ serial, ops, controls, frames, snapshots, written }: Writes): void {
+  const began = performance.now();
+  const sent = !written && snapshots ? new Uint8Array(snapshots) : undefined;
+  let at = 0, slot = 0;
   for (let i = 0; i < ops.length; i += 2) {
     const peer = peers.get(ops[i]), code = ops[i + 1];
     if (code >= 0) {
@@ -67,11 +68,16 @@ function write({ serial, ops, controls, frames }: Writes): void {
     } else {
       const end = at - code;
       // 断开的连接也要消费段长和确认槽，不能让下一位收到它的数据。
-      flags.push(peer?.conn.sendSnapshot!(frames.subarray(at, end)) ? 1 : 0);
+      if (peer?.conn.sendSnapshot!(frames.subarray(at, end))) {
+        // sendSnapshot 已先刷新可靠消息，再将二进制帧交给 ws；排入线程队列不算成功。
+        if (written) Atomics.store(written, slot, 1);
+        else sent![slot] = 1;
+      }
+      slot++;
       at = end;
     }
   }
-  post({ type: 'ack', serial, sent: Uint8Array.from(flags), wire });
+  post({ type: 'ack', serial, sent, wire, began, ended: performance.now() });
 }
 
 let reporting = false;

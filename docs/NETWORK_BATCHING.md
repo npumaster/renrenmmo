@@ -26,4 +26,12 @@
 - **故障**：启动失败直接报告。运行中异常退出或连续 10 秒无响应时，旧批次按失败结束，连接按普通断线处理，保留原 PvP 滞留与存档机制。1 秒后在原端口重建，旧通道不复用，客户端需重连。正常关服不重启。
 - **测量**：`gatewayInput` 从网关收包到主线程处理，`gatewayAck` 从批次首条入队到主线程收到确认（控制消息仅表示交给网关发送队列），`workerUtilization.gateway` 记录网关活跃度。`gateway.peakBytesSinceStart` 为进程启动以来跨线程在途峰值；`network.bufferedBytes` 是网关每 250 ms 采样的 socket 缓冲量。两者不可相加视作同一时刻积压。网关模式下 `profile` 只测主线程，不把网关内部组帧、写出与解码视作零成本，`syncDelivery` 不包含异步写出。
 
-定向验证：`pnpm test packages/server/test/connection.test.ts packages/server/test/gateway.test.ts`。实际吞吐和长稳内存需结合[单世界性能回归](WORLD_PERFORMANCE.md)独立验证。
+### 提前读取写入结果（默认关闭）
+
+`WS_GATEWAY_EARLY_ACK=1` 只在独立网关启用。每批有快照才借用一块 4096 字节的共享标记，最多 256 块（1 MiB 数据区）。复用前清零本批用到的槽。网关对每个快照消费一个槽，断开或背压拒收时保留零；只有 `sendSnapshot` 成功才原子置位。普通路径直接返回定长结果数组。连续广播按同一消息对象复用批内索引，换批清除，不共享连接额度。
+
+采样时若回执未处理，主线程非阻塞读取当前连接最近一次投递的槽，核对回调身份、连接和重置原因。`earlyConfirmed` 仅计由此取得非零采样基线的人次，不包含完整修复、组重置或到期关键帧。`unconfirmedBases` 是采样时仍未确认的人次，其中也可能有本来就该发关键帧的连接。两者不能相加推算丢帧。批次回执仍是发送统计、修复结算和归还额度的唯一入口；旧线程的标记池不交给新线程。
+
+`WORLD_PROFILE=1` 额外记录每个回执的四段时间：`gatewayBatchWait`（首条入队到开始投递）、`gatewayQueue`（开始跨线程投递到网关开始处理，含消息复制）、`gatewayWrite`（网关处理整批）、`gatewayReturn`（处理完到主线程消费回执）。各段分位数不可相加。`tickBroadcast` 抽样世界步内的附近广播，`tickEnqueue` / `outsideEnqueue` 分别抽样步内外的网关控制消息入队，`gatewayPack` / `gatewayPost` 抽样批次打包和投递。它们可能相互包含。
+
+定向验证：`pnpm test packages/server/test/connection.test.ts packages/server/test/gateway.test.ts packages/server/test/denseSync.test.ts`。实际吞吐和长稳内存需结合[单世界性能回归](WORLD_PERFORMANCE.md)独立验证。

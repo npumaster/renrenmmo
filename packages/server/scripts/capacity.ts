@@ -46,7 +46,7 @@ if (values['local-cleanup']) {
 }
 
 interface Stats extends Sample {
-  gateway?: { online: boolean; port: number; bytesInFlight: number; peakBytes: number; batches: number;
+  gateway?: { online: boolean; port: number; earlyAck?: boolean; bytesInFlight: number; peakBytes: number; batches: number;
     rejected: number; overloadCloses: number; restarts: number };
   dbPool?: { waiting: number };
   saves: { failedFlushes: number; oldestPendingTransferMs: number };
@@ -225,7 +225,7 @@ async function stage(count: number, seconds: number, scenario: string): Promise<
     const { tick, lag, move, ...stagesMs } = hist;
     const snapshotRate = sum('snapshots') / seconds / count;
     const networkWorker = end.gateway && baseline.gateway ? {
-      port: end.gateway.port, online: end.gateway.online, peakBytesSinceStart: end.gateway.peakBytes,
+      port: end.gateway.port, online: end.gateway.online, earlyAck: end.gateway.earlyAck, peakBytesSinceStart: end.gateway.peakBytes,
       bytesInFlight: end.gateway.bytesInFlight, batches: end.gateway.batches - baseline.gateway.batches,
       rejected: end.gateway.rejected - baseline.gateway.rejected,
       overloadCloses: end.gateway.overloadCloses - baseline.gateway.overloadCloses,

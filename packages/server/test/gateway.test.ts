@@ -7,18 +7,19 @@ import type { SnapshotFrame } from '@mmo/shared';
 import { Gateway } from '../src/gateway';
 import { GatewayBridge, GatewayMetrics, type ToGateway } from '../src/gatewayBridge';
 import type { Peer } from '../src/socketEndpoint';
+import { WorldProfile } from '../src/metrics';
 import { World } from '../src/world';
 
 const totals = () => ({ bytes: 0, sentSnapshots: 0, skippedSnapshots: 0, slowDisconnects: 0, controlMessages: 0, controlWrites: 0 });
 const turn = () => new Promise<void>(resolve => setImmediate(resolve));
 
-function channel() {
+function channel(earlyAck = false) {
   const peers: Peer[] = [], posts: ToGateway[] = [], wire = totals(), metrics = new GatewayMetrics();
   const message = vi.fn(), closed = vi.fn();
   const bridge = new GatewayBridge(peer => {
     peers.push(peer);
     return { message, closed };
-  }, msg => posts.push(msg), wire, metrics);
+  }, msg => posts.push(msg), wire, metrics, new WorldProfile(), earlyAck);
   bridge.receive({ type: 'inputs', events: [{ event: 'open', id: 1 }, { event: 'open', id: 2 }] });
   return { peers, posts, wire, metrics, bridge, message, closed };
 }
@@ -48,6 +49,74 @@ describe('独立网关', () => {
     expect(doneB.mock.calls).toEqual([[true]]);
     expect(wire).toEqual(ack.wire);
     expect(metrics.counts.bytesInFlight).toBe(0);
+    bridge.stop();
+  });
+
+  it('广播跨批后重建索引，同内容的不同对象不复用原索引', async () => {
+    const { peers: [a], bridge, posts } = channel();
+    const msg = { t: 'leave' as const, ids: [1] };
+    a.conn.send({ ...msg });
+    for (let i = 0; i < 4096; i++) a.conn.send(msg);
+    await turn();
+    const writes = posts.filter(m => m.type === 'write');
+    expect(writes.map(b => b.controls.length)).toEqual([2, 1]);
+    expect([...writes[1].ops]).toEqual([1, 0]);
+    bridge.stop();
+  });
+
+  it('共享写入只确认对应连接和槽，回执前不归还额度，复用前清零，线程退出不补成功', async () => {
+    const { peers: [a, b], posts, bridge, metrics } = channel(true);
+    const first = vi.fn(), other = vi.fn(), next = vi.fn();
+    a.conn.sendSnapshotAsync!(Uint8Array.of(1), first);
+    b.conn.sendSnapshotAsync!(Uint8Array.of(2), other);
+    expect(a.conn.snapshotWritten!(first)).toBe(false);
+    await turn();
+    const batch = posts.find(m => m.type === 'write')!;
+    Atomics.store(batch.written!, 0, 1);
+    expect(a.conn.snapshotWritten!(first)).toBe(true);
+    expect(a.conn.snapshotWritten!(other)).toBe(false);
+    expect(b.conn.snapshotWritten!(other)).toBe(false);
+    expect(metrics.counts.bytesInFlight).toBe(18);
+    expect(first).not.toHaveBeenCalled();
+    const began = performance.now();
+    bridge.receive({ type: 'ack', serial: batch.serial, wire: totals(), began, ended: began });
+    for (const stage of [metrics.batchWait, metrics.queue, metrics.write, metrics.returnWait]) expect(stage.read().count).toBe(1);
+    expect(first.mock.calls).toEqual([[true]]);
+    expect(other.mock.calls).toEqual([[false]]);
+    a.conn.sendSnapshotAsync!(Uint8Array.of(3), next);
+    await turn();
+    const second = posts.filter(m => m.type === 'write')[1];
+    expect(second.written).toBe(batch.written);
+    expect(a.conn.snapshotWritten!(next)).toBe(false);
+    Atomics.store(second.written!, 0, 1);
+    expect(a.conn.snapshotWritten!(first)).toBe(false);
+    bridge.stop();
+    expect(next.mock.calls).toEqual([[false]]);
+    expect(metrics.counts.bytesInFlight).toBe(0);
+  });
+
+  it('回执未消费也能用已写入的基线，关键帧请求和未写入仍优先，旧回执不覆盖新投递', async () => {
+    const { peers: [a], posts, bridge } = channel(true);
+    const w = new World(emptyMap());
+    const id = w.join('甲', a.conn, 0, { x: 70, z: 70 });
+    const step = async (n: number) => {
+      w.tick(n - 50); w.tick(n);
+      await turn();
+      return posts.filter(m => m.type === 'write').at(-1)!;
+    };
+    const one = await step(100);
+    Atomics.store(one.written!, 0, 1);
+    const two = await step(200);
+    expect(decodeSnapshot(two.frames)?.base).toBe(1);
+    Atomics.store(two.written!, 0, 1);
+    w.requestKeyframe(id);
+    const three = await step(300);
+    expect(decodeSnapshot(three.frames)?.base).toBe(0);
+    bridge.receive({ type: 'ack', serial: one.serial, wire: totals() });
+    bridge.receive({ type: 'ack', serial: two.serial, wire: totals() });
+    const four = await step(400);
+    expect(decodeSnapshot(four.frames)?.base).toBe(0);
+    expect(w.syncStats).toMatchObject({ earlyConfirmed: 1, unconfirmedBases: 1 });
     bridge.stop();
   });
 
@@ -133,7 +202,7 @@ describe('独立网关', () => {
     expect(w.syncStats.unconfirmedBases).toBe(1);
   });
 
-  it('真实网关过滤非法输入、控制先于快照，线程退出断开旧连接并在原端口恢复', async () => {
+  it.each([false, true])('真实网关过滤非法输入、控制先于快照，线程退出断开旧连接并在原端口恢复，提前确认 %s', async earlyAck => {
     const wire = totals(), closed = vi.fn(), done = vi.fn(), message = vi.fn();
     const frame = encodeSnapshot({ seq: 1, base: 0, time: 100, entities: [[1, 10, 10, 0, 80]] });
     const gateway = new Gateway(0, 8, peer => ({
@@ -144,7 +213,7 @@ describe('独立网关', () => {
         peer.conn.sendSnapshotAsync!(frame, done);
       },
       closed,
-    }), wire);
+    }), wire, undefined, earlyAck);
     const sockets: WebSocket[] = [];
     try {
       await gateway.listen();

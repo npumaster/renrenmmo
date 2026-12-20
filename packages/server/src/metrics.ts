@@ -48,6 +48,13 @@ export class WorkSample {
 }
 
 export class WorldProfile {
+  inTick = false;
+  tickBroadcast = new WorkSample();
+  tickEnqueue = new WorkSample();
+  outsideEnqueue = new WorkSample();
+  gatewayPack = new WorkSample();
+  gatewayPost = new WorkSample();
+  cellLookup = new WorkSample();
   playerState = new WorkSample();
   movement = new WorkSample();
   crossCell = new WorkSample();

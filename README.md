@@ -184,13 +184,14 @@
 | `MAP_SEED` | 否 | `20261127` | 地图种子。换种子后，存档位置落在河水或障碍物里的存活角色会回到村里，保留血量和物品 |
 | `MAX_PLAYERS` | 否 | `2000` | 同时在线人数上限 |
 | `WS_GATEWAY_PORT` | 否 | `0` | 本机独立 WebSocket 线程原型，0 为原路径。仅 `HOST=127.0.0.1` 可指定独立端口 1024–65535，不能用 5173 或 HTTP 端口 |
+| `WS_GATEWAY_EARLY_ACK` | 否 | `0` | 仅独立网关对照。设为 1 时采样前读取网关已写入的快照标记，发送计数和额度仍等正常回执 |
 | `PATH_WORKERS` | 否 | `2` 或 `4` | 玩家绕墙寻路线程数 0–8。可用逻辑 CPU ≥8 时默认 4，否则 2；0 为主线程 |
 | `PATH_BATCH_SIZE` | 否 | `32` | 每批后台寻路任务数 1–32，每线程最多预留两批 |
 | `SYNC_WORKER` | 否 | `1`、`2` 或 `4` | 视野和快照线程总数 0–6。可用逻辑 CPU 不足 6 时默认 1，6–11 默认 2，≥12 默认 4；0 为主线程 |
 | `SYNC_PIPELINE` | 否 | `1` | 同步线程不少于 2 时按观察者奇偶分组，轮流采样，组间计算和投递可重叠；设为 0 恢复单组 |
 | `SYNC_WORKER_VIEWS` | 否 | `0` | 开发服设为 1 时，同步线程根据已可靠通知的玩家名单计算进出差集和修补偏移；无同步线程时走主线程 |
 | `SYNC_DELTA_REPAIR` | 否 | `0` | 设为 1 在测试服尝试局部修复后台增量帧的混合进出；默认只做原有的单向修复 |
-| `WORLD_PROFILE` | 否 | `0` | 设为 1 抽样主线程工作耗时和控制帧等待，供开发服对照 |
+| `WORLD_PROFILE` | 否 | `0` | 设为 1 抽样主线程工作和控制帧等待，记录每步主线程 CPU（如支持）和网关批次各段耗时 |
 | `SAVE_CONCURRENCY` | 否 | `4` | 独立角色的普通背包事务并发数 1–8，1 为串行。共用连接池，不改变游戏判定 |
 
 同步频率、地图大小、移动速度、血量、伤害、掉落概率、商人和仓库管理员的位置等游戏参数在 `packages/shared/src/constants.ts`，怪物数量和等级在 `packages/shared/src/monsters.ts`，物品的定义和价格在 `packages/shared/src/items.ts`。
@@ -297,6 +298,8 @@ pnpm capacity --url ws://127.0.0.1:18080/ws --gateway-port 18081 --count 2000 --
 ```
 
 `--url` 保留原端口，`--gateway-port` 只改变 WebSocket 目的端口。对照组重启测试服时设 `WS_GATEWAY_PORT=0`，发压命令去掉 `--gateway-port`。`bots` 也支持同一参数。网关拒收、过载断开、重启或没有写入批次时本档不通过。页面和线上反代未改为分端口，不要在线上开启。详见[网关与合批](docs/NETWORK_BATCHING.md)。
+
+比较确认策略时保持网关端口不变，仅切换 `WS_GATEWAY_EARLY_ACK=0/1` 并重启测试服。核对 `gateway.earlyAck`、`earlyConfirmed` 和 `unconfirmedBases`，同时比较实收频率、同步等待、Tick、带宽和跳步。提前确认不是客户端收讫，不能当作额外发送量。结果见[单世界性能回归](docs/WORLD_PERFORMANCE.md)。
 
 | 场景 | 运行方式与观察项 |
 | --- | --- |

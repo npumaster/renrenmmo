@@ -491,7 +491,7 @@ export class World {
       },
     });
     this.view = new VisibilityManager(this.aoi, this.players, this.entities, this.duels, this.profile);
-    this.messages = new MessageDispatcher(this.players, this.view);
+    this.messages = new MessageDispatcher(this.players, this.view, this.profile);
     const clock = () => this.clock;
     this.replication = new ReplicationService(this.players, this.entities, this.view, clock, this.profile);
     this.publisher = new SnapshotPublisher(this.players, this.monsters, this.view, this.replication,
@@ -723,13 +723,15 @@ export class World {
       nextAppearanceAt: now,
       disconnectedUntil: null,
       // 先固定高频可选字段的布局，避免首次移动、战斗、拾取的顺序让玩家对象产生不同形状。
-      sampledViewSize: 0, viewReset: undefined, pendingEntries: undefined,
+      sampledViewSize: 0, viewReset: undefined, pendingEntries: undefined, pendingSnapshot: undefined,
       keyboardAt: undefined, keyboardRemainingMs: undefined, jumpLandedAt: undefined,
       jumpMoveTarget: undefined, targetSeq: undefined, motion: undefined, combatStanceUntil: undefined,
       brokenArmorUntil: undefined, frostUntil: undefined, armorBreakUntil: undefined, repelUntil: undefined,
       lootPendingSince: undefined, warehouseChange: undefined, discarded: undefined, military: undefined,
       rationsUntil: undefined, nextRationAt: undefined, fireResistUntil: undefined, restAt: undefined,
       partyId: undefined, mageCast: undefined, spellLifestealBudget: undefined, work: undefined,
+      villageRest: undefined, relicId: undefined, relicUntil: undefined, stunnedUntil: undefined,
+      dodgeUntil: undefined, trialId: undefined, runeOffer: undefined, scavengerPicks: undefined, awaitingWarehouse: undefined,
       lastPvpAt: -Infinity,
       lastAttacker: 0, attackedAt: -Infinity, enteredWorldAt: now,
       visiblePlayers: new Set(), observers: new Set(), viewRevision: 0, sentViewRevision: -1, monstersChanged: false,
@@ -2910,7 +2912,7 @@ export class World {
         p.nextRationAt = now + 1000;
         if (now >= p.rationsUntil || p.hp >= p.maxHp) p.rationsUntil = p.nextRationAt = undefined;
       }
-      if (p.path && !this.keyboardSteps.has(p)) {
+      if (p.path && (!this.keyboardSteps.size || !this.keyboardSteps.has(p))) {
         const movedAt = profile?.movement.start() ?? -1;
         // 落地可能发生在两个 tick 之间，空中的那部分时间已经算进了跳跃。
         const speed = this.playerSpeedFactor(p, now);
@@ -2925,10 +2927,10 @@ export class World {
         profile?.movement.finish(movedAt);
         this.view.afterMove(p);
       }
-      p.keyboardRemainingMs = undefined;
-      p.jumpLandedAt = undefined;
+      if (p.keyboardRemainingMs !== undefined) p.keyboardRemainingMs = undefined;
+      if (p.jumpLandedAt !== undefined) p.jumpLandedAt = undefined;
       // 本步只有计划中的胜者能捡到；仍按移动后的真实位置重新核对距离与视线。
-      if (p.lootWrites === 0 && this.plannedPickers.has(p)) this.pickUpNearby(p, now);
+      if (this.plannedPickers.size && p.lootWrites === 0 && this.plannedPickers.has(p)) this.pickUpNearby(p, now);
       const combatAt = profile?.combat.start() ?? -1;
       if (p.firearm.reloadUntil !== null || p.firearm.charge || isPistol(p.publishedEquipment)) this.updateFirearm(p, now);
       if (p.targetId !== 0 && (!p.manualAttack || p.manualAttackUntil > now)) this.playerAttack(p, now);

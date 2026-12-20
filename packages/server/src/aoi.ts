@@ -1,10 +1,10 @@
 export interface CellChange {
-  from: number;
-  to: number;
+  readonly from: number;
+  readonly to: number;
   /** 移动后新进入视野的格子。 */
-  entered: number[];
+  readonly entered: readonly number[];
   /** 移动后离开视野的格子。 */
-  left: number[];
+  readonly left: readonly number[];
 }
 
 /**
@@ -18,6 +18,7 @@ export class AoiGrid {
   private readonly cellSize: number;
   private readonly cells: Set<number>[] = [];
   private readonly neighborList: number[][] = [];
+  private readonly transitions = new Map<number, CellChange>();
   private readonly entityCell = new Map<number, number>();
 
   constructor(mapSize: number, cellSize: number) {
@@ -72,14 +73,20 @@ export class AoiGrid {
     this.cells[from].delete(id);
     this.cells[to].add(id);
     this.entityCell.set(id, to);
+    const key = from * this.cells.length + to;
+    const cached = this.transitions.get(key);
+    if (cached) return cached;
     const before = this.neighborList[from];
     const after = this.neighborList[to];
-    return {
+    const change = {
       from,
       to,
       entered: after.filter((c) => !before.includes(c)),
       left: before.filter((c) => !after.includes(c)),
     };
+    // 普通行走只会跨到相邻格；远距离传送不能把缓存扩成全图格数的平方。
+    if (before.includes(to)) this.transitions.set(key, change);
+    return change;
   }
 
   cellOf(id: number): number | undefined {

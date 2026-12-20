@@ -143,7 +143,9 @@ export class VisibilityManager {
 
   /** 实体移动之后更新 AOI，跨格时通知视野的变化。 */
   afterMove(e: Character): void {
+    const at = this.profile?.cellLookup.start() ?? -1;
     const change = this.aoi.move(e.id, e.x, e.z);
+    this.profile?.cellLookup.finish(at);
     if (change) {
       const crossAt = e.kind === 'player' ? this.profile?.crossCell.start() : undefined;
       if (e.kind === 'player') {
@@ -174,27 +176,33 @@ export class VisibilityManager {
   /** 实体跨格后，和新进入、离开视野的实体互相通知。 */
   private onCellChange(e: Character, change: CellChange): void {
     if (change.left.length > 0) {
-      const selfLeave: ServerMsg = { t: 'leave', ids: [e.id] };
-      const left: number[] = [];
+      let selfLeave: ServerMsg | undefined;
       if (e.kind === 'player') {
+        let left: number[] | undefined;
+        let hasPlayers = false;
         for (const c of change.left) {
+          if (this.playersByCell[c]?.size) hasPlayers = true;
           const others = this.nonPlayers[c];
-          if (others?.size) for (const other of others) if (this.changeView(e, other, false)) left.push(other.id);
+          if (others?.size) for (const other of others) if (this.changeView(e, other, false)) (left ??= []).push(other.id);
         }
-        // 只查实际互见的两张名单，不能假设双方都看得见对方。
-        for (const id of e.visiblePlayers) {
-          if (change.left.includes(this.aoi.cellOf(id)!) && this.changeView(e, this.players.get(id)!, false)) left.push(id);
+        // 外沿无人时两张名单均不可能缩小；否则仍要分别处理非对称的可见关系。
+        if (hasPlayers) {
+          for (const id of e.visiblePlayers) {
+            if (change.left.includes(this.aoi.cellOf(id)!) && this.changeView(e, this.players.get(id)!, false)) (left ??= []).push(id);
+          }
+          for (const other of e.observers) {
+            if (change.left.includes(this.aoi.cellOf(other.id)!) && this.changeView(other, e, false))
+              other.conn.send(selfLeave ??= { t: 'leave', ids: [e.id] });
+          }
         }
-        for (const other of e.observers) {
-          if (change.left.includes(this.aoi.cellOf(other.id)!) && this.changeView(other, e, false)) other.conn.send(selfLeave);
-        }
+        if (left) e.conn.send({ t: 'leave', ids: left });
       } else {
         for (const c of change.left) {
           const players = this.playersByCell[c];
-          if (players?.size) for (const other of players) if (this.changeView(other, e, false)) other.conn.send(selfLeave);
+          if (players?.size) for (const other of players) if (this.changeView(other, e, false))
+            other.conn.send(selfLeave ??= { t: 'leave', ids: [e.id] });
         }
       }
-      if (e.kind === 'player' && left.length > 0) e.conn.send({ t: 'leave', ids: left });
     }
     // 先扣除离场者。名单清空时从整个新九宫格补首批，包括两次视野重叠的格子。
     // 拥挤区仍有邻居时，空位交给最近邻排名，避免远端玩家反复进出。

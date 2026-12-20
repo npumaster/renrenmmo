@@ -15,11 +15,12 @@ export class Gateway {
   private online = false;
 
   constructor(private listenPort: number, private readonly limit: number, private readonly accept: Accept,
-    private readonly wire: Required<WireStats>, private readonly profile?: WorldProfile) {}
+    private readonly wire: Required<WireStats>, private readonly profile?: WorldProfile,
+    private readonly earlyAck = false) {}
 
   get bufferedBytes() { return this.bridge?.buffered ?? 0; }
   get activeMs() { return this.worker?.performance.eventLoopUtilization().active ?? 0; }
-  get stats() { return { port: this.listenPort, online: this.online, ...this.metrics.counts }; }
+  get stats() { return { port: this.listenPort, online: this.online, earlyAck: this.earlyAck, ...this.metrics.counts }; }
 
   listen(): Promise<void> {
     return new Promise((resolve, reject) => {
@@ -30,7 +31,7 @@ export class Gateway {
       this.worker = worker;
       const bridge = new GatewayBridge(this.accept, msg => {
         worker.postMessage(msg, msg.type === 'write' ? [msg.ops.buffer, msg.frames.buffer] : []);
-      }, this.wire, this.metrics, this.profile);
+      }, this.wire, this.metrics, this.profile, this.earlyAck);
       this.bridge = bridge;
       let last = performance.now(), ready = false;
       const watchdog = setInterval(() => {

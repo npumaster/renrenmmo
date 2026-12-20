@@ -1,20 +1,30 @@
 import type { ServerMsg } from '@mmo/shared';
 import type { Player } from './entity';
+import type { WorldProfile } from './metrics';
 import type { VisibilityManager } from './visibilityManager';
 
 /** 广播只读已生效的视野；命中不能向尚未见过攻击者的连接泄露编号。 */
 export class MessageDispatcher {
-  constructor(private readonly players: ReadonlyMap<number, Player>, private readonly view: VisibilityManager) {}
+  constructor(private readonly players: ReadonlyMap<number, Player>, private readonly view: VisibilityManager,
+    private readonly profile?: WorldProfile) {}
 
   /** 把消息发给能看到实体 id 的所有玩家（它自己是玩家的话也包括在内）。 */
   broadcastNear(id: number, msg: ServerMsg): void {
+    const sample = this.profile?.inTick ? this.profile.tickBroadcast : undefined;
+    const at = sample?.start() ?? -1;
+    this.dispatch(id, msg);
+    sample?.finish(at);
+  }
+
+  private dispatch(id: number, msg: ServerMsg): void {
     const cell = this.view.aoi.cellOf(id);
     if (cell === undefined) return;
     const player = this.players.get(id);
+    const attacker = msg.t === 'hit' ? this.players.get(msg.from) : undefined;
     if (player) {
-      if (msg.t !== 'hit' || this.knowsPlayer(player, msg.from)) player.conn.send(msg);
+      if (!attacker || this.knowsPlayer(player, attacker)) player.conn.send(msg);
       for (const observer of player.observers) {
-        if (msg.t !== 'hit' || this.knowsPlayer(observer, msg.from)) observer.conn.send(msg);
+        if (!attacker || this.knowsPlayer(observer, attacker)) observer.conn.send(msg);
       }
       return;
     }
@@ -22,7 +32,7 @@ export class MessageDispatcher {
       const observers = this.view.playersIn(c);
       if (!observers?.size) continue;
       for (const observer of observers) {
-        if (msg.t === 'hit' && !this.knowsPlayer(observer, msg.from)) continue;
+        if (attacker && !this.knowsPlayer(observer, attacker)) continue;
         observer.conn.send(msg);
       }
     }
@@ -38,7 +48,7 @@ export class MessageDispatcher {
     return sent;
   }
 
-  private knowsPlayer(p: Player, id: number): boolean {
-    return p.id === id || !this.players.has(id) || p.visiblePlayers.has(id);
+  private knowsPlayer(p: Player, attacker: Player): boolean {
+    return p === attacker || p.visiblePlayers.has(attacker.id);
   }
 }

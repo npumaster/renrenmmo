@@ -61,7 +61,7 @@ export interface Sample {
   process: { activeMs?: number; elapsedMs?: number; workerActiveMs?: Record<string, number[]> };
   sync: { repairedFrames: number; sentRepairedFrames?: number; partialRepairs?: number; revisionRepairs?: number;
     preparedViews?: number; appliedViews?: number; patchedEntries?: number;
-    pendingRepairs?: number; unconfirmedBases?: number;
+    pendingRepairs?: number; unconfirmedBases?: number; earlyConfirmed?: number;
     membershipRepairs?: number; invalidAdditions?: number; pinnedRepairs?: number; revisionCauses?: Record<string, number> };
   profile?: Record<string, { calls: number; count: number; ms: number }>;
 }
@@ -107,6 +107,7 @@ export function capacityDiagnostics(start: Sample, end: Sample) {
     partialRepairs: delta(start.sync.partialRepairs, end.sync.partialRepairs),
     pendingRepairChange: delta(start.sync.pendingRepairs, end.sync.pendingRepairs),
     unconfirmedBases: delta(start.sync.unconfirmedBases, end.sync.unconfirmedBases),
+    earlyConfirmed: delta(start.sync.earlyConfirmed, end.sync.earlyConfirmed),
     preparedViews: delta(start.sync.preparedViews, end.sync.preparedViews),
     appliedViews: delta(start.sync.appliedViews, end.sync.appliedViews),
     patchedEntries: delta(start.sync.patchedEntries, end.sync.patchedEntries),

@@ -473,10 +473,17 @@ async function main(): Promise<void> {
   });
   gcObserver.observe({ entryTypes: ['gc'] });
   const chatDispatch = new Durations();
-  const gateway = config.gatewayPort ? new Gateway(config.gatewayPort, config.maxPlayers * 2 + 128, accept, wire, world.profile) : undefined;
+  const gateway = config.gatewayPort ? new Gateway(config.gatewayPort, config.maxPlayers * 2 + 128,
+    accept, wire, world.profile, config.gatewayEarlyAck) : undefined;
+  // 线程计时在较早的 Node 22 中不可用，不能拿整个进程的 CPU 时间替代。
+  const cpuTiming = world.profile && typeof process.threadCpuUsage === 'function'
+    ? { tickCpu: new Durations(), tickOffCpu: new Durations() } : undefined;
   let bytesPerSecond = 0, lastBytes = 0, wireAt = performance.now();
   const stages = {
     ...world.phases, gc, chatDispatch,
+    ...cpuTiming,
+    ...(gateway && world.profile ? { gatewayBatchWait: gateway.metrics.batchWait, gatewayQueue: gateway.metrics.queue,
+      gatewayWrite: gateway.metrics.write, gatewayReturn: gateway.metrics.returnWait } : {}),
     ...(gateway ? { gatewayAck: gateway.metrics.ack, gatewayInput: gateway.metrics.input }
       : world.profile ? { controlWait: world.profile.controlWait } : {}),
     pathDispatch: world.pathDispatch, pathQueue: compute.pathQueue, pathCompute: compute.pathCompute,
@@ -738,12 +745,21 @@ async function main(): Promise<void> {
     while (startedAt + (tickIndex + 1) * TICK_MS <= performance.now() && ran < MAX_CATCHUP_TICKS) {
       tickIndex++;
       const t0 = performance.now();
+      const before = cpuTiming && process.threadCpuUsage();
+      if (world.profile) world.profile.inTick = true;
       const now = startedAt + tickIndex * TICK_MS;
       for (const player of detached) {
         if (world.canLeave(player.playerId, now)) removeFromWorld(player);
       }
       world.tick(now);
+      if (world.profile) world.profile.inTick = false;
       const elapsed = performance.now() - t0;
+      if (before && cpuTiming) {
+        const { user, system } = process.threadCpuUsage(before);
+        const ms = (user + system) / 1000;
+        cpuTiming.tickCpu.add(ms);
+        cpuTiming.tickOffCpu.add(Math.max(0, elapsed - ms));
+      }
       tickTimes.add(elapsed);
       tickLag.add(t0 - now);
       currentWindow.ticks++;

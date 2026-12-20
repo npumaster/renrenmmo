@@ -11,7 +11,7 @@ import type { VisibilityManager } from './visibilityManager';
 export class ReplicationService {
   readonly syncDelivery = new Durations();
   readonly syncStats = { busyFrames: 0, coalescedFrames: 0, repairedFrames: 0, sentRepairedFrames: 0, monsterRepairs: 0, peakOthers: 0,
-    preparedViews: 0, appliedViews: 0, patchedEntries: 0, pendingRepairs: 0, unconfirmedBases: 0,
+    preparedViews: 0, appliedViews: 0, patchedEntries: 0, pendingRepairs: 0, unconfirmedBases: 0, earlyConfirmed: 0,
     revisionRepairs: 0, partialRepairs: 0, membershipRepairs: 0, invalidAdditions: 0, pinnedRepairs: 0,
     revisionCauses: { reconnect: 0, respawn: 0, crossCell: 0, keyframe: 0, mixed: 0, incoming: 0 } };
 
@@ -185,8 +185,9 @@ export class ReplicationService {
         const conn = p.conn, time = batch.time;
         p.lastFrame = 0;
         if (stale) this.syncStats.pendingRepairs++;
-        const complete = (sent: boolean) => {
-          if (stale) {
+        const complete = (sent: boolean, baselineOnly = false) => {
+          // 采样提前得知写入结果时，只恢复基线。修复计数须和网关实际吞吐在同一个回执结算。
+          if (stale && !baselineOnly) {
             this.syncStats.pendingRepairs--;
             if (sent) this.syncStats.sentRepairedFrames++;
           }
