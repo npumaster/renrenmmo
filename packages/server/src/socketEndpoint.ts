@@ -14,6 +14,8 @@ export interface Peer {
 export type Intent = NonNullable<ReturnType<typeof decodeClientMsg>>;
 export interface Receiver {
   message(msg: Intent, receivedAt: number): void;
+  /** 整个网关失效时先同步解除操作权，随后由分批的 closed 完成离场。 */
+  lost?(at: number): void;
   closed(): void;
 }
 export type Accept = (peer: Peer) => Receiver;

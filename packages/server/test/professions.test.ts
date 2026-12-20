@@ -23,6 +23,32 @@ function setup(classId: CharacterClass, equipment: Equipment) {
 }
 
 describe('职业战斗', () => {
+  it('离场只保留有效冷却，每步最多回收 64 人，轮转期间重登按本人最新记录恢复', () => {
+    const w = new World(emptyMap(256));
+    const join = (characterId: number, now: number) => w.join('行者', { send() {} }, now, undefined, undefined, {}, null,
+      { characterId, classId: 'knight', faction: 'stonewatch', appearance: defaultAppearance('male'), xp: 0 });
+    w.leave(join(100, 0));
+    expect(w['skillHistory'].size).toBe(0);
+    for (let i = 1; i <= 67; i++) {
+      const id = join(i, 0), p = w['players'].get(id)!;
+      p.skillCooldowns.jump = 50;
+      if (i === 67) p.profession.pursuitReady = 150;
+      w.leave(id);
+    }
+    w.tick(50);
+    expect(w['skillHistory'].size).toBe(3);
+    const renew = join(65, 50);
+    expect(w['players'].get(renew)!.skillCooldowns.jump).toBeUndefined();
+    w['players'].get(renew)!.skillCooldowns.jump = 300;
+    w.leave(renew);
+    w.tick(100);
+    expect(w['skillHistory'].size).toBe(2);
+    const restored = w['players'].get(join(67, 100))!;
+    expect(restored.profession.pursuitReady).toBe(150);
+    expect(w['players'].get(join(65, 100))!.skillCooldowns.jump).toBe(300);
+    expect(w['skillHistory'].size).toBe(0);
+  });
+
   it('PvP 箭雨第一波后断线，重连不补打余下三波，专注和冷却不回退', () => {
     const world = new World(emptyMap(256), () => .99);
     const profile = { xp: totalXpForLevel(30), appearance: defaultAppearance('male') };

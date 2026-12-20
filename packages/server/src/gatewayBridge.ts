@@ -42,6 +42,8 @@ interface Receipt {
 const MAX_PENDING = 32 << 20;
 const MAX_BATCHES = 256;
 const MAX_COMMANDS = 4096;
+export const LEAVE_BATCH_SIZE = 32;
+export const LEAVE_BATCH_MS = 4;
 
 export class GatewayMetrics {
   readonly ack = new Durations();
@@ -87,7 +89,7 @@ export class GatewayBridge {
     if (this.stopped) return;
     if (msg.type === 'inputs') {
       this.incoming.push(msg.events);
-      if (this.closes < 32) this.drainInputs();
+      if (this.closes < LEAVE_BATCH_SIZE) this.drainInputs();
       return;
     }
     if (msg.type === 'ack' && !this.pending.has(msg.serial)) return;
@@ -120,9 +122,9 @@ export class GatewayBridge {
 
   private drainInputs(): void {
     // 集中离场会同步清理视野、战斗与存档。限制每轮离场数，后续输入不能越过之前的断线。
-    while (this.incoming.length && this.closes < 32) {
+    while (this.incoming.length && this.closes < LEAVE_BATCH_SIZE) {
       const events = this.incoming[0];
-      while (this.cursor < events.length && this.closes < 32) {
+      while (this.cursor < events.length && this.closes < LEAVE_BATCH_SIZE) {
         const event = events[this.cursor++];
         const peer = this.peers.get(event.id);
         if (event.event === 'open') this.connect(event.id);
@@ -292,14 +294,31 @@ export class GatewayBridge {
   stop(): void {
     if (this.stopped) return;
     this.stopped = true;
+    const at = performance.now();
     clearImmediate(this.scheduled);
     clearImmediate(this.resume);
     this.incoming.length = 0;
     for (const peer of this.peers.values()) peer.open = false;
     if (this.current) this.release(this.current);
+    this.current = undefined;
+    this.frames.length = this.freeFlags.length = 0;
+    this.indexes.clear();
+    this.lastMessage = this.lastData = undefined;
     for (const receipt of this.pending.values()) this.release(receipt);
     this.pending.clear();
-    for (const peer of this.peers.values()) peer.receiver.closed();
-    this.peers.clear();
+    // 先一并解除操作权。旧连接的 PvP、组队和遗迹计时不受排队次序影响。
+    for (const peer of this.peers.values()) peer.receiver.lost?.(at);
+    const remaining = this.peers.entries();
+    const drain = () => {
+      const start = performance.now();
+      let count = 0;
+      for (const [id, peer] of remaining) {
+        this.peers.delete(id);
+        peer.receiver.closed();
+        if (++count >= LEAVE_BATCH_SIZE || performance.now() - start >= LEAVE_BATCH_MS) break;
+      }
+      if (this.peers.size) setImmediate(drain);
+    };
+    drain();
   }
 }

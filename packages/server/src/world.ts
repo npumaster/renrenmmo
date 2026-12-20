@@ -358,10 +358,12 @@ export class World {
   /** 已确认装备对象不变时复用套装效果来源，避免每次命中都重新遍历五个防具位。 */
   private readonly setEffectCache = new WeakMap<Equipment, SetEffects>();
   private readonly skillHistory = new Map<number, {
+    expiresAt: number;
     active: Partial<Record<SkillId, number>>;
     pursuitReady?: number;
     survivalReady?: number;
   }>();
+  private skillCursor?: MapIterator<number>;
   private readonly pathfinder: Pathfinder;
   /** 怪物用的寻路器：安全区里的格子在它眼里也是障碍。 */
   private readonly monsterPathfinder: Pathfinder;
@@ -708,6 +710,9 @@ export class World {
     const maxHp = playerMaxHp(level, classId, activePoints);
     const quests = readQuestState(profile?.quests, level);
     const characterId = profile?.characterId ?? id;
+    const previous = this.skillHistory.get(characterId);
+    const cooldowns = previous && previous.expiresAt > now ? previous : undefined;
+    if (previous) this.skillHistory.delete(characterId);
     const repairedBoard = refreshContractBoard(quests, characterId);
     refreshWeeklyBoard(quests.weekly, characterId, level);
     const equipmentAffixes = readAffixMap(profile?.equipmentAffixes, equipment);
@@ -747,12 +752,12 @@ export class World {
       quests,
       classId, attributes, equipmentPoints, activePoints,
       profession: {
-        pursuitReady: this.skillHistory.get(characterId)?.pursuitReady,
-        survivalReady: this.skillHistory.get(characterId)?.survivalReady,
+        pursuitReady: cooldowns?.pursuitReady,
+        survivalReady: cooldowns?.survivalReady,
       }, focus: readFocus(profile?.focus),
       mana: profile?.mana === undefined ? maxMana(classId, level, activePoints) : readMana(profile.mana, classId, level, activePoints),
       nextManaRegenAt: now + 1000, spellReadyAt: 0, shieldUntil: 0, shieldAmount: 0,
-      skillCooldowns: { ...this.skillHistory.get(characterId)?.active },
+      skillCooldowns: { ...cooldowns?.active },
       chargedStrikeUntil: 0,
       guardUntil: 0,
       battleFuryUntil: 0,
@@ -1016,14 +1021,10 @@ export class World {
     this.relics.lose(player);
     this.removeFromView(player, false);
     this.forgetThreat(player.id);
-    for (const [key, cooldowns] of this.skillHistory) {
-      if ((cooldowns.survivalReady ?? 0) <= this.clock && (cooldowns.pursuitReady ?? 0) <= this.clock &&
-          Object.values(cooldowns.active).every(until => until <= this.clock)) this.skillHistory.delete(key);
-    }
-    this.skillHistory.set(player.characterId, {
-      active: { ...player.skillCooldowns },
-      survivalReady: player.profession.survivalReady,
-      pursuitReady: player.profession.pursuitReady,
+    const { pursuitReady, survivalReady } = player.profession;
+    const expiresAt = Math.max(pursuitReady ?? 0, survivalReady ?? 0, ...Object.values(player.skillCooldowns));
+    if (expiresAt > this.clock) this.skillHistory.set(player.characterId, {
+      expiresAt, active: { ...player.skillCooldowns }, survivalReady, pursuitReady,
     });
     this.players.delete(id);
     this.chat.remove(player);
@@ -2864,6 +2865,7 @@ export class World {
     const start = performance.now();
     if (now - this.clock > TICK_MS + .001) this.skipKeyboardTime(now - TICK_MS);
     this.clock = now;
+    if (this.skillHistory.size || this.skillCursor) this.expireCooldowns(now);
     this.tickCount++;
     if (this.tickCount % 20 === 1) this.military.roll(now);
     this.duels.tick(now);
@@ -3046,6 +3048,16 @@ export class World {
 
   private playerSpeedFactor(p: Player, now: number): number {
     return (p.relicId ? RELIC.speed : 1) * frostSpeedFactor(true, p.frostUntil, now) * playerSpeed(p, now);
+  }
+
+  /** 离场只写本人。按角色号轮转，始终以当前记录的截止时间为准。 */
+  private expireCooldowns(now: number): void {
+    const cursor = this.skillCursor ??= this.skillHistory.keys();
+    for (let i = 0; i < 64; i++) {
+      const next = cursor.next();
+      if (next.done) { this.skillCursor = undefined; break; }
+      if (this.skillHistory.get(next.value)!.expiresAt <= now) this.skillHistory.delete(next.value);
+    }
   }
 
   /** 主循环放弃追赶时，只扣掉与跳过区间重叠的时间，保留之前已排队的按键时长。 */

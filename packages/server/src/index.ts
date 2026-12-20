@@ -38,6 +38,7 @@ import { ComputePool } from './compute';
 import { Durations } from './metrics';
 import { loadConfig } from './config';
 import { Gateway } from './gateway';
+import { LEAVE_BATCH_MS, LEAVE_BATCH_SIZE } from './gatewayBridge';
 import { socketEndpoint, type Intent, type Peer, type Receiver } from './socketEndpoint';
 import { createPool, migrate } from './db';
 import { dragonWorldKey } from './dragonChallenge';
@@ -78,6 +79,8 @@ interface Client {
 /** 已经在世界里的玩家，把连接、账号和世界里的实体关联起来。 */
 interface OnlinePlayer {
   client: Client | null;
+  /** 等待网关故障清理的旧连接，重连会撤销它的离场资格。 */
+  pendingLeave?: Client;
   readonly playerId: number;
   readonly accountId: number;
   readonly characterId: number;
@@ -293,12 +296,17 @@ async function main(): Promise<void> {
 
   // ---- 进入世界 ----
 
-  function disconnect(client: Client): void {
+  function detach(client: Client, now: number): OnlinePlayer | undefined {
     const player = client.player;
-    if (!player) return;
+    if (!player || player.client !== client) return;
     client.player = null;
     player.client = null;
-    world.disconnect(player.playerId, performance.now());
+    world.disconnect(player.playerId, now);
+    return player;
+  }
+
+  function finishDisconnect(player: OnlinePlayer | undefined): void {
+    if (!player || player.client || online.get(player.accountId) !== player) return;
     if (world.canLeave(player.playerId, performance.now())) removeFromWorld(player);
     else detached.add(player);
   }
@@ -314,7 +322,7 @@ async function main(): Promise<void> {
     if (!reason) return true;
     client.creation = null;
     // 立即停止操作，存档及 PvP 离线滞留仍沿用普通断线流程。
-    disconnect(client);
+    finishDisconnect(detach(client, performance.now()));
     if (reason === 'account_disabled') {
       client.ws.close(CLOSE_ACCOUNT_DISABLED, 'account disabled');
       return false;
@@ -339,6 +347,7 @@ async function main(): Promise<void> {
     client.creation = null;
     client.reshape = undefined;
     existing.client = client;
+    existing.pendingLeave = undefined;
     client.player = existing;
     detached.delete(existing);
     world.reconnect(existing.playerId, client.conn, performance.now());
@@ -715,10 +724,25 @@ async function main(): Promise<void> {
           break;
       }
     }
-    return { message, closed() {
-      clients.delete(client);
-      disconnect(client);
-    } };
+    let pending: OnlinePlayer | undefined;
+    return {
+      message,
+      lost(at) {
+        clients.delete(client);
+        pending = detach(client, at);
+        if (pending) pending.pendingLeave = client;
+      },
+      closed() {
+        if (pending) {
+          if (pending.pendingLeave !== client) return;
+          pending.pendingLeave = undefined;
+          finishDisconnect(pending);
+        } else {
+          clients.delete(client);
+          finishDisconnect(detach(client, performance.now()));
+        }
+      },
+    };
   }
 
   // ---- 固定步长的主循环 ----
@@ -748,8 +772,12 @@ async function main(): Promise<void> {
       const before = cpuTiming && process.threadCpuUsage();
       if (world.profile) world.profile.inTick = true;
       const now = startedAt + tickIndex * TICK_MS;
+      // 仍在滞留的玩家可能在同一步满足离场条件，也限制单步清理开销。
+      let removed = 0;
       for (const player of detached) {
-        if (world.canLeave(player.playerId, now)) removeFromWorld(player);
+        if (!world.canLeave(player.playerId, now)) continue;
+        removeFromWorld(player);
+        if (++removed >= LEAVE_BATCH_SIZE || performance.now() - t0 >= LEAVE_BATCH_MS) break;
       }
       world.tick(now);
       if (world.profile) world.profile.inTick = false;

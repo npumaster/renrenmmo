@@ -206,6 +206,48 @@ describe('独立网关', () => {
     bridge.stop();
   });
 
+  it.each([0, 2])('故障立即停止所有输入和操作，每人清理耗时 %i ms 时分轮离场且不误删重连玩家', async cost => {
+    let now = 850;
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
+    try {
+      const w = new World(emptyMap(256)), metrics = new GatewayMetrics(), peers: Peer[] = [];
+      const stopped: number[] = [], saved: number[] = [], message = vi.fn(), failed = vi.fn();
+      const bridge = new GatewayBridge(peer => {
+        peers.push(peer);
+        const id = w.join('行者' + peers.length, peer.conn, 0, { x: 70, z: 70 });
+        return {
+          message,
+          lost(at: number) { stopped.push(at); w.disconnect(id, at); },
+          closed() {
+            if (w.canLeave(id, now)) {
+              saved.push(id);
+              w.leave(id);
+            }
+            now += cost;
+          },
+        };
+      }, () => {}, totals(), metrics);
+      bridge.receive({ type: 'inputs', events: Array.from({ length: 33 }, (_, id) => ({ id, event: 'open' })) });
+      peers[0].conn.sendSnapshotAsync!(new Uint8Array(8), failed);
+      await turn();
+      peers[32].conn.sendSnapshotAsync!(new Uint8Array(8), failed);
+      bridge.stop(); bridge.stop();
+      expect(peers.every(p => !p.open)).toBe(true);
+      expect(stopped).toEqual(Array(33).fill(850));
+      expect(saved).toHaveLength(cost ? 2 : 32);
+      expect(metrics.counts.bytesInFlight).toBe(0);
+      bridge.receive({ type: 'ack', serial: 1, sent: Uint8Array.of(1), wire: totals() });
+      bridge.receive({ type: 'inputs', events: [{ id: 32, event: 'input', receivedAt: 850, msg: { t: 'ping', c: 0 } }] });
+      expect(failed.mock.calls).toEqual([[false], [false]]);
+      expect(message).not.toHaveBeenCalled();
+      w.reconnect(33, { send() {} }, now);
+      for (let i = 0; i < 17; i++) await turn();
+      expect(saved).toEqual(Array.from({ length: 32 }, (_, i) => i + 1));
+      expect(w.playerCount).toBe(1);
+      expect(w.moveTo(33, 72, 70, now)).toBe(true);
+    } finally { clock.mockRestore(); }
+  });
+
   it('未确认、慢连接拒收、请求关键帧和顶号后迟到确认均不能推进新连接基线', () => {
     const w = new World(emptyMap()), frames: SnapshotFrame[] = [], acks: ((sent: boolean) => void)[] = [];
     const conn = () => ({
