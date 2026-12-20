@@ -12,6 +12,10 @@ const TEXT_FRAME = { binary: false } as const;
 export interface Encoded { text: string; size: number; publicChat: boolean; scene: boolean; transient: boolean }
 const encoded = new WeakMap<ServerMsg, Encoded>();
 
+export function isTransient(msg: ServerMsg): boolean {
+  return msg.t === 'snap' || msg.t === 'threatState' || msg.t === 'hit' || msg.t === 'heal' || msg.t === 'attackMiss';
+}
+
 /** 排队时固定内容，避免跨线程传递仍会被模拟修改的对象。 */
 export function encodeControl(msg: ServerMsg, profile?: WorldProfile): Encoded {
   let data = encoded.get(msg);
@@ -22,8 +26,7 @@ export function encodeControl(msg: ServerMsg, profile?: WorldProfile): Encoded {
       (msg.channel === 'world' || msg.channel === 'alliance');
     const scene = msg.t === 'enter' || msg.t === 'leave' || msg.t === 'combatTarget' ||
       msg.t === 'monsterTarget' || msg.t === 'threatState';
-    const transient = msg.t === 'snap' || msg.t === 'threatState' || msg.t === 'hit' || msg.t === 'heal' || msg.t === 'attackMiss';
-    data = { text, size: Buffer.byteLength(text), publicChat, scene, transient };
+    data = { text, size: Buffer.byteLength(text), publicChat, scene, transient: isTransient(msg) };
     encoded.set(msg, data);
     profile?.encodeControl.finish(at);
   }
@@ -149,7 +152,7 @@ export function createConnection(
     return false;
   }
 
-  const connection: Connection & { sendEncoded(data: Encoded): void } = {
+  return {
     chatVersion,
     canSend,
     sendSnapshot(bytes) {
@@ -179,35 +182,38 @@ export function createConnection(
       }
     },
     send(msg) {
-      connection.sendEncoded(encodeControl(msg, profile));
+      if (!canSend() || (isTransient(msg) && ws.bufferedAmount + queued > SNAPSHOT_DROP_BYTES)) return;
+      enqueue(encodeControl(msg, profile));
     },
     sendEncoded(data) {
-      if (!canSend()) return;
-      // 积压时只丢快照和瞬时战斗表现。聊天回执、实体进出视野和装备等消息需要可靠投递。
-      if (data.transient && ws.bufferedAmount + queued > SNAPSHOT_DROP_BYTES) return;
-      if (batchControls) {
-        if (profile && !count) queuedAt = profile.queueStart();
-        if (data.publicChat) {
-          const run = appendChat(chatTail, data);
-          if (chatTail) pending[pending.length - 1] = run.text;
-          else pending.push(run.text);
-          chatTail = run;
-        } else {
-          chatTail = undefined;
-          pending.push(data.text);
-        }
-        count++;
-        queued += data.size;
-        if (queued >= 64 * 1024) flush();
-        else if (data.publicChat || (socket && data.scene)) {
-          // 队列非空时已有广播或更早的普通调度，不必为每条群聊再次入队。
-          if (count === 1) scheduleBroadcast(flush);
-        } else scheduleFlush(flush);
-      } else {
-        ws.send(data.text);
-        recordControls(1, data.size);
-      }
+      // 网关在实际写出端按 socket 缓冲复核，不能只看跨线程在途额度。
+      if (!canSend() || (data.transient && ws.bufferedAmount + queued > SNAPSHOT_DROP_BYTES)) return;
+      enqueue(data);
     },
   };
-  return connection;
+
+  function enqueue(data: Encoded): void {
+    if (!batchControls) {
+      ws.send(data.text);
+      recordControls(1, data.size);
+      return;
+    }
+    if (profile && !count) queuedAt = profile.queueStart();
+    if (data.publicChat) {
+      const run = appendChat(chatTail, data);
+      if (chatTail) pending[pending.length - 1] = run.text;
+      else pending.push(run.text);
+      chatTail = run;
+    } else {
+      chatTail = undefined;
+      pending.push(data.text);
+    }
+    count++;
+    queued += data.size;
+    if (queued >= 64 * 1024) flush();
+    else if (data.publicChat || (socket && data.scene)) {
+      // 队列非空时已有广播或更早的普通调度，不必为每条群聊再次入队。
+      if (count === 1) scheduleBroadcast(flush);
+    } else scheduleFlush(flush);
+  }
 }

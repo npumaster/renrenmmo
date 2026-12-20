@@ -2,7 +2,7 @@ import { WebSocket } from 'ws';
 import { describe, expect, it } from 'vitest';
 import { CHAT_VERSION, decodeServerPacket, defaultAppearance, emptyMap } from '@mmo/shared';
 import type { ChatDestination, ServerMsg } from '@mmo/shared';
-import { createConnection } from '../src/connection';
+import { createConnection, encodeControl, SNAPSHOT_DROP_BYTES } from '../src/connection';
 import { WorldProfile } from '../src/metrics';
 import { World } from '../src/world';
 
@@ -28,6 +28,32 @@ function peer(world: World, name: string, characterId: number) {
 }
 
 describe('聊天连接的发送缓冲', () => {
+  it('拥堵和关闭时跳过编码，预编码投递仍复核缓冲，可靠消息按顺序交付', async () => {
+    const profile = new WorldProfile(), packets: string[] = [];
+    const ws = { readyState: WebSocket.OPEN as WebSocket['readyState'], bufferedAmount: SNAPSHOT_DROP_BYTES + 1,
+      send(data: unknown) { packets.push(String(data)); }, terminate() { this.readyState = WebSocket.CLOSED; } };
+    const conn = createConnection(ws, undefined, undefined, true, undefined, profile);
+    for (let i = 0; i < 1000; i++) conn.send({ t: 'threatState', id: i, targetId: 1, tauntUntil: 0, top: [], you: null });
+    expect(profile.encodeControl.calls).toBe(0);
+    expect(packets).toHaveLength(0);
+    const shared = { t: 'heal', id: 1, amount: 2 } as const;
+    const healthy: string[] = [];
+    const fast = createConnection({ ...ws, bufferedAmount: 0, send(data: unknown) { healthy.push(String(data)); } });
+    const reliable: ServerMsg[] = [
+      { t: 'enter', entities: [] }, { t: 'equipment', id: 1, equipment: {} },
+      { t: 'inv', gold: 15, slots: [], equipment: {} }, { t: 'skillError', skill: 'jump', reason: 'cooldown' },
+      { t: 'leave', ids: [1] },
+    ];
+    conn.send(shared); fast.send(shared);
+    for (const msg of reliable) { conn.send(msg); conn.sendEncoded(encodeControl(shared)); }
+    await new Promise(resolve => setImmediate(resolve));
+    expect(packets.flatMap(decodeServerPacket)).toEqual(reliable);
+    expect(healthy.flatMap(decodeServerPacket)).toEqual([shared]);
+    ws.readyState = WebSocket.CLOSED;
+    conn.send({ t: 'leave', ids: [2] });
+    expect(profile.encodeControl.calls).toBe(reliable.length);
+  });
+
   it('分开计量排队、控制帧与快照，拒收的快照不能计作写入', () => {
     const profile = new WorldProfile();
     const packets: unknown[] = [];

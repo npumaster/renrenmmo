@@ -17,16 +17,37 @@ const turn = () => new Promise<void>(resolve => setImmediate(resolve));
 
 function channel(earlyAck = false) {
   const peers: Peer[] = [], posts: ToGateway[] = [], wire = totals(), metrics = new GatewayMetrics();
-  const message = vi.fn(), closed = vi.fn();
+  const message = vi.fn(), closed = vi.fn(), profile = new WorldProfile();
   const bridge = new GatewayBridge(peer => {
     peers.push(peer);
     return { message, closed };
-  }, msg => posts.push(msg), wire, metrics, new WorldProfile(), earlyAck);
+  }, msg => posts.push(msg), wire, metrics, profile, earlyAck);
   bridge.receive({ type: 'inputs', events: [{ event: 'open', id: 1 }, { event: 'open', id: 2 }] });
-  return { peers, posts, wire, metrics, bridge, message, closed };
+  return { peers, posts, wire, metrics, bridge, message, closed, profile };
 }
 
 describe('独立网关', () => {
+  it('网关跳过 1000 条积压仇恨条的编码，混合广播仍保持可靠顺序和独立额度', async () => {
+    const { peers: [slow, fast], posts, bridge, profile, metrics } = channel();
+    slow.conn.sendSnapshotAsync!(new Uint8Array(1 << 20), () => {});
+    const before = metrics.counts.bytesInFlight;
+    for (let i = 0; i < 1000; i++) slow.conn.send({ t: 'threatState', id: i, targetId: 1, tauntUntil: 0, top: [], you: null });
+    expect(profile.encodeControl.calls).toBe(0);
+    expect(metrics.counts.bytesInFlight).toBe(before);
+    const hit = { t: 'hit', from: 1, to: 2, damage: 3 } as const;
+    const leave = { t: 'leave' as const, ids: [1] };
+    fast.conn.send(hit); slow.conn.send(hit); fast.conn.send(hit);
+    slow.conn.send(leave); fast.conn.send(leave);
+    fast.conn.sendSnapshotAsync!(new Uint8Array(10), () => {});
+    await turn();
+    const batches = posts.filter(p => p.type === 'write');
+    expect(batches).toHaveLength(2);
+    expect(batches[1].controls.map(d => JSON.parse(d.text))).toEqual([hit, leave]);
+    expect([...batches[1].ops]).toEqual([2, 0, 2, 0, 1, 1, 2, 1, 2, -10]);
+    bridge.stop();
+    expect(metrics.counts.bytesInFlight).toBe(0);
+  });
+
   it.each([true, false])('积压先提交快照再补采，网关立即写入 %s，未写入的不能提前确认', async written => {
     const planner = new SnapshotPlanner(), releases: (() => void)[] = [], frames: number[] = [];
     const posts: Extract<ToGateway, { type: 'write' }>[] = [], metrics = new GatewayMetrics();

@@ -1,5 +1,5 @@
 import type { ServerMsg } from '@mmo/shared';
-import { DISCONNECT_BYTES, encodeControl, SNAPSHOT_DROP_BYTES, type Encoded, type WireStats } from './connection';
+import { DISCONNECT_BYTES, encodeControl, isTransient, SNAPSHOT_DROP_BYTES, type Encoded, type WireStats } from './connection';
 import { Durations, type WorldProfile } from './metrics';
 import type { Accept, Intent, Peer, Receiver } from './socketEndpoint';
 
@@ -170,13 +170,12 @@ export class GatewayBridge {
             Atomics.load(batch.written, peer.snapshotSlot) === 1);
         } : undefined,
         send: msg => {
-          if (!peer.open) return;
+          if (!peer.open || (peer.queued > SNAPSHOT_DROP_BYTES && isTransient(msg))) return;
           const sample = this.profile?.inTick ? this.profile.tickEnqueue : this.profile?.outsideEnqueue;
           const at = sample?.start() ?? -1;
           // 同一对象连续广播时复用本批索引；背压和额度始终逐个连接计算。
           const repeated = msg === this.lastMessage;
           const data = repeated ? this.lastData! : encodeControl(msg, this.profile);
-          if (data.transient && peer.queued > SNAPSHOT_DROP_BYTES) { sample?.finish(at); return; }
           const receipt = this.reserve(peer, data.size);
           if (!receipt) {
             if (!data.transient) {
