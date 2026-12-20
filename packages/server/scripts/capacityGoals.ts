@@ -5,6 +5,11 @@ export function meetsTickGoal({ tickP95, tickP99 }: { tickP95: number; tickP99: 
   return tickP95 <= 30 && tickP99 <= 40;
 }
 
+/** 常规验收只在 3000 人档检查人均实收。必须在报告取整前判定。 */
+export function meetsSnapshotGoal(count: number, receivedHz: number): boolean {
+  return count !== 3000 || (Number.isFinite(receivedHz) && receivedHz >= 9);
+}
+
 export function capacityLadder(limit: number): number[] {
   if (!Number.isInteger(limit) || limit < 1 || limit > MAX_CAPACITY_COUNT) {
     throw new Error(`请检查人数（1–${MAX_CAPACITY_COUNT}）。`);

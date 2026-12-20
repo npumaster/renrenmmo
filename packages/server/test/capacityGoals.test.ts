@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { capacityDiagnostics, capacityLadder, meetsPerformanceGoal, meetsScenarioGoal, meetsTickGoal, summarizeHistogram } from '../scripts/capacityGoals';
+import { capacityDiagnostics, capacityLadder, meetsPerformanceGoal, meetsScenarioGoal, meetsSnapshotGoal, meetsTickGoal,
+  summarizeHistogram } from '../scripts/capacityGoals';
 
 describe('容量测试档位', () => {
   it('从低到高包含目标一次，不越过目标', () => {
@@ -16,6 +17,20 @@ describe('容量测试档位', () => {
 });
 
 describe('容量测试场景验收', () => {
+  it('3000 人每人每秒实收至少 9 帧，60 秒少一帧即使显示 9.00 也不通过', () => {
+    const required = 3000 * 60 * 9;
+    const short = (required - 1) / 60 / 3000;
+    expect(short.toFixed(2)).toBe('9.00');
+    expect(meetsSnapshotGoal(3000, short)).toBe(false);
+    expect(meetsSnapshotGoal(3000, required / 60 / 3000)).toBe(true);
+    expect(meetsSnapshotGoal(3000, 10)).toBe(true);
+    expect(meetsSnapshotGoal(3000, NaN)).toBe(false);
+  });
+
+  it.each([2000, 2999, 3001, 3500])('常规验收中 %i 人档沿用原有快照要求', count => {
+    expect(meetsSnapshotGoal(count, 8.8)).toBe(true);
+  });
+
   it.each([
     [26, 36, true], [30, 40, true], [31, 40, false], [30, 41, false],
   ] as const)('常规 Tick 验收 P95 为 %i ms、P99 为 %i ms 时结果为 %s', (tickP95, tickP99, ok) => {

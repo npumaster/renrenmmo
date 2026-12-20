@@ -47,7 +47,7 @@ pnpm test         # Vitest，不需要数据库和 Redis
 pnpm balance      # 离线成长、战斗和装备测算，无需数据库
 pnpm build        # 构建客户端
 pnpm bots --count 50 --duration 15   # 机器人压测，需要服务器在运行
-pnpm capacity --count 1000 --suite   # 独立测试服容量验收，常规 Tick P95/P99 ≤30/40 ms，严格标准见 README
+pnpm capacity --count 1000 --suite   # 独立测试服常规验收 Tick P95/P99 ≤30/40 ms，3000 人另需人均实收 ≥9 Hz，严格标准见 README
 (umask 022 && deploy/deploy.sh)  # 把已提交的代码部署到本机（需要 root，见“线上环境”）
 ```
 

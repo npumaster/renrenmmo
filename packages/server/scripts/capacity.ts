@@ -8,7 +8,7 @@ import { DROP_LIFETIME_MS, totalXpForLevel, isCharacterClass, CLASS_SERIES, ARMO
 import { Pool } from 'pg';
 import { connectRedis, KEY_PREFIX } from '../src/redis';
 import { loadConfig } from '../src/config';
-import { capacityDiagnostics, capacityLadder, meetsPerformanceGoal, meetsScenarioGoal, meetsTickGoal,
+import { capacityDiagnostics, capacityLadder, meetsPerformanceGoal, meetsScenarioGoal, meetsSnapshotGoal, meetsTickGoal,
   summarizeHistogram, type Sample } from './capacityGoals';
 import { summarizeSnapshotRates, type SnapshotSamples } from './snapshotRates';
 
@@ -224,7 +224,8 @@ async function stage(count: number, seconds: number, scenario: string): Promise<
     const hist = Object.fromEntries(Object.entries(baseline.histograms)
       .map(([k, before]) => [k, summarizeHistogram(before, end.histograms[k])]));
     const { tick, lag, move, ...stagesMs } = hist;
-    const snapshotRate = sum('snapshots') / seconds / count;
+    const receivedSnapshots = sum('snapshots');
+    const snapshotRate = receivedSnapshots / seconds / count;
     const networkWorker = end.gateway && baseline.gateway ? {
       port: end.gateway.port, online: end.gateway.online, earlyAck: end.gateway.earlyAck, peakBytesSinceStart: end.gateway.peakBytes,
       bytesInFlight: end.gateway.bytesInFlight, batches: end.gateway.batches - baseline.gateway.batches,
@@ -244,8 +245,8 @@ async function stage(count: number, seconds: number, scenario: string): Promise<
       peakMbps: Math.max(peakBytes, end.network.bytesPerSecond) * 8 / 1e6,
       peakRssMiB: Math.ceil(Math.max(peakRss, baseline.process.rssBytes, end.process.rssBytes) / 1048576),
       cpuCores: Number(((end.process.cpuMs - baseline.process.cpuMs) / (1000 * seconds)).toFixed(2)),
-      snapshotsPerPlayerSecond: Number(snapshotRate.toFixed(2)), chatDeliveries: sum('chat'),
-      snapshotRates: summarizeSnapshotRates(snapshotSamples, count, sum('snapshots')),
+      receivedSnapshots, snapshotsPerPlayerSecond: Number(snapshotRate.toFixed(2)), chatDeliveries: sum('chat'),
+      snapshotRates: summarizeSnapshotRates(snapshotSamples, count, receivedSnapshots),
       busySyncFrames: end.sync.busyFrames - baseline.sync.busyFrames, ...capacityDiagnostics(baseline, end),
       monsterRepairs: (end.sync.monsterRepairs ?? 0) - (baseline.sync.monsterRepairs ?? 0),
       coalescedFrames: end.sync.coalescedFrames - baseline.sync.coalescedFrames,
@@ -255,6 +256,7 @@ async function stage(count: number, seconds: number, scenario: string): Promise<
       pistolShots: sum('pistolShots'), reloadsCompleted: sum('reloadsCompleted'),
       peakOthers: Math.max(...results.map(r => r.maxOtherPlayers)) };
     const ok = result.seconds >= seconds && result.online === count && meetsTickGoal(result) &&
+      meetsSnapshotGoal(count, snapshotRate) &&
       (!gateway || (networkWorker?.online === true && networkWorker.batches > 0 && !networkWorker.rejected &&
         !networkWorker.overloadCloses && !networkWorker.restarts)) &&
       result.moveP95 <= 150 && result.skipped === 0 && result.unknown === 0 && result.brokenFrames === 0 &&
