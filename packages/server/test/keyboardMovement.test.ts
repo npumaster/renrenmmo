@@ -16,6 +16,49 @@ function setup(threaded = false, start = { x: 100, z: 100 }) {
 }
 
 describe.each([false, true])('键盘起停的有效时间（后台寻路 %s）', threaded => {
+  it('迟到改向不重复结算已走过的区间，延迟的两次轻点仍按收包时长移动', () => {
+    const { world, move, stop, player, acks } = setup(threaded);
+    move(0);
+    world.tick(50); world.tick(100);
+    move(70, 100.6, 104); stop(120);
+    world.tick(150);
+    expect(player().x).toBeCloseTo(100.6, 8);
+    expect(player().z).toBeCloseTo(100.12, 8);
+    world.tick(200);
+    move(135, 100.6, 104); stop(145, 3);
+    move(170, 100.6, 104); stop(185, 4);
+    world.tick(250);
+    expect(player().z).toBeCloseTo(100.27, 8);
+    expect(acks().map(m => m.seq)).toEqual([2, 4]);
+  });
+
+  it('迟到松键不回滚，紧随的按下不能重用已经结算的时间', () => {
+    const { world, move, stop, player, acks } = setup(threaded);
+    move(0); world.tick(50); world.tick(100);
+    stop(60); move(75); stop(110, 3);
+    world.tick(150);
+    expect(player().x).toBeCloseTo(100.66, 8);
+    expect(acks().map(m => m.seq)).toEqual([3]);
+  });
+
+  it('跳步后才到达的操作也不能补跑跳过的时间', () => {
+    const { world, move, stop, player } = setup(threaded);
+    world.tick(50); world.tick(250);
+    move(155); stop(210);
+    world.tick(300); world.tick(350);
+    expect(player().x).toBeCloseTo(100.06, 8);
+  });
+
+  it('跳跃落地后才收到的空中按键只结算落地后的部分', () => {
+    const { world, id, move, stop, player, messages } = setup(threaded);
+    expect(world.useSkill(id, 'jump', 25, { x: 1, z: 0 })).toBe(true);
+    const { to, until } = messages.find(m => m.t === 'combatMotion')!.motion;
+    for (let t = 50; t <= 850; t += 50) world.tick(t);
+    move(810, to.x + 4, to.z); stop(845);
+    world.tick(900);
+    expect(player().x).toBeCloseTo(to.x + (845 - until) * MOVE_SPEED / 1000, 8);
+  });
+
   it.each([35, 50, 84, 100, 200, 500])('按下 %i 毫秒，不足一个模拟步的时间也只计算一次', duration => {
     for (const start of [0, 9, 24, 49]) {
       const { world, move, stop, player, acks } = setup(threaded);

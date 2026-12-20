@@ -724,7 +724,7 @@ export class World {
       disconnectedUntil: null,
       // 先固定高频可选字段的布局，避免首次移动、战斗、拾取的顺序让玩家对象产生不同形状。
       sampledViewSize: 0, viewReset: undefined, pendingEntries: undefined, pendingSnapshot: undefined,
-      keyboardAt: undefined, keyboardRemainingMs: undefined, jumpLandedAt: undefined,
+      keyboardAt: undefined, keyboardSettledThrough: now, keyboardRemainingMs: undefined, jumpLandedAt: undefined,
       jumpMoveTarget: undefined, targetSeq: undefined, motion: undefined, combatStanceUntil: undefined,
       brokenArmorUntil: undefined, frostUntil: undefined, armorBreakUntil: undefined, repelUntil: undefined,
       lootPendingSince: undefined, warehouseChange: undefined, discarded: undefined, military: undefined,
@@ -868,6 +868,7 @@ export class World {
     p.pendingSnapshot = undefined;
     p.lastFrame = 0;
     this.stopPlayer(p);
+    p.keyboardSettledThrough = Math.max(p.keyboardSettledThrough, now);
     // 新客户端的目标序号从 0 开始，旧连接的受击提示不能延续到新会话。
     p.targetSeq = undefined;
     this.sendWelcome(p, now);
@@ -893,7 +894,10 @@ export class World {
     p.jumpLandedAt = undefined;
     p.keyboardAt = undefined;
     p.keyboardRemainingMs = undefined;
-    if (reason !== 'input') this.keyboardSteps.delete(p);
+    if (reason !== 'input') {
+      this.keyboardSteps.delete(p);
+      p.keyboardSettledThrough = Math.max(p.keyboardSettledThrough, this.clock);
+    }
     p.pendingTarget = null;
     p.pathJobSeq = null;
     p.path = null;
@@ -1039,12 +1043,17 @@ export class World {
       return false;
     }
     if (keyboard) this.closeKeyboardSegment(p, now);
-    else this.keyboardSteps.delete(p);
+    else {
+      this.keyboardSteps.delete(p);
+      p.keyboardSettledThrough = Math.max(p.keyboardSettledThrough, now);
+    }
+    // 网关收包和世界步进可交错。保留未结算的轻点，不能把开始时刻一律推到当前模拟步。
+    const keyboardAt = keyboard ? Math.max(now, p.keyboardSettledThrough) : undefined;
     if (p.motion) {
-      p.jumpMoveTarget = { x, z, keyboardAt: keyboard ? Math.max(now, p.motion.until) : undefined };
+      p.jumpMoveTarget = { x, z, keyboardAt };
       return true;
     }
-    p.keyboardAt = keyboard ? now : undefined;
+    p.keyboardAt = keyboardAt;
     this.cancelCast(p.id, now);
     this.interactions.cancel(p);
     this.relics.cancel(p);
@@ -2127,7 +2136,10 @@ export class World {
       this.stopPlayer(e, 'motion'); this.cancelReload(e); this.interactions.cancel(e);
     } else { e.path = null; e.nextPathAt = now; }
     e.motion = { skill, from: { x: e.x, z: e.z }, to, start: now, until: now + SKILLS[skill].durationMs };
-    if (e.kind === 'player') e.staffStillSince = now;
+    if (e.kind === 'player') {
+      e.staffStillSince = now;
+      e.keyboardSettledThrough = Math.max(e.keyboardSettledThrough, e.motion.until);
+    }
     e.moving = true;
     this.messages.broadcastNear(e.id, { t: 'combatMotion', id: e.id, motion: e.motion });
   }
@@ -2920,6 +2932,7 @@ export class World {
           const until = Math.min(now, p.keyboardAt + (p.keyboardRemainingMs ?? TICK_MS));
           p.moving = stepMover(p, keyboardDistance(p.keyboardAt, until, speed));
           p.keyboardAt = until;
+          p.keyboardSettledThrough = Math.max(p.keyboardSettledThrough, until);
         } else {
           const dt = p.jumpLandedAt === undefined ? DT : Math.min(DT, (now - p.jumpLandedAt) / 1000);
           p.moving = stepMover(p, MOVE_SPEED * speed * dt);
@@ -3040,6 +3053,8 @@ export class World {
     const skip = (from: number, until = resume) =>
       from + Math.max(0, Math.min(resume, until) - Math.max(this.clock, from));
     for (const p of this.players.values()) {
+      // 已入队的路段在下方单独扣除重叠时间，尚在网关的输入也不能补走跳过的区间。
+      p.keyboardSettledThrough = Math.max(p.keyboardSettledThrough, resume);
       if (p.keyboardAt !== undefined) p.keyboardAt = skip(p.keyboardAt);
       if (p.jumpMoveTarget?.keyboardAt !== undefined) p.jumpMoveTarget.keyboardAt = skip(p.jumpMoveTarget.keyboardAt);
     }
@@ -3092,6 +3107,7 @@ export class World {
             stepMover(probe, keyboardDistance(from, end, speed));
           }
           remaining -= end - from;
+          p.keyboardSettledThrough = Math.max(p.keyboardSettledThrough, end);
           if (end < until) {
             segment.from = end;
             break;

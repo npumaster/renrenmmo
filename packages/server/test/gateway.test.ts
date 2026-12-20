@@ -25,6 +25,31 @@ function channel(earlyAck = false) {
 }
 
 describe('独立网关', () => {
+  it.each([false, true])('同向续报和松键延迟到模拟步之后 %s，100 毫秒只走 0.60 米', delayed => {
+    const world = new World(emptyMap(256)), stopped: number[] = [];
+    const id = world.join('行者', { send(m) { if (m.t === 'moveStopped') stopped.push(m.x); } }, 0, { x:100, z:100 });
+    const bridge = new GatewayBridge(() => ({
+      message(msg, at) {
+        if (msg.t === 'moveTo') world.moveTo(id, msg.x, msg.z, at, msg.keyboard);
+        if (msg.t === 'target') world.setTarget(id, msg.id, msg.seq, msg.stopMove, msg.manual, at);
+      },
+      closed() {},
+    }), () => {}, totals(), new GatewayMetrics());
+    const move = { t:'moveTo', keyboard:true, x:104, z:100 } as const;
+    bridge.receive({ type:'inputs', events:[{ id:1, event:'open' }, { id:1, event:'input', msg:move, receivedAt:0 }] });
+    world.tick(50);
+    if (delayed) world.tick(100);
+    bridge.receive({ type:'inputs', events:[
+      { id:1, event:'input', msg:move, receivedAt:70 },
+      { id:1, event:'input', msg:{ t:'target', id:0, seq:5, stopMove:true }, receivedAt:100 },
+    ] });
+    if (!delayed) world.tick(100);
+    world.tick(150); world.tick(200);
+    bridge.stop();
+    expect(stopped).toHaveLength(1);
+    expect(stopped[0]).toBeCloseTo(100.6, 8);
+  });
+
   it('一条广播只过一次线程边界，状态按提交时固定，分片内各连接分别确认', async () => {
     const { peers: [a, b], posts, wire, metrics, bridge } = channel();
     const shared = { t: 'leave' as const, ids: [10] };
