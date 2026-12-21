@@ -75,7 +75,7 @@ class FootShadow {
 /** 选角、修改外观、装备预览共用。室内反射只在精细预览首次出现时预过滤一次。 */
 export class PreviewStudio {
   readonly reflections: WorldReflections;
-  private readonly quality = new RenderQuality();
+  private readonly quality = new RenderQuality('preview');
   private readonly contact = new FootShadow();
   private readonly sky = new THREE.HemisphereLight(0xeff6ff, 0xa08069, 1.4);
   private readonly key = new THREE.DirectionalLight(0xfff0da, 4.1);
@@ -110,9 +110,7 @@ export class PreviewStudio {
     const { renderer, scene } = this;
     const high = this.quality.detailedSurfaces();
     this.reflections.surfaces.setHigh(high);
-    // 小预览在 1 倍屏上也做适量超采样，触屏自动档保留原来的 1.75 倍上限。
-    renderer.setPixelRatio(high ? THREE.MathUtils.clamp(devicePixelRatio, 1.5, 2)
-      : Math.min(devicePixelRatio, this.quality.lowDetail ? 1.25 : 1.75));
+    renderer.setPixelRatio(this.quality.pixelRatio(devicePixelRatio));
     renderer.shadowMap.enabled = this.key.castShadow = high;
     if (high && this.reflections.texture) {
       const room = new RoomEnvironment();

@@ -2729,25 +2729,30 @@ export class Game {
 
   setQuality(mode: QualityMode): void {
     const wasReduced = this.quality.lowDetail;
-    if (!this.quality.setMode(mode)) return;
-    if (wasReduced !== this.quality.lowDetail) this.applyQuality();
-    // 触屏自动与精细的分辨率相同，单独改变贴图预算即可。
-    else this.world.setSurfaceDetail(this.quality.detailedSurfaces());
+    if (this.quality.setMode(mode)) this.applyQuality(wasReduced);
   }
 
-  private applyQuality(): void {
+  private applyResolution(): void {
+    const ratio = this.quality.pixelRatio(window.devicePixelRatio);
+    // Three.js 重设相同像素比也会清空画布。单独调整特效或贴图时保留原缓冲区。
+    if (this.renderer.getPixelRatio() !== ratio) this.renderer.setPixelRatio(ratio);
+  }
+
+  private applyQuality(wasReduced?: boolean): void {
+    this.applyResolution();
     const reduced = this.quality.lowDetail;
-    const dpr = window.devicePixelRatio;
-    this.renderer.setPixelRatio(reduced ? Math.min(dpr, 1.25) * 0.76 : Math.min(dpr, 2));
-    this.world.setReducedDetail(reduced);
+    if (wasReduced !== reduced) {
+      this.world.setReducedDetail(reduced);
+      this.selfView?.setReducedDetail(reduced);
+      for (const remote of this.remotes.values()) remote.view.setReducedDetail(reduced);
+    }
     this.world.setSurfaceDetail(this.quality.detailedSurfaces());
-    this.selfView?.setReducedDetail(reduced);
-    for (const remote of this.remotes.values()) remote.view.setReducedDetail(reduced);
   }
 
   private readonly resize = (): void => {
     const width = this.container.clientWidth || window.innerWidth;
     const height = this.container.clientHeight || window.innerHeight;
+    this.applyResolution();
     this.renderer.setSize(width, height);
     this.labels.setSize(width, height);
     this.rig.resize(width / height);
@@ -2760,7 +2765,8 @@ export class Game {
     const dt = Math.min(0.1, (now - this.lastFrameAt) / 1000);
     this.lastFrameAt = now;
 
-    if (this.quality.update(now, document.visibilityState === 'visible')) this.applyQuality();
+    const wasReduced = this.quality.lowDetail;
+    if (this.quality.update(now, document.visibilityState === 'visible')) this.applyQuality(wasReduced);
 
     if (this.threatExpiresAt && now >= this.threatExpiresAt) this.resetThreat();
     this.input.update(now);

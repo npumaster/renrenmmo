@@ -32,6 +32,7 @@ it('脚底阴影跟随换装，只采集投影网格，保留主画面的光环�
 it('没有浮点颜色缓冲的触屏预览可旋转，接触阴影结束后恢复渲染目标并能安全关闭', () => {
   vi.stubGlobal('matchMedia', () => ({ matches: true }));
   vi.stubGlobal('devicePixelRatio', 3);
+  vi.stubGlobal('window', { devicePixelRatio: 3 });
   vi.stubGlobal('document', { visibilityState: 'visible' });
   const scene = new THREE.Scene(), stage = new THREE.Scene();
   const previous = new THREE.WebGLRenderTarget(1, 1);
@@ -42,7 +43,7 @@ it('没有浮点颜色缓冲的触屏预览可旋转，接触阴影结束后恢�
   } as unknown as THREE.WebGLRenderer;
   const studio = new PreviewStudio(renderer, scene);
   expect(scene.environment).toBeNull();
-  expect(setPixelRatio).toHaveBeenCalledWith(1.75);
+  expect(setPixelRatio).toHaveBeenCalledWith(2.5);
   expect(renderer.shadowMap.enabled).toBe(false);
   const metal = new THREE.MeshStandardMaterial({ metalness: 1 });
   studio.reflections.light(metal);
@@ -58,6 +59,10 @@ it('没有浮点颜色缓冲的触屏预览可旋转，接触阴影结束后恢�
   expect(() => studio.update(stage, 42)).toThrow('中断绘制');
   expect(stage.overrideMaterial).toBeNull();
   expect(setRenderTarget).toHaveBeenLastCalledWith(previous);
+  for (let at = 92; at < 15000; at += 50) studio.update(stage, at);
+  for (let at = 15000; at < 35000; at += 16) studio.update(stage, at);
+  expect(setPixelRatio.mock.calls).toEqual([[2.5], [2], [1.5], [2], [2.5]]);
+  expect(renderer.shadowMap.enabled).toBe(false);
   studio.dispose();
   expect(scene.children).toHaveLength(0);
 });
