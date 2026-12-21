@@ -159,7 +159,7 @@ export function createLandscape(map: GameMap, textures: LandscapeTextures, natur
   }, expansion.elevation);
 
   return {
-    group, reserved, layers: surface.layers,
+    group, reserved, layers: surface.layers, frustum,
     dispose() {
       surface.dispose();
       outer?.dispose();

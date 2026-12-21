@@ -254,7 +254,11 @@ tools/
 
 玩家身体按穿戴组合合并可见的皮肤分区，同一体型共享三角形索引，骨骼和肤色按角色隔离。首次遇到某种体型的其他玩家时，Worker 在后台准备其余穿戴组合。换装时若索引还没准备好，主线程当场生成。服装通过完整绑定校验后，客户端只为网格实际引用的关节上传蒙皮矩阵。其他玩家按编号错开低频动画采样，拉弓和进入重点名单时恢复逐帧采样。
 
-地图中，其他玩家的身体、眼睛和眉毛在兼容时合并绘制阴影。精细档保留全员完整投影。流畅档和自动降档时，本人、重点玩家、坐下和倒地的玩家保留完整投影，其余玩家共用一次简化投影绘制。简化只影响阴影轮廓，人物和穿戴仍按原造型显示。详见[浏览器渲染与性能回归](docs/CLIENT_RENDERING.md)。
+地图中，其他玩家的身体、眼睛和眉毛在兼容时合并绘制阴影。精细档保留全员完整投影。流畅档和自动降档时，本人、重点玩家、坐下和倒地的玩家保留完整投影，其余玩家共用一次简化投影绘制。
+
+使用简化投影的其他玩家距本人至少 5 米、预计身高不超过 48 个绘制像素时，身体与护甲可切换到远景网格（LOD）。进入 4 米内、达到 60 像素或成为重点玩家时恢复完整网格。发型、眼眉、武器和挂点保持不变。后台简化尚未完成或浏览器不支持时继续使用原网格。精细档、本人、NPC、怪物和人物面板始终使用原网格。
+
+日月阴影图会跳过连投影都在画面外的物件。人物和服装着色器跳过零权重关节的矩阵读取，多个材质通道共用同一张贴图时复用采样结果。运行 `pnpm render:profile --scene spread --quality high --gpu` 可分别查看主画面与阴影绘制量，并在支持计时查询的浏览器里测量整帧 WebGL 耗时。详见[浏览器渲染与性能回归](docs/CLIENT_RENDERING.md)。
 
 开发时客户端通过 Vite 把 `/ws` 和 `/api` 代理到游戏服务器，所以浏览器始终只访问同一个地址。
 
@@ -671,6 +675,7 @@ npm run generate:preview -- /root/workspace/default --check
 | --- | --- | --- |
 | 配乐、环境声与短音 | 按[七桥之声](docs/AUDIO.md#文件与制作)在素材库重建，从游戏执行 `node tools/models/build-audio.mjs`，再回图鉴用 `python scripts/audio/preview.py --game /游戏仓库绝对路径` 更新试听 | 素材库 `python scripts/audio/verify.py` 验证时间、音量与接缝，游戏 `node tools/models/build-audio.mjs --check` 检查时间表、来源指纹与 MP3 |
 | 人物、怪物、建筑、植被或道具 | 在素材库保留原件与改进版的制作规则，更新预览，再用[对应工具](#从素材库重建)重建游戏资源 | 按完整路径追溯来源，核对尺寸、朝向、骨骼和材质分区 |
+| 人物远景网格 | 图鉴维护 `src/lib/playerLod*.ts`，游戏运行 `node tools/models/import-player-lod.mjs`，基础库和图鉴分开放置时设置 `MATERIAL_ROOT` 和 `MATERIAL_VIEWER` | 加 `--check` 比对规则。在图鉴「职业装备」的「视角与显示设置」内切换「远景网格」，再用游戏 `pnpm render:profile --scene mixed --quality low --gpu` 复测 |
 | 怪物移动动画 | 图鉴维护 `src/lib/creatureGait.ts`，游戏运行 `node tools/models/import-creature-gait.mjs` | 同命令追加 `--check`，图鉴核对游戏预览。游戏 `entityAnimation.test.ts` 用真实 GLB 检查走跑切换、短暂停包、原始弹跳和停步 |
 | 跑步节奏、横移与斜跑 | 在素材库维护 `src/lib/runGaits.json`、`src/lib/stridePose.ts` 和 `scripts/bake-gaits.mjs`，运行 `npm run generate:gaits`。在游戏运行 `node tools/models/build.mjs --complete --bodies-only` | 在素材库运行 `npm run generate:gaits -- --check`。比对两仓的步频表和斜跑姿势代码，游戏用 `footprints.test.ts` 检查六种体型四向跑步及左右偏转 45° 的落脚滑移 |
 | 双手斧锤或持杖施法动作 | 在查看器运行受影响的 `npm run generate:axe` 或 `npm run generate:staff`，改共用骨架时两者都运行。随后在游戏根目录运行 `node tools/models/build-combat.mjs` | 对照 `packages/client/combat-manifest.json`，用 `sourceSha256` 校验查看器源动作，用 `sha256` 校验游戏动作包。检查六种体型的挂点和动作时序 |

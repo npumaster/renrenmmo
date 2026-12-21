@@ -5,6 +5,7 @@ import { GameScene } from './worldLabels';
 import { Footprints } from './footprints';
 import { CrowdShadows, PLAYER_SHADOW_LAYER } from './crowdShadows';
 import { createLandscape } from './landscape';
+import { clipShadowFrustum } from './scenery';
 import type { LandscapeTextures, TerrainLayerData } from './terrain';
 import type { NatureAssets } from './natureAssets';
 import { WorldReflections } from './daylight';
@@ -54,6 +55,7 @@ export class WorldScene {
     scene.add(sun, sun.target, this.crowdShadows.mesh);
 
     this.landscape = createLandscape(map, textures, nature, prepared, this.reflections.surfaces);
+    clipShadowFrustum(sun.shadow.getFrustum(), this.landscape.frustum, this.light.slope);
     this.footprints = new Footprints(map, this.landscape.layers, this.landscape.reserved, textures.soles);
     scene.add(this.landscape.group, createSurroundings(map.size), this.footprints.mesh);
     for (const village of villagePositions(map.size)) {

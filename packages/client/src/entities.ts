@@ -28,7 +28,9 @@ import { tintOutfitMaterial } from './outfitMaterials';
 import { loadModelSource } from './modelSources';
 import { ModelSubscriptions } from './modelSubscriptions';
 import { bindPlayerBody } from './bodyBatch';
-import { CrowdAnimation } from './crowd';
+import { optimizeCharacterShader } from './characterShader';
+import { CrowdAnimation, distantPlayer } from './crowd';
+import { PlayerLod } from './playerLod';
 import { setSimpleShadow, type CrowdShadows } from './crowdShadows';
 import { disposeSkeletons, equipmentBindings, equipmentSkin } from './skinnedEquipment';
 import { factionCrest } from './ui';
@@ -457,6 +459,8 @@ export class EntityView {
   private readonly creatureMaterials = new CreatureMaterials();
   private foreground = true;
   private simpleShadow = false;
+  private playerLod?: PlayerLod;
+  private distant = false;
   private shadowDirty = false;
   private readonly animationClock: CrowdAnimation;
   private pendingOutfit: Outfit | null = null;
@@ -647,6 +651,35 @@ export class EntityView {
     this.simpleShadow = simple;
     this.shadowDirty = false;
     if (simple) shadows.add(this.root, this.height);
+    else if (this.distant) {
+      this.distant = false;
+      this.playerLod?.setReduced(false);
+    }
+  }
+
+  /** 地形更新后才有本帧的相机逆矩阵。以画布实际像素估计身高，不随 HUD 缩放改变。 */
+  updatePlayerLod(view: THREE.Matrix4, projectionScale: number, localX: number, localZ: number): void {
+    if (!this.simpleShadow || !this.model) return;
+    const { x, y, z } = this.root.position, m = view.elements;
+    const depth = -(m[2] * x + m[6] * (y + this.height / 2) + m[10] * z + m[14]);
+    this.distant = distantPlayer(this.distant, (x - localX) ** 2 + (z - localZ) ** 2, this.height * projectionScale / depth);
+    if (this.distant && !this.playerLod) {
+      const meshes: THREE.SkinnedMesh[] = [];
+      this.model.traverse(node => {
+        if (!(node instanceof THREE.SkinnedMesh) || !node.layers.isEnabled(0) || !node.visible ||
+          Array.isArray(node.material) || !node.material.visible) return;
+        const { name, userData } = node.material;
+        if ((name === 'Skin' && userData.entitySkin) || userData.entityOutfit) meshes.push(node);
+      });
+      this.playerLod = new PlayerLod(meshes);
+    }
+    this.playerLod?.setReduced(this.distant);
+  }
+
+  private clearPlayerLod(): void {
+    this.playerLod?.setReduced(false);
+    this.playerLod = undefined;
+    this.distant = false;
   }
 
   get alive(): boolean { return !this.dead; }
@@ -830,6 +863,7 @@ export class EntityView {
         if (bareSkin || (this.npc && copy.name === 'Skin'))
           this.reflections?.surfaces.skin(copy, this.appearance, mesh.geometry);
         if (this.look.eyeGlow !== undefined && copy.name === 'Eyes') copy.emissive.setHex(this.look.eyeGlow);
+        if (mesh instanceof THREE.SkinnedMesh) optimizeCharacterShader(copy);
         copies.set(mesh.material, copy);
         this.ownedMaterials.push({ material: copy, color: copy.color.clone(), emissive: copy.emissive.clone() });
       }
@@ -1410,6 +1444,7 @@ export class EntityView {
         tintOutfitMaterial(material, item, this.look.colors.Skin ?? 0xffffff);
         this.reflections?.surfaces.outfit(material, original.geometry);
         this.reflections?.light(material);
+        optimizeCharacterShader(material);
         material.userData.entityOutfit = true;
         material.userData.entityEquipment = !!item;
         this.ownedMaterials.push({ material, color: material.color.clone(), emissive: material.emissive.clone() });
@@ -1460,6 +1495,7 @@ export class EntityView {
   }
 
   private refreshBaseLayers(): void {
+    this.clearPlayerLod();
     const hidden = new Set([...this.worn.values()].flatMap(worn => worn.covers));
     for (const cover of this.npcOutfit?.covers ?? []) hidden.add(cover);
     for (const { material } of this.ownedMaterials) {
@@ -1937,6 +1973,7 @@ export class EntityView {
   }
 
   private clearOutfit(): void {
+    this.clearPlayerLod();
     this.contacts = undefined;
     this.relicBag?.removeFromParent();
     for (const slot of EQUIP_SLOTS) {

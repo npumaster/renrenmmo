@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { describe, expect, it, vi } from 'vitest';
 import { disposeSkeletons, equipmentBindings, equipmentSkin, skipBareBones } from '../src/skinnedEquipment';
+import { lodInput } from '../src/playerLod';
+import { simplifyPlayer } from '../src/playerLodSimplify';
 
 function fixture() {
   const target = new THREE.Group(), source = new THREE.Group();
@@ -122,6 +124,32 @@ describe('蒙皮装备完整性', () => {
     }
     expect(after).toBeGreaterThan(0);
     expect(after).toBeLessThan(before);
+  });
+
+  it.each(['male', 'female'])('%s 五套服装的远景索引只使用原有顶点，紧凑矩阵表不改变减面结果', async model => {
+    const loader = new GLTFLoader().register(parser => {
+      parser.loadTextureImage = async () => new THREE.Texture();
+      return { name: 'test-texture' };
+    });
+    for (const style of ['knight', 'mail', 'wizard', 'ranger', 'peasant']) {
+      const file = new URL('../public/models/outfits-v2/' + model + '_' + style + '.glb', import.meta.url);
+      const { scene } = await loader.parseAsync(Uint8Array.from(readFileSync(file)).buffer, '');
+      const parts: THREE.SkinnedMesh[] = [];
+      scene.traverse(mesh => { if (mesh instanceof THREE.SkinnedMesh) parts.push(mesh); });
+      let saved = 0;
+      for (const original of parts) {
+        const { geometry } = equipmentSkin({ original, bones: original.skeleton.bones });
+        const input = lodInput(geometry);
+        if (!input) continue;
+        const reduced = await simplifyPlayer(input);
+        if (!reduced) continue;
+        const source = await simplifyPlayer(lodInput(original.geometry)!);
+        expect(reduced.length).toBe(source?.length);
+        expect(reduced.every((index, i) => index === source![i] && index < geometry.attributes.position.count)).toBe(true);
+        saved += input.indices.length - reduced.length;
+      }
+      expect(saved, style).toBeGreaterThan(0);
+    }
   });
 
   it('胸甲和肩甲所有子网格都映射到当前人物骨骼，保留原骨骼数字', () => {

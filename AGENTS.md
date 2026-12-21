@@ -381,8 +381,10 @@ pnpm capacity --count 1000 --suite   # 独立测试服常规验收 Tick P95/P99 
 - `renderWorld` 先渲染 WebGL 场景，再用同帧矩阵投影标签。两步之间不要改动相机、对象位置、显隐或骨骼。主场景新标签使用 `worldLabels.ts` 的 `WorldLabel`，随 `GameScene` 的整场矩阵更新收集。投影列表只借用引用，不能重新挂载标签。用 `worldLabels.test.ts` 核对遮挡顺序、父级显隐和离场。
 - 其他玩家合批后，`skipBareBones` 只让绘制遍历跳过纯骨骼分支，保留混合器、世界矩阵和蒙皮更新。新挂件到达时要恢复到挂点的完整路径。禁止按骨骼的绘制可见性判断装备绑定或动画是否生效。镜头反馈使用 `Game.resize` 记录的逻辑尺寸，避免在 HUD 写入后逐帧读取画布布局。套装、首领和单挑状态条的显隐变更会触发布局观察器，不要重复写入相同的 `hidden`。
 - 玩家身体的渲染合批见 `bodyBatch.ts`。合批键使用实际完成绑定后需要遮盖的分区，接缝复用图鉴的 `seamIndices`。索引可以跨角色复用，骨骼纹理只在同一角色内共享。后台结果只能填充缓存，不能重新挂载已卸下的装备。改动后用 `bodyBatch.test.ts` 比对六种身体和各穿戴组合，性能测试见 [浏览器渲染与性能回归](docs/CLIENT_RENDERING.md)。
+- 人物 LOD 仅用于流畅档和自动降档下采用简化投影的远端玩家。按本帧相机和绘制缓冲高度判断，装配变化前恢复源索引。图鉴 `src/lib/playerLod*.ts` 维护减面规则，运行 `node tools/models/import-player-lod.mjs` 导入，加 `--check` 比对。用 `playerLod.test.ts`、`bodyBatch.test.ts`、`skinnedEquipment.test.ts` 和图鉴职业装备预览核对接缝、关节、画质切换和资源回收。
 - 地图阴影相机使用第 0 和第 2 层，主相机只看第 0 层。第 2 层只放角色阴影合批网格与流畅档的简化投影实例。给远端角色异步添加投影物件后标记 `shadowDirty`。完整投影恢复时只开启曾被简化逻辑关闭的网格，不能重复绘制眼眉和皮肤。低频动画只错开采样，保留实际累计时长和逐帧插值。
 - `Scenery.group` 只容纳局部变换固定的地形和静态实例。标签、骨骼和需要逐帧改变局部变换的物件放在动态父节点下。服装须先校验所有部件再按实际索引压缩蒙皮矩阵表。用 `skinnedEquipment.test.ts` 核对原始权重和逆绑定矩阵，用 `outfitLayers.test.ts` 核对异步换装和画质切换。
+- `clipShadowFrustum` 只作用于地图日月阴影，使用地形本帧的主相机视锥和光照方向。镜头外的投影要留足风摆和阴影过滤余量。升级 Three.js 时复核阴影相机的包围球检查及 `characterShader.ts` 用到的着色器片段。用 `landscape.test.ts` 和 `characterShader.test.ts` 核对换向、军装纹饰和贴图切换，再用 `pnpm render:profile --scene spread --quality high --gpu` 检查绘制量。
 
 ## 线上环境
 

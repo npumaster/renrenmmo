@@ -73,3 +73,29 @@ TextureCan 的[许可说明](https://www.texturecan.com/terms/)声明资源采�
 可选的持杖待机、持杖奔跑（`Staff_Run`）、法杖施法和双手斧锤动作来自人人大陆素材库的 `generated/animations/Staff/` 和 `generated/animations/TwoHandAxe/`。本项目按角色骨架适配、裁剪并压缩了片段。公开仓库保留构建脚本和[来源、版本摘要与动作清单](packages/client/combat-manifest.json)。动作包单独存放在本机的 `local-assets/combat/`，完整游戏构建按清单加载到 `dist/models/combat/`。未安装时游戏使用 Quaternius 基础动作。
 
 素材库随附的《人人大陆》游戏素材版权与商业使用许可协议（`renrenmmo-3dview/版权协议.md`，版本 1.0）将新增原创动作列为人人大陆和人人Codex的专有内容。项目代码的许可和第三方素材的 CC0 声明不涵盖这部分原创动作。使用与分发请核对素材库协议和相应授权文件。
+
+## meshoptimizer
+
+远景人物的索引简化使用 meshoptimizer 1.1.1，分发时保留下列许可。
+
+MIT License
+
+Copyright (c) 2016-2026 Arseny Kapoulkine
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

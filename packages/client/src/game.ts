@@ -2924,6 +2924,12 @@ export class Game {
     this.skillEffects.update(this.net.serverNow(), this.rig.camera, this.selfId, this.selectedId,
       now < this.attackerUntil ? this.attackerId : 0, this.quality.lowDetail);
     this.world.update(this.rig.camera, now / 1000, { x: display.x, z: display.z }, dt, this.interactions.sceneryBounds);
+    if (this.quality.lowDetail) {
+      const camera = this.rig.camera;
+      const scale = camera.projectionMatrix.elements[5] * this.renderer.domElement.height / 2;
+      for (const remote of this.remotes.values()) if (remote.kind === 'player')
+        remote.view.updatePlayerLod(camera.matrixWorldInverse, scale, display.x, display.z);
+    }
     this.world.footprints.update(now, this.rig.camera, this.selfName ? this.selfView : null, this.nearbyPlayers);
     const keyboardTravel = ordinaryRun && this.directionalInput
       ? Math.hypot(this.local.x - fromX, this.local.z - fromZ) : 0;

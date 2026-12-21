@@ -11,9 +11,10 @@ import type { NatureAssets, NatureVariant } from './natureAssets';
 
 const CHUNK_SIZE = 16;
 const WIND_MARGIN = .16;
+const SHADOW_MARGIN = .5;
 // 低角度光线下，边缘实例的过滤阴影也可能落进画面。整批和单个实例取同一余量。
 function clipMargin(mesh: THREE.InstancedMesh) {
-  return WIND_MARGIN + (mesh.castShadow ? .5 : 0);
+  return WIND_MARGIN + (mesh.castShadow ? SHADOW_MARGIN : 0);
 }
 /** 无昼夜参数的旧场景按原来的投影方向裁剪。 */
 export const DEFAULT_SUN = { x: -35 / 60, z: 25 / 60 };
@@ -31,6 +32,19 @@ export function inView(frustum: THREE.Frustum, bounds: THREE.Box3, sun?: LightSl
     if (atFloor + height * Math.max(0, y, -x * sun.x - z * sun.z) < 0) return false;
   }
   return true;
+}
+
+/** 日月的正交投影比当前屏幕宽。只给这张阴影图增加主相机检查，保留画外投到屏内的影子。 */
+export function clipShadowFrustum(shadow: THREE.Frustum, view: THREE.Frustum, sun: LightSlope): void {
+  const insideLight = shadow.intersectsSphere.bind(shadow);
+  const bounds = new THREE.Box3();
+  // Three.js 每帧就地刷新光源视锥的平面，intersectsObject 传到这里的是当帧世界包围球。
+  shadow.intersectsSphere = sphere => {
+    if (!insideLight(sphere)) return false;
+    if (view.intersectsSphere(sphere)) return true;
+    sphere.getBoundingBox(bounds).expandByScalar(WIND_MARGIN + SHADOW_MARGIN);
+    return inView(view, bounds, sun);
+  };
 }
 
 type Vec3 = [number, number, number];

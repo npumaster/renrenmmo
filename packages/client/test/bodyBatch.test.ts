@@ -8,6 +8,8 @@ import { bodyKey, prepareBodyIndices, type BodyJob } from '../src/bodyIndices';
 import { BASE_BODY_LAYERS, COVERED_LAYERS } from '../src/equipmentModels';
 import { skinSeams } from '../src/skinSeams';
 import { PLAYER_SHADOW_LAYER } from '../src/crowdShadows';
+import { lodInput } from '../src/playerLod';
+import { simplifyPlayer } from '../src/playerLodSimplify';
 
 type Part = SkinnedMesh<BufferGeometry, MeshStandardMaterial>;
 const covers = Object.values(COVERED_LAYERS);
@@ -119,6 +121,33 @@ describe('远端角色深度绘制', () => {
 });
 
 describe('玩家身体合批', () => {
+  it.each(['male', 'female', 'male_regular', 'female_regular', 'male_teen', 'female_teen'])(
+    '%s 的全部遮盖组合只引用当前可见顶点，远景不会重新带回被装备盖住的区域', async file => {
+      const { root, skin } = player(await load(file));
+      const batch = bindPlayerBody(root, false)!;
+      for (let mask = 0; mask < 16; mask++) {
+        batch.update(new Set(covers.flatMap((names, slot) => mask & (1 << slot) ? names : [])));
+        const input = lodInput(skin.geometry)!;
+        const visible = new Set(input.indices);
+        const reduced = await simplifyPlayer(input);
+        expect(reduced!.length % 3).toBe(0);
+        expect(reduced!.length).toBeLessThan(input.indices.length * .8);
+        expect(reduced!.every(i => visible.has(i))).toBe(true);
+        const kept = new Set(reduced!);
+        // UV 接缝处可能有多个编号对应同一蒙皮点。允许去掉重复编号，保留每个受保护的蒙皮点。
+        const { position, skinIndex, skinWeight } = skin.geometry.attributes;
+        const same = (i: number, j: number) => [position, skinIndex, skinWeight].every(attribute => {
+          for (let c = 0; c < attribute.itemSize; c++)
+            if (attribute.getComponent(i, c) !== attribute.getComponent(j, c)) return false;
+          return true;
+        });
+        for (const i of visible) if (input.locked[i] && !kept.has(i))
+          expect([...kept].some(j => same(i, j)), file + ' ' + mask + ' ' + i).toBe(true);
+      }
+      batch.dispose();
+    },
+  );
+
   it.each(['male', 'female', 'male_regular', 'female_regular', 'male_teen', 'female_teen'])(
     '%s 的每种装备组合与原分区逐三角形一致，含裤脚与接缝', async file => {
       const source = await load(file), before = player(source), after = player(source);

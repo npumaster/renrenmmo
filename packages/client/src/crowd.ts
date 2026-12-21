@@ -28,7 +28,12 @@ export class CrowdAnimation {
   reset(): void { this.elapsed = 0; }
 }
 
-/** 所有玩家使用完整造型。优先为近处和交战目标逐帧播放动画、显示头顶信息。 */
+/** 对原本就使用简化投影的背景人物，同时检查距离和投影高度。两端留出余量，避免镜头跟随时反复切换。 */
+export function distantPlayer(active: boolean, distance2: number, pixels: number): boolean {
+  return pixels > 0 && (active ? distance2 > 4 ** 2 && pixels < 60 : distance2 >= 5 ** 2 && pixels <= 48);
+}
+
+/** 优先为近处和交战目标逐帧播放动画、显示头顶信息。 */
 export function foregroundPlayers(members: CrowdMember[], low: boolean): Set<number> {
   const nearest = members.filter(m => m.pinned || m.distance2 <= (low ? 24 : 36) ** 2);
   const score = (m: CrowdMember) => m.distance2 * (m.foreground ? .8 : 1);

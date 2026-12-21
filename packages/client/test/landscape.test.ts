@@ -9,7 +9,7 @@ import { veinBed } from '../src/isleOre';
 import { createLandscape } from '../src/landscape';
 import { LandscapeChunks } from '../src/landscapeChunks';
 import { loadNatureAssets, NATURE_PLANTS, NATURE_ROCKS, NATURE_TREES } from '../src/natureAssets';
-import { Scenery, SceneryResources } from '../src/scenery';
+import { clipShadowFrustum, Scenery, SceneryResources } from '../src/scenery';
 import { VillageBuildings } from '../src/villageBuildings';
 import { ValleyLight } from '../src/valleyLight';
 
@@ -28,6 +28,50 @@ function useModelFiles(missing?: string) {
 }
 
 describe('地图精细模型', () => {
+  it('主相机移动和日月换向后，只剔除连影子都看不到的投影者，保留光源自身的裁剪', () => {
+    const light = new THREE.DirectionalLight();
+    Object.assign(light.shadow.camera, { left: -20, right: 20, top: 20, bottom: -20, near: 1, far: 100 });
+    light.shadow.camera.updateProjectionMatrix();
+    const view = new THREE.Frustum(), shadow = light.shadow.getFrustum();
+    const slope = { x: 1, z: 0 };
+    clipShadowFrustum(shadow, view, slope);
+    const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 1, 50);
+    const refresh = (x: number) => {
+      camera.position.set(x, 20, 0);
+      camera.up.set(0, 0, -1);
+      camera.lookAt(x, 0, 0);
+      camera.updateMatrixWorld();
+      view.setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+      light.position.set(slope.x * 30, 30, 0);
+      light.updateMatrixWorld();
+      light.shadow.updateMatrices(light);
+    };
+    const caster = new THREE.SkinnedMesh();
+    caster.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 4, 0), .25);
+    const draws = (x: number) => {
+      caster.position.x = x;
+      caster.updateMatrixWorld();
+      return caster.intersectsFrustum(light.shadow.getFrustum());
+    };
+    refresh(0);
+    expect(draws(0)).toBe(true);
+    expect(view.intersectsObject(caster)).toBe(true);
+    expect(draws(4)).toBe(true);
+    expect(view.intersectsObject(caster)).toBe(false);
+    expect(draws(-4)).toBe(false);
+    expect(draws(-1.6)).toBe(true); // 阴影过滤余量
+    slope.x = -1;
+    refresh(0);
+    expect(draws(-4)).toBe(true);
+    expect(draws(4)).toBe(false);
+    refresh(4);
+    expect(draws(4)).toBe(true);
+    refresh(50);
+    expect(draws(50)).toBe(false);
+    expect(view.intersectsObject(caster)).toBe(true);
+    expect(caster.boundingSphere.center.toArray()).toEqual([0, 4, 0]);
+  });
+
   it('固定区块跳过重复矩阵遍历，新增实例、移动父级或重新挂载后能刷新', () => {
     const scenery = new Scenery(), scene = new THREE.Scene(), parent = new THREE.Group();
     const mesh = new THREE.Mesh(), other = new THREE.Mesh();
