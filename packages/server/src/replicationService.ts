@@ -7,8 +7,12 @@ import { Durations, type WorldProfile } from './metrics';
 import { readViewChanges, snapshotChanged, type SyncBatch } from './snapshots';
 import type { VisibilityManager } from './visibilityManager';
 
+const SLOT_COUNT = 8192;
+
 /** 在权威线程校验异步结果，提交可靠进出和快照后才确认该连接的基线。 */
 export class ReplicationService {
+  private readonly selectedAt = new Uint32Array(SLOT_COUNT);
+  private readonly matched = new Uint8Array(MAX_VISIBLE_PLAYERS);
   readonly syncDelivery = new Durations();
   readonly syncStats = { busyFrames: 0, coalescedFrames: 0, repairedFrames: 0, sentRepairedFrames: 0, monsterRepairs: 0, peakOthers: 0,
     preparedViews: 0, appliedViews: 0, patchedEntries: 0, pendingRepairs: 0, unconfirmedBases: 0, earlyConfirmed: 0,
@@ -18,6 +22,25 @@ export class ReplicationService {
 
   constructor(private readonly players: ReadonlyMap<number, Player>, private readonly entities: ReadonlyMap<number, Entity>,
     private readonly view: VisibilityManager, private readonly clock: () => number, private readonly profile?: WorldProfile) {}
+
+  /** 按可靠名单顺序找离场者，同时标记候选中已在场的人。两张表只供当前观察者同步复核。 */
+  private compareView(visible: ReadonlySet<number>, ids: Uint32Array, first: number, count: number): number[] | undefined {
+    const at = this.selectedAt, end = first + count;
+    for (let i = first; i < end; i++) at[ids[i] & (SLOT_COUNT - 1)] = i;
+    this.matched.fill(0, 0, count);
+    let left: number[] | undefined;
+    for (const id of visible) {
+      // 表里可能是旧下标。当前区间外一定未选中，区间内还要核对完整编号。
+      let i = at[id & (SLOT_COUNT - 1)];
+      if (i >= first && i < end && ids[i] !== id) {
+        // 同槽覆盖时只回查本人这一段，避免误用同片其他人的名单。
+        i = first + ids.subarray(first, end).indexOf(id);
+      }
+      if (i >= first && i < end) this.matched[i - first] = 1;
+      else (left ??= []).push(id);
+    }
+    return left;
+  }
 
   /** 返回本片是否使用过异步网关，供组内最后一片决定补采时机。 */
   deliver(batch: SyncBatch, refresh: Set<number>, sampled?: ReadonlyMap<number, SnapEntity>): boolean {
@@ -32,8 +55,6 @@ export class ReplicationService {
     };
     const entities: SnapEntity[] = [];
     const additions: Player[] = [];
-    // 同一片内每个观察者只出现一次，用观察者编号区分各份名单。
-    let selectedBy: Map<number, number> | undefined;
     const replacements = new Map<number, SnapEntity>();
     let packet: DataView | undefined;
     // 只在本次同步调用内复用公开玩家造型。不能跨模拟步缓存，掉落资格也不能共享。
@@ -63,16 +84,18 @@ export class ReplicationService {
         this.syncStats.revisionCauses[p.viewReset ?? (change === p.viewRevision - r.revision ? 'incoming' : 'mixed')]++;
       }
       additions.length = 0;
-      let count = r.count;
+      let left: number[] | undefined;
       if (!stale && !r.keep && !preserve) {
         const ids = changes ? changes.enter : batch.ids;
         const first = changes ? 0 : r.first, end = changes ? ids.length : first + r.count;
+        if (!changes) left = this.compareView(p.visiblePlayers, ids, first, r.count);
+        else if (changes.leave.length) left = Array.from(changes.leave);
         for (let i = first; i < end; i++) {
+          if (!changes && this.matched[i - first]) continue;
           const id = ids[i];
-          if (!changes && p.visiblePlayers.has(id)) continue;
           const other = this.players.get(id);
           if (!other || other.enteredWorldAt > batch.time || !this.view.near(p, other)) {
-            if (partial) { count--; continue; }
+            if (partial) continue;
             stale = true;
             this.syncStats.invalidAdditions++;
             break;
@@ -82,8 +105,7 @@ export class ReplicationService {
       }
       profile?.review.finish(reviewAt);
       const membershipAt = profile?.membership.start() ?? -1;
-      // 关键帧或刚修复过的连接也可能名单完全不变。只在确有离场时构建差集。
-      if (!stale && (preserve || (!r.keep && count - additions.length < p.visiblePlayers.size))) {
+      if (!stale && (preserve || left)) {
         const selected = batch.ids.subarray(r.first, r.first + r.count);
         // keep 省略了原名单，只能保证没有重新进场的老成员仍在采样中。
         const excludesPin = (id: number) => p.visiblePlayers.has(id) &&
@@ -91,19 +113,9 @@ export class ReplicationService {
         stale = excludesPin(p.targetId) || excludesPin(this.view.duels.opponentId(p.id)) ||
           (this.clock() - p.attackedAt < REGEN_DELAY_MS && excludesPin(p.lastAttacker));
         if (stale) this.syncStats.pinnedRepairs++;
-        if (!stale && changes) {
-          const left = Array.from(changes.leave);
+        if (!stale && left) {
           for (const id of left) this.view.changeView(p, this.players.get(id)!, false);
           p.conn.send({ t: 'leave', ids: left });
-        } else if (!stale && !preserve) {
-          const left: number[] = [];
-          selectedBy ??= new Map();
-          for (let i = 0; i < selected.length; i++) selectedBy.set(selected[i], p.id);
-          for (const id of p.visiblePlayers) if (selectedBy.get(id) !== p.id) {
-            this.view.changeView(p, this.players.get(id)!, false);
-            left.push(id);
-          }
-          if (left.length) p.conn.send({ t: 'leave', ids: left });
         }
       }
       if (!stale && changes) this.syncStats.appliedViews++;

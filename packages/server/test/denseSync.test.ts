@@ -50,6 +50,39 @@ function delayedWorld(workerViews = true) {
 }
 
 describe('单世界同步', () => {
+  it('编号同槽时按完整编号复核，换片、删除及清空后不保留过期成员', () => {
+    const w = new World(emptyMap()), self = recorder();
+    const join = (conn: Connection) => w.join('旅人', conn, 0, { x: 70, z: 70 });
+    const id = join(self.conn), p = w['players'].get(id)!;
+    const first = join(recorder().conn);
+    w['nextId'] = first + 8192;
+    const second = join(recorder().conn);
+    const last = join(recorder().conn);
+    const deliver = (ids: number[]) => {
+      const bytes = encodeSnapshot({ seq: 1, time: 0, base: 0, entities: ids.map(other => [other, 70, 70, 0, 50]) });
+      const r = { id, first: 0, count: ids.length, keep: false, canPreserve: false, revision: p.viewRevision,
+        offset: 0, length: bytes.length, playerBytes: bytes.length };
+      w['replication'].deliver({ seq: 1, time: 0, ids: Uint32Array.from(ids), recipients: [r], bytes }, new Set());
+      expect([...p.visiblePlayers]).toEqual(ids);
+      expect(self.known).toEqual(new Set([id, ...ids]));
+      for (const other of [first, second, last]) {
+        expect(p.visiblePlayers.has(other)).toBe(ids.includes(other));
+        expect(w['players'].get(other)!.observers.has(p)).toBe(ids.includes(other));
+      }
+    };
+    self.controls.length = 0;
+    deliver([first, second]);
+    deliver([first]);
+    deliver([second]);
+    deliver([]);
+    expect(self.controls.map(m => m.t)).toEqual(['leave', 'leave', 'leave', 'enter', 'leave']);
+    deliver([first, second]);
+    w['view'].removeFromView(p, true);
+    expect(p.visiblePlayers.has(first)).toBe(false);
+    expect(p.visiblePlayers.has(second)).toBe(false);
+    expect(self.known).toEqual(new Set([id]));
+  });
+
   it('同片多个观察者分别退场，前一人保留的编号不能混入下一人的名单', () => {
     const w = new World(emptyMap()), sockets = [recorder(), recorder(), recorder()];
     const [a, b, c] = sockets.map(r => w.join('旅人', r.conn, 0, { x: 70, z: 70 }));

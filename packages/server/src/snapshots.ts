@@ -48,6 +48,7 @@ const SHORTLIST_SIZE = MAX_VISIBLE_PLAYERS * 2;
 
 // 观察者逐个处理，用其非零编号标记本轮已见、已选或已参与排名的实体，不改传入的世界。
 interface Candidate {
+  generation: number;
   snap: SnapEntity;
   cell: number;
   player: boolean;
@@ -59,7 +60,7 @@ interface Candidate {
   offset: number;
   score: number;
 }
-interface View { members: number[]; frame: SnapshotFrame; changes?: Uint32Array }
+interface View { members: Candidate[]; frame: SnapshotFrame; changes?: Uint32Array }
 
 /** 排名基线不一定等于已经可靠投递的名单。按后者算差集，不能把上一次选中视为客户端已知。 */
 function prepareViewChanges(rosters: ArrayLike<number>, row: number, id: number, selected: Candidate[],
@@ -126,14 +127,26 @@ export class SnapshotPlanner {
   private prev = new Map<number, Candidate>();
   private views = new Map<number, View>();
   private seq = 0;
+  private generation = 0;
 
   build({ seq, time, cols, actors, rosters }: SyncInput): SyncBatch {
+    // 本地轮次不依赖线上帧序号。老名单直接引用候选，未在本轮采样的实体必须跳过。
+    const generation = ++this.generation;
     const cells = new Map<number, Candidate[]>(), byId = new Map<number, Candidate>();
     for (const actor of actors) {
-      const s = actor.snap, id = s[0], old = this.prev.get(id)?.snap;
-      const changed = actor.refresh || snapshotChanged(old, s);
-      const candidate = { snap: s, cell: actor.cell, player: actor.player, changed, knownBy: 0, includedBy: 0,
-        selectedBy: 0, visibleBy: 0, offset: 0, score: 0 };
+      const s = actor.snap, id = s[0];
+      let candidate = this.prev.get(id);
+      if (candidate) {
+        candidate.changed = actor.refresh || snapshotChanged(candidate.snap, s);
+        candidate.snap = s;
+        candidate.cell = actor.cell;
+        candidate.player = actor.player;
+        candidate.generation = generation;
+        candidate.knownBy = candidate.includedBy = candidate.selectedBy = candidate.visibleBy = 0;
+      } else {
+        candidate = { generation, snap: s, cell: actor.cell, player: actor.player, changed: true,
+          knownBy: 0, includedBy: 0, selectedBy: 0, visibleBy: 0, offset: 0, score: 0 };
+      }
       byId.set(id, candidate);
       let cell = cells.get(actor.cell);
       if (!cell) cells.set(actor.cell, cell = []);
@@ -172,9 +185,8 @@ export class SnapshotPlanner {
       const crowded = near.players.length > MAX_VISIBLE_PLAYERS + 1;
       // 每半秒轮流重选最近的人，单挑、锁定目标和跨格离场在这一帧就生效。
       const reuse = crowded && (seq + id) % 5 !== 0;
-      for (const other of members) {
-        const a = byId.get(other);
-        if (!a || !near.cells.has(a.cell)) continue;
+      for (const a of members) {
+        if (a.generation !== generation || !near.cells.has(a.cell)) continue;
         a.knownBy = id;
         if (reuse && selected.length < MAX_VISIBLE_PLAYERS) include(selected, a, id);
         else if (crowded && !reuse) prior.push(a);
@@ -219,7 +231,7 @@ export class SnapshotPlanner {
       let n = 1;
       for (let i = 0; i < selected.length; i++) {
         const a = selected[i], known = a.knownBy === id;
-        members[i] = a.snap[0];
+        members[i] = a;
         if (!known) keep = false;
         const send = !base || a.changed || !known;
         if (rosters) {
@@ -250,7 +262,7 @@ export class SnapshotPlanner {
     for (const r of recipients) {
       const { frame, members, changes } = views.get(r.id)!;
       writeSnapshot(output, r.offset, frame);
-      if (!r.keep) ids.set(members, r.first);
+      if (!r.keep) for (let i = 0; i < members.length; i++) ids[r.first + i] = members[i].snap[0];
       if (r.changeSize) ids.set(changes!.subarray(0, r.changeSize), r.first + r.count);
     }
     return { seq, time, recipients, bytes, ids };

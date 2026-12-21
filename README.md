@@ -331,7 +331,7 @@ pnpm capacity --url ws://127.0.0.1:18080/ws --gateway-port 18081 --count 2000 --
 - 常规验收在 **3000 人档**另要求人均实收快照 ≥9 Hz 且同步等待 `syncWait` P95 ≤130 ms，覆盖单场和 `--suite` 的所有场景。本档没有同步等待样本时不通过。按 `receivedSnapshots` 除以设定的稳态秒数再除以目标人数计算，用取整前的数值判断。60 秒内至少要收到 1,620,000 帧。`snapshotsPerPlayerSecond` 保留两位小数供展示。服务端发送目标仍是 10 Hz。
 - `strictOk` 要求 `ok` 通过，且 Tick p95/p99 ≤20/35 ms、移动排队 p95 ≤80 ms、调度延迟 p99 ≤25 ms、人均实收快照 ≥9 Hz（按未取整值判定）、`syncWait` p95 ≤100 ms、完整修复占比 <10%、`transferWait` p99 ≤500 ms。任一必要指标没有本档样本时不通过，不能把未发生的事务当作零延迟。
 
-[本轮整改验收](docs/WORLD_PERFORMANCE.md#整改后分档验收2026-12-20)接受了 3000 人普通网关混合玩法短测中实收中位数 8.84 Hz 与 9 Hz 的偏差。该阶段结论不改变脚本的逐轮判定、升降档或线上准入人数。
+[12 月 20 日整改验收](docs/WORLD_PERFORMANCE.md#整改后分档验收2026-12-20)接受了 3000 人普通网关混合玩法短测中实收中位数 8.84 Hz 与 9 Hz 的偏差。后续[视野名单与快照复测](docs/WORLD_PERFORMANCE.md#视野名单与快照复测2026-12-21)在相同门槛下对比了原版、主线程索引和同步线程候选复用的耗时及峰值内存。主线程按世界分配固定大小的索引，分片只保留当轮实体。在线上限、视野人数和快照目标频率均未调整。
 
 报告按稳态起止的累计直方图差值计算样本数和分位数，主指标样本数见 `tickSamples`、`loopSamples`、`moveSamples`，其他阶段见 `stagesMs` 中的 `count`。服务端提供时，`stagesMs.gc` 显示垃圾回收耗时，`eventLoopUtilization`、`workerUtilization` 为主线程、各工作线程的事件循环活跃时间增量除以实际采样时长。`peakPending`、`oldestPendingMs` 与 `peakPoolWaiters`（数据库连接池等待人数）取稳态起止及每 5 秒采样最大值，不能反映两次采样之间的瞬时峰值。参见[单世界性能回归](docs/WORLD_PERFORMANCE.md)。
 

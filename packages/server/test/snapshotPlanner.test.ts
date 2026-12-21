@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { AOI_CELL_SIZE, encodeSnapshot, MAX_VISIBLE_PLAYERS, mulberry32, snapshotByteLength, writeSnapshot } from '@mmo/shared';
+import { AOI_CELL_SIZE, decodeSnapshot, encodeSnapshot, MAX_VISIBLE_PLAYERS, mulberry32, snapshotByteLength, writeSnapshot } from '@mmo/shared';
 import type { SnapEntity } from '@mmo/shared';
 import { SnapshotPlanner } from '../src/snapshots';
 import type { SyncActor } from '../src/snapshots';
@@ -32,6 +32,33 @@ function reference(self: SyncActor, players: SyncActor[], seq: number, old: Set<
 }
 
 describe('分片观察者快照', () => {
+  it('拥挤区复用候选时排除消失的玩家，序号重复也要重置标记并按新状态补发', () => {
+    const planner = new SnapshotPlanner();
+    const actors = Array.from({ length: MAX_VISIBLE_PLAYERS + 4 }, (_, i) => actor(i + 1, 1, 1));
+    const self = actors[0];
+    self.viewer = { revision: 1, base: 0, target: 2, attacker: 0 };
+    const first = planner.build({ seq: 1, time: 100, cols: 2, actors });
+    expect(first.ids[0]).toBe(2);
+
+    // 同一观察者保留原先的近邻，2 已离场，3 和 4 的状态相同但 4 必须强制补发。
+    const present = actors.filter(a => a.snap[0] !== 2);
+    self.viewer.target = 0;
+    const second = planner.build({ seq: 1, time: 200, cols: 2, actors: present });
+    expect(second.ids).toHaveLength(MAX_VISIBLE_PLAYERS);
+    expect(second.ids.includes(2)).toBe(false);
+    expect(new Set(second.ids).size).toBe(MAX_VISIBLE_PLAYERS);
+    expect(decodeSnapshot(second.bytes)!.entities.map(e => e[0])).toEqual([1, ...second.ids]);
+
+    self.viewer.base = 1;
+    self.viewer.stable = true;
+    actors[2].snap = [3, 2, 1, 0, 80];
+    actors[3].refresh = true;
+    const third = planner.build({ seq: 2, time: 300, cols: 2, actors: present });
+    expect(third.recipients[0].keep).toBe(true);
+    expect(decodeSnapshot(third.bytes)!.entities).toEqual([self.snap, actors[2].snap, actors[3].snap]);
+    expect(first.ids[0]).toBe(2);
+  });
+
   it('同格、同分与跨小格重选均与全排序的名单、顺序和字节一致', () => {
     const planner = new SnapshotPlanner(), random = mulberry32(71);
     const previous = new Map<number, Set<number>>();
