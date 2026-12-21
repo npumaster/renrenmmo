@@ -1,2 +1,3 @@
+# 客户端、服务端和共享包共用工作区，tools/models 的素材工具独立安装依赖。
 packages:
   - 'packages/*'

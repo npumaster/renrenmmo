@@ -1,3 +1,4 @@
+# 依赖变更后在仓库根目录运行 pnpm install 更新此文件，部署时用 --frozen-lockfile 校验。
 lockfileVersion: '9.0'
 
 settings:
