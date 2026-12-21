@@ -15,7 +15,7 @@ import {
 } from '@mmo/shared';
 import type {
   ActiveEffect, Appearance, AvatarModel, CharacterKind, Equipment, EquipSlot, Faction,
-  ItemId, MonsterKind, SkillHitFx, WeaponKind,
+  ItemId, MonsterKind, Point, SkillHitFx, WeaponKind,
 } from '@mmo/shared';
 import { isBowShot, mountBowRelease, ProfessionPose } from './professionPose';
 import { BowDraw } from './bowEffects';
@@ -1053,9 +1053,9 @@ export class EntityView {
   }
 
   /** 更新位置、移动方向和战斗朝向。锁定敌人时跑步方向与面朝方向可以不同。 */
-  setPose(x: number, z: number, moving: boolean, facing?: number, combatFacing?: number, correcting = false): void {
-    const dx = x - this.root.position.x;
-    const dz = z - this.root.position.z;
+  setPose(x: number, z: number, moving: boolean, facing?: number, combatFacing?: number, correcting = false, travel?: Point): void {
+    const dx = travel?.x ?? x - this.root.position.x;
+    const dz = travel?.z ?? z - this.root.position.z;
     const travelling = moving && !correcting;
     if (this.monsterKind || (this.player && travelling)) this.motionDistance += Math.hypot(dx, dz);
     const jumping = this.combatPose?.skill === 'jump';

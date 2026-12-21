@@ -668,7 +668,7 @@ async function main(): Promise<void> {
           }
           break;
         case 'moveTo':
-          if (client.player) world.moveTo(client.player.playerId, msg.x, msg.z, now, msg.keyboard);
+          if (client.player) world.moveTo(client.player.playerId, msg.x, msg.z, now, msg.keyboard || msg.joystick);
           break;
         case 'syncReady':
           if (client.player && now >= client.allowKeyframeAt) {

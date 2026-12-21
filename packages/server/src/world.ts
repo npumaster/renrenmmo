@@ -411,7 +411,7 @@ export class World {
   /** 最近拾取者是按哪个时刻算的；只有同一个时刻的拾取才按距离让位。 */
   private pickPlanAt = -1;
   private pathQueue: Player[] = [];
-  /** 已结束但还没结算完的键盘路段。Map 保留先来顺序，超出检查额度的玩家下一步优先。 */
+  /** 已结束但还没结算完的键盘或摇杆路段。Map 保留先来顺序，超出检查额度的玩家下一步优先。 */
   private readonly keyboardSteps = new Map<Player, {
     segments: { from: number; until: number; goal: Point }[];
     until: number;
@@ -1039,7 +1039,7 @@ export class World {
    * 玩家请求移动到 (x, z)。校验通过后排队等待寻路，返回是否接受。
    * 寻路放到 tick 里做，并且每个 tick 有次数上限，避免很多人同时点击时卡住整个世界。
    */
-  moveTo(id: number, x: number, z: number, now = this.clock, keyboard = false): boolean {
+  moveTo(id: number, x: number, z: number, now = this.clock, directional = false): boolean {
     const p = this.players.get(id);
     if (!p || p.dead || p.disconnectedUntil !== null || (p.motion && p.motion.skill !== 'jump')) return false;
     const from = p.motion?.to ?? p;
@@ -1047,13 +1047,13 @@ export class World {
       this.stats.rejectedMoves++;
       return false;
     }
-    if (keyboard) this.closeKeyboardSegment(p, now);
+    if (directional) this.closeKeyboardSegment(p, now);
     else {
       this.keyboardSteps.delete(p);
       p.keyboardSettledThrough = Math.max(p.keyboardSettledThrough, now);
     }
     // 网关收包和世界步进可交错。保留未结算的轻点，不能把开始时刻一律推到当前模拟步。
-    const keyboardAt = keyboard ? Math.max(now, p.keyboardSettledThrough) : undefined;
+    const keyboardAt = directional ? Math.max(now, p.keyboardSettledThrough) : undefined;
     if (p.motion) {
       p.jumpMoveTarget = { x, z, keyboardAt };
       return true;
@@ -2221,7 +2221,7 @@ export class World {
     const reject = (text: string) => {
       if (p.conn === conn) conn.send({ t: 'attributeError', requestId, text });
     };
-    // 松键会立即清除移动标记，最后一段键盘位移可能仍在等待结算。
+    // 松手会立即清除移动标记，最后一段位移可能仍在等待结算。
     if (p.dead || p.moving || p.motion || p.path || p.pendingTarget || p.queued || p.pathJobSeq !== null ||
       this.keyboardSteps.has(p) || now - p.lastCombatAt < REGEN_DELAY_MS ||
       now - p.lastPvpAt < PVP_DISCONNECT_MS || this.duels.opponentId(id))
@@ -3183,7 +3183,7 @@ export class World {
         continue;
       }
       if (p.keyboardAt !== undefined) {
-        // 旧路线的有效时间已经记入键盘路段，不能在等待新路线时再次推进。
+        // 旧路线的有效时间已经记入上一段方向输入，不能在等待新路线时再次推进。
         p.path = null;
         p.moving = false;
         if (p.keyboardAt > now || this.keyboardSteps.has(p) || !directBudget) {

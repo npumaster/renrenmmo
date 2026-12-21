@@ -238,8 +238,8 @@ wss.on('connection', (ws) => {
       }
       case 'ping': client.conn.send({ t: 'pong', c: msg.c, s: now }); break;
       case 'syncReady': if (id !== null) world.requestKeyframe(id); break;
-      case 'moveTo': if (id !== null) world.moveTo(id, msg.x, msg.z, now); break;
-      case 'target': if (id !== null) world.setTarget(id, msg.id, msg.seq, msg.stopMove, msg.manual); break;
+      case 'moveTo': if (id !== null) world.moveTo(id, msg.x, msg.z, now, msg.keyboard || msg.joystick); break;
+      case 'target': if (id !== null) world.setTarget(id, msg.id, msg.seq, msg.stopMove, msg.manual, now); break;
       case 'attack': if (id !== null) world.attackInput(id, msg.pressed, now, msg.direction); break;
       case 'skill': if (id !== null) world.useSkill(id, msg.skill, now, msg.direction); break;
       case 'cancelCast': if (id !== null) world.cancelCast(id, now, msg.castId); break;

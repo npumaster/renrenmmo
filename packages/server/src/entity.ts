@@ -175,11 +175,11 @@ export interface Player extends EntityBase {
   pendingTarget: Point | null;
   /** 空中接到的最后一条移动指令，落地时才提交寻路。 */
   jumpMoveTarget?: Point & { keyboardAt?: number };
-  /** 当前键盘路线尚未结算的起点时间。只使用服务端的单调时钟。 */
+  /** 当前键盘或摇杆路线尚未结算的起点时间。只使用服务端的单调时钟。 */
   keyboardAt?: number;
-  /** 迟到的键盘输入只能从已结算区间之后开始，松键不清除此下限。 */
+  /** 迟到的方向输入只能从已结算区间之后开始，松键不清除此下限。 */
   keyboardSettledThrough: number;
-  /** 本步扣除先前键盘路段后，还能用于当前路线的时间。 */
+  /** 本步扣除先前方向输入的路段后，还能用于当前路线的时间。 */
   keyboardRemainingMs?: number;
   /** 只在落地的 tick 内保留，用来计算可以用于地面移动的剩余时间。 */
   jumpLandedAt?: number;

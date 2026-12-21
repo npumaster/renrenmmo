@@ -330,7 +330,8 @@ export type ClientMsg =
   /** 每周悬赏：接取、放弃、交付都在本村悬赏官旁进行。 */
   | { t: 'weekly'; action: 'accept' | 'abandon' | 'turnIn'; offerId: number }
   | { t: 'weeklyRefresh' }
-  | { t: 'moveTo'; x: number; z: number; keyboard?: true }
+  /** 两种持续方向输入使用相同的收包计时，点地和追击不带标记。 */
+  | { t: 'moveTo'; x: number; z: number; keyboard?: true; joystick?: true }
   /** id 为 0 表示取消攻击。stopMove 表示这次点选还要取消先前的跑跳续行。 */
   | { t: 'target'; id: number; seq?: number; stopMove?: true; manual?: true }
   | { t: 'attack'; pressed: boolean; direction?: Point }
@@ -435,7 +436,7 @@ export type ServerMsg =
   | { t: 'snap'; time: number; entities: SnapEntity[] }
   /** 所选目标被拒绝或失效。客户端只清除对应这次点选的目标。 */
   | { t: 'targetCleared'; id: number; seq: number; reason?: 'evading' }
-  /** 仅发送给本人。seq 沿用这次键盘停步的 target 序号。 */
+  /** 仅发送给本人。seq 沿用这次键盘或摇杆停步的 target 序号。 */
   | { t: 'moveStopped'; seq: number; time: number; x: number; z: number }
   /** 仅给受击者的可靠反击提示；客户端仍须用 target / moveTo 提交意图。 */
   | { t: 'retaliationHint'; from: number; time: number; targetSeq: number }
@@ -582,8 +583,10 @@ export function decodeClientMsg(raw: string): DecodedClientMsg | null {
       return isValidUsername(to) ? { t: 'chatSend', channel: 'whisper', to, requestId, text } : null;
     }
     case 'moveTo':
-      if (!isFiniteNumber(m.x) || !isFiniteNumber(m.z) || (m.keyboard !== undefined && m.keyboard !== true)) return null;
-      return { t: 'moveTo', x: m.x, z: m.z, ...(m.keyboard ? { keyboard: true } : {}) };
+      if (!isFiniteNumber(m.x) || !isFiniteNumber(m.z) ||
+          (m.keyboard !== undefined && m.keyboard !== true) ||
+          (m.joystick !== undefined && m.joystick !== true) || (m.keyboard && m.joystick)) return null;
+      return { t: 'moveTo', x: m.x, z: m.z, ...(m.keyboard ? { keyboard: true } : m.joystick ? { joystick: true } : {}) };
     case 'syncReady':
       return { t: 'syncReady' };
     case 'confirmProfession':

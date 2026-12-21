@@ -54,39 +54,37 @@ describe('narrowScreenScale', () => {
 });
 
 describe('CameraRig', () => {
-  it.each([20, 30, 60, 120, 144])('每秒 %i 帧轻点跟随不超过三厘米，长跑平滑回到原镜头', fps => {
-    const rig = new CameraRig(dom, 16 / 9), ordinary = new CameraRig(dom, 16 / 9);
-    rig.snapTo(100, 100); ordinary.snapTo(100, 100);
+  it.each([20, 30, 60, 120, 144])('每秒 %i 帧轻点、长跑和换向后立即站定，镜头不再向前追赶', fps => {
+    const rig = new CameraRig(dom, 16 / 9);
+    rig.snapTo(100, 100);
     const start = rig.camera.position.clone();
     for (let i = 1; i <= fps; i++) {
-      const ms = i * 1000 / fps, distance = 6 * ms / 1000;
-      rig.update(100 + distance, 100, 1 / fps, ms);
-      ordinary.update(100 + distance, 100, 1 / fps);
-      const gap = distance - (rig.camera.position.x - start.x);
-      expect(gap).toBeGreaterThanOrEqual(-1e-9);
-      if (ms <= 150) expect(gap).toBeLessThan(.03);
-      if (ms >= 600) expect(rig.camera.position.distanceTo(ordinary.camera.position)).toBeLessThan(.001);
+      const distance = 6 * i / fps, x = Math.min(3, distance), z = Math.max(0, distance - 3);
+      rig.update(100 + x, 100 + z, 1 / fps);
+      expect(rig.camera.position.x - start.x).toBeCloseTo(x, 9);
+      expect(rig.camera.position.z - start.z).toBeCloseTo(z, 9);
     }
-    rig.snapTo(50, 50);
-    const before = rig.camera.position.x;
-    rig.update(50.21, 50, 1 / fps, 35);
-    const gap = () => Math.abs(before + .21 - rig.camera.position.x);
-    expect(gap()).toBeLessThan(.03);
-    const first = gap();
-    rig.update(50.21, 50, 1 / fps);
-    expect(gap()).toBeLessThan(first);
+    const stop = rig.camera.position.clone();
+    for (let i = 0; i < fps / 2; i++) rig.update(103, 103, 1 / fps);
+    expect(rig.camera.position.distanceTo(stop)).toBeLessThan(1e-9);
+    rig.update(103.21, 103, 1 / fps);
+    expect(rig.camera.position.x - stop.x).toBeCloseTo(.21, 9);
   });
 
-  it.each([30, 60, 120])('每秒 %i 帧匀速跑动时镜头紧跟，停步后快速收尾', fps => {
+  it('技能位移仍平滑跟随，接回普通走位时平滑收尾', () => {
     const rig = new CameraRig(dom, 16 / 9);
-    const start = rig.camera.position.clone();
-    for (let i = 1; i <= fps; i++) rig.update(6 * i / fps, 0, 1 / fps);
-    const gap = () => 6 - (rig.camera.position.x - start.x);
-    expect(gap()).toBeGreaterThan(0);
-    expect(gap()).toBeLessThan(.34);
-    for (let i = 0; i < fps / 4; i++) rig.update(6, 0, 1 / fps);
-    expect(gap()).toBeLessThan(.01);
+    const start = rig.camera.position.x;
+    rig.update(1, 0, 1 / 60, true);
+    const first = rig.camera.position.x - start;
+    expect(first).toBeGreaterThan(0);
+    expect(first).toBeLessThan(1);
+    rig.update(1.1, 0, 1 / 60);
+    expect(rig.camera.position.x - start).toBeGreaterThan(first + .1);
+    expect(rig.camera.position.x - start).toBeLessThan(1.1);
+    for (let i = 0; i < 60; i++) rig.update(1.1, 0, 1 / 60);
+    expect(rig.camera.position.x - start).toBeCloseTo(1.1, 6);
   });
+
   it('较远的初始镜头仍保留手动缩放，转屏与回正不重置距离', () => {
     const rig = new CameraRig(dom, 16 / 9, 40);
     expect(distanceOf(rig)).toBeCloseTo(40);

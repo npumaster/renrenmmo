@@ -238,8 +238,7 @@ export class LocalPlayer implements Mover {
     if (this.following) {
       if (!changed) return;
     } else {
-      if (stopped && Math.hypot(x - this.x, z - this.z) <= STOP_SNAP_DISTANCE &&
-          this.pathfinder.lineOfSight(this.x, this.z, x, z)) {
+      if (stopped && this.display.alignStop(this, x, z, STOP_SNAP_DISTANCE)) {
         this.x = x; this.z = z;
         this.stopRequestedAt = undefined;
         return;
@@ -270,6 +269,7 @@ export class LocalPlayer implements Mover {
 
   update(dt: number, now: number, jumpGoal?: Point | null, keyboard = false): void {
     const wasMoving = this.hasMovement;
+    const wasCorrecting = this.following;
     if (this.motion) {
       const motion = this.motion;
       if (now < motion.until) {
@@ -299,7 +299,7 @@ export class LocalPlayer implements Mover {
     if (!this.path) this.jumpRunPath = null;
     if (wasMoving && !this.hasMovement) this.stanceAfter = Math.max(this.stanceAfter, now);
     this.recordTrail(now);
-    this.display.update(this, now);
+    this.display.update(this, now, wasCorrecting);
   }
 
   private followServer(dt: number, stopping: boolean): boolean {

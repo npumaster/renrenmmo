@@ -66,7 +66,7 @@ export const MAX_VISIBLE_PLAYERS = 96;
 
 /** 移动速度（单位/秒）。 */
 export const MOVE_SPEED = 6;
-/** 等待键盘停步确认的最长时间。超时后由静止快照接管。 */
+/** 等待键盘或摇杆停步确认的最长时间。超时后由静止快照接管。 */
 export const MOVE_STOP_TIMEOUT_MS = 1000;
 
 /** AOI 格子边长。每个玩家能看到自己所在格和周围 8 格。 */

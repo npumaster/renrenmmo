@@ -628,7 +628,7 @@ describe('鼠标与触屏战斗指令', () => {
     const dispatch = (now: number) => {
       for (const intent of s.messages.splice(0)) {
         const msg = decodeClientMsg(encode(intent))!;
-        if (msg.t === 'moveTo') world.moveTo(player, msg.x, msg.z, now, msg.keyboard);
+        if (msg.t === 'moveTo') world.moveTo(player, msg.x, msg.z, now, msg.keyboard || msg.joystick);
         if (msg.t === 'target') world.setTarget(player, msg.id, msg.seq, msg.stopMove, msg.manual, now);
         if (msg.t === 'attack') world.attackInput(player, msg.pressed, now, msg.direction);
       }
@@ -921,7 +921,44 @@ describe('鼠标与触屏战斗指令', () => {
   });
 });
 
-describe('键盘移动接入', () => {
+describe('键盘与摇杆移动接入', () => {
+  it.each(['keyboard', 'joystick'] as const)('%s 跨越帧间隔松开，按收包时长停步并忽略旧位置', input => {
+    const s = gameSetup(), keyboard = Reflect.get(s.game, 'keyboard') as KeyboardMovement;
+    const world = new World(s.map, () => .5);
+    const acks: Extract<ServerMsg, { t: 'moveStopped' }>[] = [];
+    const id = world.join('走位', { send(msg) { if (msg.t === 'moveStopped') acks.push(msg); } }, 0, self);
+    let now = 7;
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+    const send = (msg: ClientMsg) => {
+      const m = decodeClientMsg(encode(msg))!;
+      if (m.t === 'moveTo') {
+        expect(m).toEqual({ t: 'moveTo', x: self.x, z: self.z - 4, [input]: true });
+        return world.moveTo(id, m.x, m.z, now + 20, m.keyboard || m.joystick);
+      }
+      if (m.t === 'target') world.setTarget(id, m.id, m.seq, m.stopMove, m.manual, now + 20);
+      return true;
+    };
+    Reflect.set(s.game, 'net', { send });
+    if (input === 'joystick') s.call('onJoystickChange', { x: 0, z: -1 });
+    else { keyboard.press('KeyW'); s.call('beginKeyboard'); s.call('updateKeyboard', now, true); }
+    for (now = 50; now <= 200; now += 50) world.tick(now);
+    now = 232;
+    if (input === 'joystick') s.call('onJoystickChange', null);
+    else { keyboard.release('KeyW'); s.call('stopKeyboardOrder'); }
+    const end = self.z - .225 * MOVE_SPEED;
+    s.local.onServerState(self.x, self.z, false, 240);
+    s.local.update(.1, 250);
+    expect(s.local.display.z).toBeCloseTo(end, 8);
+    world.tick(250); world.tick(300);
+    expect(acks).toHaveLength(1);
+    expect(acks[0].z).toBeCloseTo(end, 8);
+    s.game.handleMessage(acks[0]);
+    s.local.onServerState(self.x, self.z, false, 350, acks[0].time);
+    s.local.update(.1, 350);
+    expect(s.local).toMatchObject({ moving: false, correcting: false, corrections: 0 });
+    expect(s.local.display.z).toBeCloseTo(end, 8);
+  });
+
   it('按下与松开之间只预测有效时间，停步确认前忽略迟到的静止位置', () => {
     const s = gameSetup(), keyboard = Reflect.get(s.game, 'keyboard') as KeyboardMovement;
     let now = 9;
@@ -958,7 +995,7 @@ describe('键盘移动接入', () => {
     const send = (m: ClientMsg) => {
       if (m.t === 'moveTo') {
         expect(pathfinder.lineOfSight(local.x, local.z, m.x, m.z)).toBe(true);
-        return world.moveTo(id, m.x, m.z, now, m.keyboard);
+        return world.moveTo(id, m.x, m.z, now, m.keyboard || m.joystick);
       }
       if (m.t === 'target') {
         if (m.stopMove) stopOrders++;
@@ -1280,7 +1317,7 @@ describe('键盘移动接入', () => {
     expect(s.local.moving).toBe(true);
   });
 
-  it('实际已落地但还没画下一帧时松键，保留落地后的二十毫秒', () => {
+  it.each(['keyboard', 'joystick'] as const)('%s 实际已落地但还没画下一帧时松手，保留落地后的二十毫秒', input => {
     const s = gameSetup(), keyboard = Reflect.get(s.game, 'keyboard') as KeyboardMovement;
     let now = 0;
     vi.spyOn(performance, 'now').mockImplementation(() => now);
@@ -1288,10 +1325,13 @@ describe('键盘移动接入', () => {
     const to = { x: self.x, z: self.z - 2 };
     s.call('applyCombatMotion', 1, { skill: 'jump', from: self, to, start: 0, until: 800 });
     now = 710;
-    keyboard.press('KeyW'); s.call('beginKeyboard'); s.call('updateKeyboard', now, true);
+    if (input === 'joystick') s.call('onJoystickChange', { x: 0, z: -1 });
+    else { keyboard.press('KeyW'); s.call('beginKeyboard'); s.call('updateKeyboard', now, true); }
+    expect(s.messages.at(-1)).toEqual({ t: 'moveTo', [input]: true, x: to.x, z: to.z - 4 });
     s.local.update(.05, now, Reflect.get(s.game, 'moveGoal'), true);
     now = 820;
-    keyboard.release('KeyW'); s.call('stopKeyboardOrder');
+    if (input === 'joystick') s.call('onJoystickChange', null);
+    else { keyboard.release('KeyW'); s.call('stopKeyboardOrder'); }
     s.local.update(.1, 850);
     expect(s.local.z).toBeCloseTo(to.z - .02 * MOVE_SPEED, 8);
     expect(s.local.moving).toBe(false);

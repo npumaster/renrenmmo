@@ -9,6 +9,9 @@ type MotionDisplayState =
   | { phase: 'recover'; last: number; until: number };
 
 const RECOVERY_MS = 150;
+/** 只保留直达的微小停步误差，下一次走位每米最多消化 25 厘米。 */
+const MAX_STOP_OFFSET = .2;
+const OFFSET_PER_METRE = .25;
 
 /** 本人脚下实际画出的位置。寻路、快照比较和交互距离始终读取 LocalPlayer 的模拟位置。 */
 export class LocalMotionDisplay implements Point {
@@ -17,6 +20,10 @@ export class LocalMotionDisplay implements Point {
   yaw?: number;
   private pendingSkill?: PredictedSkill;
   private state?: MotionDisplayState;
+  /** 仅在保留停步误差时记录上帧的模拟位置。 */
+  private stopReference?: Point;
+  /** 恢复走位时供朝向和步频使用，不包含画面补差。 */
+  travel?: Point;
   /** 跳跃等待期间可以记住新的普通移动目的地。 */
   get awaitingReply(): boolean { return this.pendingSkill === 'jump'; }
   get awaitingDodge(): boolean { return this.pendingSkill === 'dodge'; }
@@ -28,9 +35,48 @@ export class LocalMotionDisplay implements Point {
 
   reset(x: number, z: number): void {
     this.x = x; this.z = z;
+    this.stopReference = this.travel = undefined;
     this.yaw = undefined;
     this.state = undefined;
     this.pendingSkill = undefined;
+  }
+
+  /** 返回是否可直接采用确认坐标。只在已经画出停步位置时固定双脚。 */
+  alignStop(predicted: Point, x: number, z: number, snapDistance: number): boolean {
+    const distance = Math.hypot(x - predicted.x, z - predicted.z);
+    if (distance > MAX_STOP_OFFSET + 1e-9 || !this.finder.lineOfSight(predicted.x, predicted.z, x, z)) return false;
+    // 连续轻点可能在两次绘制之间完成。先按本段实际位移消除上次的偏差，再核对新落点。
+    if (this.stopReference) this.resumeFromStop(predicted, this.stopReference);
+    // 确认早于停步后的第一帧时，直接画出已确认的落点，避免先画预测点再回拉。
+    if (!this.stopReference && (distance <= snapDistance || this.x !== predicted.x || this.z !== predicted.z)) return true;
+    if (this.state || this.pendingSkill ||
+        Math.hypot(x - this.x, z - this.z) > MAX_STOP_OFFSET + 1e-9 ||
+        (this.stopReference && !this.finder.lineOfSight(this.x, this.z, x, z))) return false;
+    this.stopReference = { x, z };
+    return true;
+  }
+
+  /** 按实际走过的距离消除偏差，站着不动或连续轻点时不会按时间漂移。 */
+  private resumeFromStop(to: Point, last: Point): void {
+    const travel = Math.hypot(to.x - last.x, to.z - last.z);
+    if (!travel) return;
+    this.travel = { x: to.x - last.x, z: to.z - last.z };
+    const dx = this.x - last.x, dz = this.z - last.z;
+    const offset = Math.hypot(dx, dz);
+    if (offset > travel * OFFSET_PER_METRE) {
+      const left = 1 - travel * OFFSET_PER_METRE / offset;
+      const x = to.x + dx * left, z = to.z + dz * left;
+      if (this.finder.lineOfSight(this.x, this.z, x, z) && this.finder.lineOfSight(x, z, to.x, to.z)) {
+        this.x = x; this.z = z;
+        last.x = to.x; last.z = to.z;
+        return;
+      }
+    }
+    // 贴墙时优先回到已验证的上一落点，下一帧再沿真实路线前进。
+    const direct = this.finder.lineOfSight(this.x, this.z, to.x, to.z);
+    this.x = direct ? to.x : last.x;
+    this.z = direct ? to.z : last.z;
+    this.stopReference = undefined;
   }
 
   prepare(yaw: number, now: number, speedFactor = 1): void {
@@ -42,6 +88,7 @@ export class LocalMotionDisplay implements Point {
   }
 
   private prepareMotion(skill: PredictedSkill, yaw: number, now: number, speedFactor: number): void {
+    this.stopReference = undefined;
     this.pendingSkill = skill;
     this.yaw = yaw;
     // 只预测画面：与服务端用同一条逐段阻挡规则，真实坐标仍等待权威确认。
@@ -61,6 +108,7 @@ export class LocalMotionDisplay implements Point {
   }
 
   accept(motion: CombatMotion, now: number): void {
+    this.stopReference = undefined;
     const requested = this.pendingSkill === motion.skill;
     // 被震退会抢占预备姿势，之前发出的跳跃或闪避仍要等自己的应答。
     if (requested) this.pendingSkill = undefined;
@@ -82,7 +130,10 @@ export class LocalMotionDisplay implements Point {
     this.state = { phase: 'travel', route: this.routeTo(motion.to, limit), firstFrame, until: motion.until };
   }
 
-  update(simulated: Point, now: number): void {
+  update(simulated: Point, now: number, correcting = false): void {
+    this.travel = undefined;
+    if (correcting) this.stopReference = undefined;
+    if (this.stopReference) return this.resumeFromStop(simulated, this.stopReference);
     const state = this.state;
     if (!state) this.yaw = undefined;
     if (state?.phase === 'prepare') {

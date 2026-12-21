@@ -14,8 +14,6 @@ const MAX_DISTANCE = 60;
 const DEFAULT_DISTANCE = 34;
 /** 跟随的平滑程度，越大跟得越紧。 */
 const FOLLOW_SHARPNESS = 18;
-const QUICK_FOLLOW_MS = 150;
-const QUICK_FOLLOW_SHARE = .9;
 const ZOOM_SHARPNESS = 8;
 /** 双击中键或 Alt 回正的时间。缓入缓出比直接跳转更容易看清方向变化。 */
 const RESET_DURATION = 0.45;
@@ -166,13 +164,13 @@ export class CameraRig {
     this.apply();
   }
 
-  update(x: number, z: number, dt: number, keyboardMs = Infinity): void {
+  update(x: number, z: number, dt: number, smoothMotion = false): void {
     this.updateAngleReset(dt);
-    // 轻点时同步跟进本帧的实际位移，长跑在 150–300 毫秒间平滑恢复原跟随。
-    if (keyboardMs < QUICK_FOLLOW_MS * 2) {
-      const share = QUICK_FOLLOW_SHARE * (1 - THREE.MathUtils.smoothstep(keyboardMs, QUICK_FOLLOW_MS, QUICK_FOLLOW_MS * 2));
-      this.target.x += (x - this.lastX) * share;
-      this.target.z += (z - this.lastZ) * share;
+    // 普通走位已经逐帧推进，同步跟进位移，停步时就不会再追赶角色。
+    // 技能结束后保留已有的镜头偏差，由下方阻尼平滑收尾。
+    if (!smoothMotion) {
+      this.target.x += x - this.lastX;
+      this.target.z += z - this.lastZ;
     }
     this.lastX = x;
     this.lastZ = z;

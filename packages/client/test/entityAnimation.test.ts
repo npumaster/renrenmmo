@@ -203,6 +203,16 @@ describe('角色单次动作衔接', () => {
     expect(view.root.rotation.y).toBeCloseTo(0);
   });
 
+  it('再起步时仅使用真实走位计算朝向和步幅，排除停步留下的横向补差', () => {
+    const { view } = fixture();
+    view.place(1, 1);
+    view.setPose(1.025, 1.1, true, undefined, undefined, false, { x: 0, z: .1 });
+    expect(Reflect.get(view, 'motionDistance')).toBeCloseTo(.1, 8);
+    view.update(.5);
+    expect(view.root.rotation.y).toBeCloseTo(0, 6);
+    expect(view.root.position.x).toBeCloseTo(1.025);
+  });
+
   it('携带物资和减速时按移动距离放慢步频，松键后停止脚步声', () => {
     const { view } = fixture();
     view.setPose(0, .1, true); view.update(1/60);

@@ -55,11 +55,15 @@ describe('protocol', () => {
     expect(packet.subarray(frame.length * 2).every(n => n === 255)).toBe(true);
   });
 
-  it('键盘移动只接受真实标记，停步确认包含序号、采样时间和坐标', () => {
+  it('键盘和摇杆只接受单一输入标记，停步确认包含序号、采样时间和坐标', () => {
     const move = { t: 'moveTo', x: 8, z: 7, keyboard: true } as const;
     expect(decodeClientMsg(JSON.stringify({ ...move, duration: 1000, speed: 50 }))).toEqual(move);
-    for (const keyboard of [false, 1, 'true', null]) {
-      expect(decodeClientMsg(JSON.stringify({ ...move, keyboard }))).toBeNull();
+    const joystick = { t: 'moveTo', x: 8, z: 7, joystick: true } as const;
+    expect(decodeClientMsg(JSON.stringify({ ...joystick, duration: 1000, speed: 50 }))).toEqual(joystick);
+    expect(decodeClientMsg(JSON.stringify({ ...move, joystick: true }))).toBeNull();
+    for (const bad of [false, 1, 'true', null]) {
+      expect(decodeClientMsg(JSON.stringify({ ...move, keyboard: bad }))).toBeNull();
+      expect(decodeClientMsg(JSON.stringify({ ...joystick, joystick: bad }))).toBeNull();
     }
     const ack = { t: 'moveStopped', seq: 3, time: 75, x: 8.2, z: 7 } as const;
     expect(decodeServerMsg(encode(ack))).toEqual(ack);

@@ -86,17 +86,19 @@ describe('独立网关', () => {
     expect(metrics.counts.bytesInFlight).toBe(0);
   });
 
-  it.each([false, true])('同向续报和松键延迟到模拟步之后 %s，100 毫秒只走 0.60 米', delayed => {
+  it.each([
+    ['keyboard', false], ['keyboard', true], ['joystick', false], ['joystick', true],
+  ] as const)('%s 同向续报和停步延迟到模拟步之后 %s，100 毫秒只走 0.60 米', (input, delayed) => {
     const world = new World(emptyMap(256)), stopped: number[] = [];
     const id = world.join('行者', { send(m) { if (m.t === 'moveStopped') stopped.push(m.x); } }, 0, { x:100, z:100 });
     const bridge = new GatewayBridge(() => ({
       message(msg, at) {
-        if (msg.t === 'moveTo') world.moveTo(id, msg.x, msg.z, at, msg.keyboard);
+        if (msg.t === 'moveTo') world.moveTo(id, msg.x, msg.z, at, msg.keyboard || msg.joystick);
         if (msg.t === 'target') world.setTarget(id, msg.id, msg.seq, msg.stopMove, msg.manual, at);
       },
       closed() {},
     }), () => {}, totals(), new GatewayMetrics());
-    const move = { t:'moveTo', keyboard:true, x:104, z:100 } as const;
+    const move = { t:'moveTo', [input]:true, x:104, z:100 } as const;
     bridge.receive({ type:'inputs', events:[{ id:1, event:'open' }, { id:1, event:'input', msg:move, receivedAt:0 }] });
     world.tick(50);
     if (delayed) world.tick(100);

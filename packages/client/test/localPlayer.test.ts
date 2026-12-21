@@ -117,28 +117,137 @@ describe('键盘停步确认', () => {
     expect(local.x).toBe(80.3);
   });
 
-  it('抖动造成偏差时只向确认位置收敛，不重新起跑', () => {
+  it('确认早于第一帧时直接画出确认位置，不先画预测点再回拉', () => {
     const { local } = tap();
     local.confirmStop(2, 300, 80.35, 80);
     for (let i = 1; i <= 20; i++) {
-      const before = local.x;
       local.update(FRAME, 300 + i * FRAME * 1000);
       expect(local.moving).toBe(false);
-      expect(local.x).toBeLessThanOrEqual(before);
-      expect(local.x).toBeGreaterThanOrEqual(80.35);
+      expect(local.display.x).toBe(80.35);
     }
     expect(local.x).toBe(80.35);
   });
 
+  it.each([-.2, -.18, .18, .2])('已画出站姿后收到 %s 米确认误差，判定立即对齐，脚下等移动再补差', offset => {
+    const { local } = tap();
+    local.update(FRAME, 100);
+    const shown = local.display.x, confirmed = shown + offset;
+    local.confirmStop(2, 150, confirmed, 80);
+    expect(local.x).toBe(confirmed);
+    local.onServerState(Math.round(confirmed * 50) / 50, 80, false, 180);
+    runFrames(local, 90, 180);
+    expect(local.hasMovement).toBe(false);
+    expect(local.display.x).toBe(shown);
+    expect(local.x).toBe(confirmed);
+    // 垂直于原来的走位起步。消除横向误差不能影响实际朝向、步频和寻路。
+    expect(local.requestMove(confirmed, 83)).toBe(true);
+    let before = shown;
+    for (let i = 1; i <= 10; i++) {
+      local.update(FRAME, 1700 + i * FRAME * 1000);
+      expect(local.x).toBe(confirmed);
+      expect(Math.abs(local.display.x - before)).toBeLessThanOrEqual(.025001);
+      if (i === 1) {
+        expect(local.display.travel?.x).toBeCloseTo(0, 8);
+        expect(local.display.travel?.z).toBeCloseTo(.1, 8);
+      }
+      before = local.display.x;
+    }
+    expect(local.display.x).toBe(confirmed);
+    expect(local.display.travel).toBeUndefined();
+    expect(local.display.z).toBe(local.z);
+  });
+
+  it.each([true, false])('保留上次误差时反向轻点，确认早于下一帧 %s，不能反向跳动或重复补差', early => {
+    const { local, time } = tap();
+    local.update(FRAME, 100);
+    const start = local.display.x;
+    local.confirmStop(2, 150, start + .18, 80);
+    local.update(FRAME, 180);
+    local.followMovePath([{ x: local.x, z: 80 }, { x: local.x - 4, z: 80 }], false, 220);
+    local.stopMovement(237, 3);
+    const end = start + .18 - .017 * MOVE_SPEED;
+    if (!early) local.update(FRAME, 240);
+    time.mockReturnValue(260);
+    local.confirmStop(3, 250, end, 80);
+    expect(local.correcting).toBe(false);
+    for (let i = 0; i < 10; i++) {
+      local.update(FRAME, 270 + i * FRAME * 1000);
+      expect(local.x).toBeCloseTo(end, 8);
+      expect(local.display.x).toBeCloseTo(start - .017 * MOVE_SPEED * .75, 8);
+    }
+  });
+
+  it('补差中再次轻点，未移动的帧保持原地，重新放置和技能位移清除误差', () => {
+    for (const reset of ['place', 'jump']) {
+      const { local, time } = tap();
+      local.update(FRAME, 100);
+      local.confirmStop(2, 150, local.x + .18, 80);
+      local.followMovePath([{ x: local.x, z: 80 }, { x: local.x + 4, z: 80 }], false, 160);
+      local.stopMovement(178, 3);
+      local.update(FRAME, 180);
+      const shown = local.display.x;
+      time.mockReturnValue(240);
+      local.confirmStop(3, 200, local.x - .02, 80);
+      runFrames(local, 10, 240);
+      expect(local.display.x).toBe(shown);
+      if (reset === 'place') local.place(81, 80);
+      else {
+        local.setCombatMotion({ skill: 'jump', start: 500, until: 1300,
+          from: { x: local.x, z: 80 }, to: { x: 81, z: 80 } }, 500);
+        local.update(FRAME, 1300);
+      }
+      expect(local.requestMove(82, 80)).toBe(true);
+      local.update(FRAME, 1320);
+      expect(local.display.x).toBeCloseTo(81.1, 8);
+    }
+  });
+
+  it('误差大于 20 厘米时照常沿可走路线校正，不能在画面上长期保留', () => {
+    const { local } = tap();
+    local.update(FRAME, 100);
+    const confirmed = local.x + .51;
+    local.confirmStop(2, 150, confirmed, 80);
+    expect(local.correcting).toBe(true);
+    for (let i = 1; i <= 30; i++) {
+      const before = local.x;
+      local.update(FRAME, 150 + i * FRAME * 1000);
+      expect(local.moving).toBe(false);
+      expect(local.x).toBeGreaterThanOrEqual(before);
+      expect(local.x).toBeLessThanOrEqual(confirmed);
+    }
+    expect(local.display.x).toBe(confirmed);
+    expect(local.hasMovement).toBe(false);
+  });
+
+  it('贴墙续行不把保留的横向偏差带进障碍物', () => {
+    const map = emptyMap();
+    map.blocked[80 * map.size + 81] = 1;
+    const local = new LocalPlayer(map), finder = new Pathfinder(map);
+    local.place(80.87, 79.85);
+    local.stopMovement(100);
+    local.onServerState(80.69, 79.85, false, 120);
+    local.update(FRAME, 130);
+    expect(local.x).toBeCloseTo(80.69);
+    expect(local.display.x).toBeCloseTo(80.87);
+    expect(local.requestMove(80.69, 81.5)).toBe(true);
+    for (let i = 1; i <= 20; i++) {
+      const { x, z } = local.display;
+      local.update(FRAME, 130 + i * FRAME * 1000);
+      expect(finder.lineOfSight(x, z, local.display.x, local.display.z)).toBe(true);
+      expect(isWalkable(map, local.display.x, local.display.z)).toBe(true);
+    }
+    expect(local.display).toMatchObject({ x: local.x, z: local.z });
+  });
+
   it('停步校正中，两个轴都取整的静止快照不会改写精确落点', () => {
     const { local } = tap();
-    local.confirmStop(2, 300, 80.3455, 80.0055);
+    local.confirmStop(2, 300, 80.2455, 80.0055);
     local.update(FRAME, 320);
     expect(local.correcting).toBe(true);
     // 世界先保留两位小数，二进制快照再按 2 厘米取整。
-    local.onServerState(80.36, 80.02, false, 350);
+    local.onServerState(80.26, 80.02, false, 350);
     runFrames(local, 30, 350);
-    expect(local).toMatchObject({ x: 80.3455, z: 80.0055, moving: false, correcting: false });
+    expect(local).toMatchObject({ x: 80.2455, z: 80.0055, moving: false, correcting: false });
   });
 
   it('换路线、重新放置与技能位移均撤销旧确认', () => {
@@ -192,7 +301,7 @@ describe('LocalPlayer', () => {
   });
 
   it('松键后的微小补差一次对齐，明显偏差短暂收敛且不再起跑', () => {
-    for (const offset of [.002, -.019, -.2]) {
+    for (const offset of [.002, -.019, -.25]) {
       const local = new LocalPlayer(emptyMap());
       local.place(80, 80);
       local.stopMovement();
