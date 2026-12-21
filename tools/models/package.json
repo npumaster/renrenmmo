@@ -2,7 +2,7 @@
   "name": "mmo-model-tools",
   "version": "0.0.0",
   "private": true,
-  "license": "Apache-2.0",
+  "license": "SEE LICENSE IN ../../LICENSE",
   "type": "module",
   "description": "把下载的人物、怪物、自然和道具素材处理成游戏模型。只在更换素材时用，不属于 pnpm 工作区。",
   "scripts": {
