@@ -4783,7 +4783,7 @@ button.chat-name { text-decoration: underline; text-decoration-color: #fae2b878;
     --action-icon-size: calc(var(--slot) - 19px);
     height: var(--slot); min-height: 0; border: 1px solid #a28c5a; box-shadow: var(--inset), 0 2px 4px #0008;
   }
-  .action-slot .hud-action-label { font-size: clamp(10px, var(--slot) / 4, 12px); line-height: 13px; }
+  .action-slot .hud-action-label { font-size: clamp(10px, (var(--slot) - 2px) / 4, 12px); line-height: 13px; }
   .touch-page { width: 44px; height: var(--slot); font-size: 12px; font-variant-numeric: tabular-nums; }
   .touch-page::before { content: ''; width: 9px; height: 9px; border: solid var(--gold); border-width: 2px 2px 0 0; transform: rotate(45deg); margin: 2px 4px 3px 0; }
   .action-slots.second-page + .touch-page::before { transform: rotate(-135deg); margin-inline: 4px 0; }
