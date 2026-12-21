@@ -71,7 +71,7 @@ import { BossTelegraphs, FloatingTexts, TargetRing } from './effects';
 import { HitSparks } from './meleeEffects';
 import { FirearmEffects } from './firearmEffects';
 import { SkillEffects } from './skillEffects';
-import { createGameRenderer } from './renderer';
+import { createGameRenderer, renderWorld } from './renderer';
 import { CharacterPortraits } from './portraits';
 import { monsterPortraitRequest } from './portraitQueue';
 import { EntityView } from './entities';
@@ -2924,8 +2924,7 @@ export class Game {
     this.hud.setAppearanceAvailability(appearance.available, appearance.note);
 
     this.mageEffects.update(this.net.serverNow(), this.rig.camera, this.selfId, this.selectedId, this.quality.lowDetail, now);
-    this.renderer.render(this.world.scene, this.rig.camera);
-    this.labels.render(this.world.scene, this.rig.camera);
+    renderWorld(this.renderer, this.labels, this.world.scene, this.rig.camera);
     this.portraits.queue.update();
 
     this.hud.frame(now, {

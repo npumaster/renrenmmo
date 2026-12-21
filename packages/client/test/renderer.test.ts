@@ -1,7 +1,34 @@
 import { describe, expect, it, vi } from 'vitest';
-import { getGameContext, WebGLContextError } from '../src/renderer';
+import { Camera, Object3D, Scene } from 'three';
+import { getGameContext, renderWorld, WebGLContextError } from '../src/renderer';
 
 const gl = { isContextLost: () => false };
+
+describe('场景与头顶标签共用本帧世界矩阵', () => {
+  it('每帧只更新一次，标签能直接读到这次移动的结果', () => {
+    const scene = new Scene(), camera = new Camera(), player = new Object3D();
+    scene.add(player);
+    const positions: number[] = [];
+    const update = vi.spyOn(scene, 'updateMatrixWorld');
+    const draw = () => { if (scene.matrixWorldAutoUpdate) scene.updateMatrixWorld(); };
+    const labels = { render() { draw(); positions.push(player.matrixWorld.elements[12]); } };
+    for (const x of [3, 8]) {
+      player.position.x = x;
+      renderWorld({ render: draw }, labels, scene, camera);
+    }
+    expect(positions).toEqual([3, 8]);
+    expect(update).toHaveBeenCalledTimes(2);
+    expect(scene.matrixWorldAutoUpdate).toBe(true);
+  });
+
+  it.each([true, false])('标签绘制失败后恢复场景原来的自动更新设置 %s', enabled => {
+    const scene = new Scene();
+    scene.matrixWorldAutoUpdate = enabled;
+    expect(() => renderWorld({ render() {} }, { render() { throw Error('标签异常'); } }, scene, new Camera()))
+      .toThrow('标签异常');
+    expect(scene.matrixWorldAutoUpdate).toBe(enabled);
+  });
+});
 
 describe('创建 WebGL 2 画布', () => {
   it('设备接受首选画质时只创建一次上下文', () => {

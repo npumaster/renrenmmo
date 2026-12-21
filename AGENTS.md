@@ -46,6 +46,7 @@ pnpm typecheck    # 三个包的类型检查
 pnpm test         # Vitest，不需要数据库和 Redis
 pnpm balance      # 离线成长、战斗和装备测算，无需数据库
 pnpm build        # 构建客户端
+pnpm render:profile --scene battle --device landscape  # 已构建客户端的本机渲染回归，浏览器依赖见 docs/CLIENT_RENDERING.md
 pnpm bots --count 50 --duration 15   # 机器人压测，需要服务器在运行
 pnpm capacity --count 1000 --suite   # 独立测试服常规验收 Tick P95/P99 ≤30/40 ms，3000 人另需人均实收 ≥9 Hz 且同步等待 P95 ≤130 ms，严格标准见 README
 (umask 022 && deploy/deploy.sh)  # 把已提交的代码部署到本机（需要 root，见“线上环境”）
@@ -374,6 +375,11 @@ pnpm capacity --count 1000 --suite   # 独立测试服常规验收 Tick P95/P99 
 - 协议 50 的 `welcome` 同时带服务器单调时刻 `serverTime` 和按整点计算的 `dayPhaseMs`（0 至 3,600,000 毫秒，不含上限）。用 `DayClock` 按 `serverNow()` 平滑小幅误差，切回前台、重连重新对齐。不得用客户端日历时间计算昼夜，不能把天色校正写回战斗、动作或冷却时钟。
 - 日月共用一张阴影图。地块、实例和采集模型裁剪须考虑光源方向与投到地面的影子，转动镜头时检查远处树影。林木包围盒预留倒伏范围，采场木料按堆合批。名称与交互距离独立于模型裁剪。村屋只给外墙玻璃副本加暖光，进屋时保留原有透明效果。门口、铁匠和营火最多共用一盏无阴影点光，流畅档关闭局部照明和门前光斑。区域配乐与战鼓沿用战况，夜间切换环境声时也要检查倒地。
 - 在图鉴维护 `src/lib/valleyClock.ts`、`valleyLight.ts`、`campEffects.ts` 与 `isleSurface.ts`，用游戏 `node tools/models/import-isle.mjs` 导入。村窗选件由图鉴 `scripts/village.mjs` 定义，游戏 `build-village.mjs` 重建后同时核对预览、对照表和模型基准。本人采集的剩余击打音由 Web Audio 预排，仍受 14 路短声上限约束。其他人物逐击取声像，打断和离场要撤销排程。
+
+## 浏览器渲染
+
+- `renderWorld` 先渲染 WebGL 场景，再用同帧矩阵投影标签。两步之间不要改动相机、对象位置或骨骼。标签渲染后恢复场景原来的自动更新设置。
+- 玩家身体的渲染合批见 `bodyBatch.ts`。合批键使用实际完成绑定后需要遮盖的分区，接缝复用图鉴的 `seamIndices`。索引可以跨角色复用，骨骼纹理只在同一角色内共享。后台结果只能填充缓存，不能重新挂载已卸下的装备。改动后用 `bodyBatch.test.ts` 比对六种身体和各穿戴组合，性能测试见 [浏览器渲染与性能回归](docs/CLIENT_RENDERING.md)。
 
 ## 线上环境
 

@@ -1,4 +1,18 @@
-import { WebGLRenderer } from 'three';
+import { WebGLRenderer, type Camera, type Scene } from 'three';
+import type { CSS2DRenderer } from 'three/addons/renderers/CSS2DRenderer.js';
+
+/** WebGL 已更新本帧的世界矩阵，标签直接使用同一份结果，避免再走一遍全场骨架。 */
+export function renderWorld(renderer: Pick<WebGLRenderer, 'render'>, labels: Pick<CSS2DRenderer, 'render'>,
+  scene: Scene, camera: Camera): void {
+  renderer.render(scene, camera);
+  const autoUpdate = scene.matrixWorldAutoUpdate;
+  scene.matrixWorldAutoUpdate = false;
+  try {
+    labels.render(scene, camera);
+  } finally {
+    scene.matrixWorldAutoUpdate = autoUpdate;
+  }
+}
 
 export class WebGLContextError extends Error {
   constructor() {

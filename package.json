@@ -22,6 +22,7 @@
     "fonts:check": "node tools/fonts.mjs --check",
     "fonts:verify": "node tools/fonts.mjs --verify",
     "build": "pnpm --filter @mmo/client build",
+    "render:profile": "node tools/client-render.mjs",
     "test": "vitest run",
     "typecheck": "pnpm -r typecheck",
     "bots": "pnpm --filter @mmo/server bots",

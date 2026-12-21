@@ -27,7 +27,7 @@ import { bestSetGlow, SetGlow } from './setVisuals';
 import { tintOutfitMaterial } from './outfitMaterials';
 import { loadModelSource } from './modelSources';
 import { ModelSubscriptions } from './modelSubscriptions';
-import { skinSeams } from './skinSeams';
+import { bindPlayerBody } from './bodyBatch';
 import { disposeSkeletons, equipmentBindings } from './skinnedEquipment';
 import { factionCrest } from './ui';
 import { WeaponTrail } from './meleeEffects';
@@ -484,7 +484,7 @@ export class EntityView {
   private readonly lowerRuns = new Map<THREE.AnimationAction, THREE.AnimationAction>();
   private runningTurn: -1 | 0 | 1 = 0;
   private runDirection: keyof typeof RUN_BEARING = 'forward';
-  private seams?: ReturnType<typeof skinSeams>;
+  private bodyBatch?: ReturnType<typeof bindPlayerBody>;
   private stridePose: StridePose | null = null;
   private strideTarget = 0;
   private strideAngle = 0;
@@ -859,7 +859,7 @@ export class EntityView {
         if (skin?.map) skinMap = skin.map;
       });
       this.applyBodyMaterials(model, skinMap);
-      if (this.player) this.seams = skinSeams(model);
+      if (this.player) this.bodyBatch = bindPlayerBody(model, this.remotePlayer);
       this.root.add(model);
       this.model = model;
       this.mountedAppearance = this.appearance;
@@ -1448,7 +1448,7 @@ export class EntityView {
         material.visible = !hidden.has(material.name as BodyLayer);
       }
     }
-    this.seams?.update(hidden);
+    this.bodyBatch?.update(hidden);
     if (this.hairAnchor) this.hairAnchor.visible = !this.worn.has('head');
   }
 
@@ -1945,8 +1945,8 @@ export class EntityView {
     this.worn.clear();
     this.npcOutfit = null;
     this.bindPose = null;
-    this.seams?.dispose();
-    this.seams = undefined;
+    this.bodyBatch?.dispose();
+    this.bodyBatch = undefined;
     if (this.model) disposeSkeletons(this.model);
     this.model?.removeFromParent();
     this.model = null;
