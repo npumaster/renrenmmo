@@ -9,6 +9,20 @@ const template = readFileSync(new URL('../index.html', import.meta.url), 'utf8')
 const notes = readFileSync(new URL('../../../docs/RELEASE_NOTES.md', import.meta.url), 'utf8');
 const html = renderLoginRelease(template, notes);
 
+it('安卓 APK 的二维码和下载按钮共用表单外的直接链接', () => {
+  const link = html.match(/<a class="auth-download"[\s\S]*?<\/a>/g)!;
+  expect(link).toHaveLength(1);
+  expect(html.indexOf(link[0])).toBeLessThan(html.indexOf('<form id="auth-form"'));
+  expect(link[0]).toContain('href="https://download.renrencodex.com/人人大陆1.0.apk"');
+  expect(link[0]).toContain('download="人人大陆1.0.apk"');
+  expect(link[0]).toContain('下载 APK');
+  const src = link[0].match(/<img src="([^"]+)"/)![1];
+  expect(src).toBe('/ui/android-1.0.png');
+  const png = readFileSync(new URL('../public' + src, import.meta.url));
+  expect(png.subarray(1, 4).toString()).toBe('PNG');
+  expect(png.readUInt32BE(16)).toBe(png.readUInt32BE(20));
+});
+
 it('登录页在表单外显示最近三个不同版本，首条与当前游戏版本一致', () => {
   const section = html.match(/<section class="auth-release"[^>]*>[\s\S]*?<\/section>/g)!;
   expect(section).toHaveLength(1);
@@ -112,8 +126,23 @@ it.skipIf(!chromiumPath)('仅手机竖屏将三版摘要放在登录框下方，
         return visible(versions[2]) && visible(list.querySelector('article:last-child li:last-child')!) && form.every(visible);
       });
       expect(visible, width + '×' + height).toBe(true);
+      const download = page.locator('.auth-download');
+      await download.scrollIntoViewIfNeeded();
+      expect(await download.evaluate((link: HTMLAnchorElement) => {
+        const form = document.querySelector('#auth-form')!.getBoundingClientRect();
+        const r = link.getBoundingClientRect();
+        const separate = r.bottom <= form.top || r.top >= form.bottom || r.right <= form.left || r.left >= form.right;
+        // 滚动位置取整后，卡片的边框可能落在半个像素内。二维码和按钮必须完整可点。
+        return separate && r.left >= 0 && r.right <= innerWidth && Math.round(r.top) >= 0 && Math.round(r.bottom) <= innerHeight
+          && [...link.querySelectorAll('img, .auth-download-action')].every(el => {
+            const box = el.getBoundingClientRect();
+            return box.width > 0 && box.height > 0 && box.top >= 0 && box.bottom <= innerHeight && link.contains(document.elementFromPoint(
+              box.left + box.width / 2, box.top + box.height / 2));
+          });
+      }), `下载入口 ${width}×${height}`).toBe(true);
       await page.evaluate(() => document.querySelector('#overlay')!.classList.add('creating'));
       expect(await page.locator('.auth-release').isVisible()).toBe(false);
+      expect(await download.isVisible()).toBe(false);
       await page.close();
     }
   } finally {

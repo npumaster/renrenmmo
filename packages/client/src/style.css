@@ -3048,10 +3048,43 @@ button.chat-name { text-decoration: underline; text-decoration-color: #fae2b878;
   content: ''; position: absolute; top: .75em; left: 1px; width: 5px; height: 5px;
   background: #d1ae70; transform: translateY(-50%) rotate(45deg);
 }
+.auth-download {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: 90px minmax(0, 1fr);
+  align-items: center;
+  justify-items: center;
+  width: min(100%, 408px);
+  padding: 7px 12px;
+  gap: 2px 12px;
+  border: 1px solid #c1a06c70;
+  border-radius: 6px;
+  background: linear-gradient(135deg, #263630f5, #10191bee);
+  color: #ddd7c6;
+  font: 13px/1.4 var(--font-ui);
+  text-decoration: none;
+}
+.auth-download strong { color: #f5dfb0; font: 700 17px/1.4 var(--font-display); }
+.auth-download img { grid-row: 1 / 4; width: 90px; height: 90px; image-rendering: pixelated; border-radius: 3px; }
+.auth-download-action {
+  display: flex; align-items: center; justify-content: center; gap: 7px;
+  width: min(100%, 135px); min-height: 34px;
+  color: #ffdf9e; background: #334e3e; border: 1px solid #b99a60; border-radius: 4px;
+  font-weight: 700;
+}
+.auth-download:is(:hover, :focus-visible) { border-color: var(--gold); }
+.auth-download:is(:hover, :focus-visible) .auth-download-action { background: #43634e; }
+@media (min-width: 1060px) and (min-height: 521px) {
+  #overlay:not(.creating) .auth-brand { grid-template-columns: minmax(0, 408px) 167px; column-gap: 16px; }
+  #overlay:not(.creating) .auth-brand > :not(.auth-release, .auth-download) { grid-column: 1 / -1; }
+  .auth-download { grid-column: 2; grid-template-columns: 1fr; align-content: center; gap: 10px; margin-top: 8px; padding: 14px; }
+  .auth-download img { grid-row: auto; width: 135px; height: 135px; }
+  .auth-download-action { min-height: 40px; font-size: 14px; }
+}
 .auth-credit { grid-column: 1 / -1; margin: 0; color: #bcb7a8; text-align: center; font-size: 12px; line-height: 1.7; }
 .auth-credit a { display: inline-flex; align-items: center; min-height: 44px; color: #e6cb93; text-decoration: none; }
 .auth-credit a:hover { text-decoration: underline; }
-#overlay.creating :is(.auth-chapter, .auth-story, .auth-release, .auth-credit) { display: none; }
+#overlay.creating :is(.auth-chapter, .auth-story, .auth-release, .auth-download, .auth-credit) { display: none; }
 
 #overlay:not(.creating) #auth-form {
   position: relative; min-width: 0; gap: 20px; padding: 28px;
@@ -3212,7 +3245,8 @@ button.chat-name { text-decoration: underline; text-decoration-color: #fae2b878;
   .auth-release { grid-area: release; }
 }
 @media (orientation: landscape) and (max-height: 520px) and (min-width: 568px) {
-  .auth-release-list { max-height: calc(100dvh - 130px); }
+  .auth-release-list { max-height: max(96px, 100dvh - 242px); }
+  .auth-download { margin-top: 4px; padding-block: 5px; }
 }
 @media (orientation: landscape) and (max-height: 520px) and (min-width: 568px) and (max-width: 760px) {
   #overlay:not(.creating) .login-shell { width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 16px; }
@@ -3240,7 +3274,7 @@ button.chat-name { text-decoration: underline; text-decoration-color: #fae2b878;
   #overlay:not(.creating) .auth-brand { display: contents; }
   #overlay:not(.creating) .login-shell {
     grid-template: 'emblem chapter' auto 'emblem title' auto 'genre genre' auto
-      'form form' auto 'release release' minmax(136px, 1fr) 'credit credit' auto / auto minmax(0, 1fr);
+      'form form' auto 'release release' minmax(136px, 1fr) 'download download' auto 'credit credit' auto / auto minmax(0, 1fr);
     max-height: 100%;
     gap: 5px 14px;
   }
@@ -3248,7 +3282,12 @@ button.chat-name { text-decoration: underline; text-decoration-color: #fae2b878;
   /* 列表按表单后的剩余高度滚动，短屏至少留一条版本摘要。 */
   .auth-release { display: grid; grid-template-rows: auto minmax(0, 1fr); align-self: stretch; }
   .auth-release-list { max-height: none; }
-  .auth-credit { grid-area: credit; margin-top: 6px; }
+  .auth-download { grid-area: download; }
+  .auth-credit { grid-area: credit; }
+}
+@media (pointer: coarse) and (orientation: portrait) and (max-width: 760px) and (min-height: 736px) {
+  /* 给版本摘要和下载卡片留出空间，表单的输入框和按钮仍保持原高度。 */
+  #overlay:not(.creating) #auth-form { padding-block: 12px; gap: 8px; }
 }
 @media (prefers-reduced-motion: reduce) {
   #overlay:not(.creating) .login-shell, #auth-form[aria-busy='true'] #primary-button::before { animation: none; }
