@@ -2340,10 +2340,7 @@ export class Game {
     const profile = attackProfile(this.equipment, this.relics.level);
     const id = this.selectedId || this.autoAttack.nearestMonster(performance.now(), this.local, this.remotes, profile);
     const remote = this.remotes.get(id);
-    if (!remote || !this.canAttack(remote)) {
-      this.floating.spawn(this.local.x, 2.3, this.local.z, '附近没有可攻击目标', 'loot-text');
-      return false;
-    }
+    if (!remote || !this.canAttack(remote)) return false;
     this.releaseHeldAttack();
     if (this.chaseMoveActive && !this.movementActive && !this.local.inCombatMotion) this.stopAutomaticMove();
     this.chaseMoveActive = false;

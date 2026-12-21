@@ -587,11 +587,13 @@ describe('手机横屏普攻键', () => {
 
   it('远处点选后按普攻只停追击，不空射也不再追赶', () => {
     const s = gameSetup({});
-    Object.assign(s.game, { floating: { spawn: vi.fn() } });
+    const spawn = vi.fn();
+    Object.assign(s.game, { floating: { spawn } });
     s.call('handleScenePick', 7);
     s.call('chaseTarget', 1000);
     expect(s.local.hasMovement).toBe(true);
     expect(s.call('startTouchAttack')).toBe(false);
+    expect(spawn).toHaveBeenLastCalledWith(s.local.x, 2.3, s.local.z, '目标超出攻击距离', 'loot-text');
     expect(s.local.hasMovement).toBe(false);
     expect(s.messages.at(-1)).toMatchObject({ t: 'target', id: 7, manual: true });
     const count = s.messages.length;
@@ -600,14 +602,14 @@ describe('手机横屏普攻键', () => {
     expect(s.messages.some(m => m.t === 'attack')).toBe(false);
   });
 
-  it('只有敌对玩家或射程外怪物时不自动选人、不发空射', () => {
+  it('只有敌对玩家或射程外怪物时不提示、不自动选人、不发空射', () => {
     const s = gameSetup();
     const spawn = vi.fn();
     Object.assign(s.game, { floating: { spawn } });
     s.remote.x += 20;
     Reflect.get(s.game, 'remotes').set(3, { ...s.remote, kind: 'player', faction: 'tidebound', x: self.x + 1 });
     expect(s.call('startTouchAttack')).toBe(false);
-    expect(spawn).toHaveBeenCalledOnce();
+    expect(spawn).not.toHaveBeenCalled();
     expect(s.messages).toEqual([]);
     expect(s.call('handleScenePick', 3)).toBe(true);
     expect(s.call('startTouchAttack')).toBe(true);
