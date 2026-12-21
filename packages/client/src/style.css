@@ -4683,31 +4683,45 @@ button.chat-name { text-decoration: underline; text-decoration-color: #fae2b878;
 }
 
 @media (pointer: coarse) and (orientation: landscape) and (max-height: 520px) {
-  /* 按安全区内实际可用的短边和 HUD 偏好缩放，分别保留各控件的最小触摸尺寸。 */
+  /* 保留短边与 HUD 档位的缩放。普攻、背包和场景操作条共用右侧边界。 */
   #hud {
     --touch-room: calc(100dvh - var(--hud-top) - var(--hud-bottom));
+    --touch-width: calc(100vw - var(--hud-left) - var(--hud-right));
     --map-size: clamp(86px, var(--touch-room) * .27, 101px);
+    --small: clamp(44px, var(--touch-room) * .13 * var(--hud-scale), 48px);
+    --primary: clamp(60px, var(--touch-room) * .18 * var(--hud-scale), 68px);
+    /* 宽屏沿用原背包中心，距右边界为两枚战斗键直径之和加 83px。
+       再为普攻左半径和 8px 间距留空。窄屏给中间五格和翻页键让出空间。 */
+    --right-lane: clamp(112px, var(--touch-width) / 2 - 120px, var(--small) + 1.5 * var(--primary) + 91px);
   }
-  .hud-units { max-width: calc((100vw - var(--hud-left) - var(--hud-right) - 8px) / var(--hud-scale) - var(--map-size)); }
+  .hud-units { max-width: calc((var(--touch-width) - 8px) / var(--hud-scale) - var(--map-size)); }
   .hud-units .unit-frame { min-width: 0; }
   .target-faction { font-size: 10px; overflow: hidden; text-overflow: ellipsis; }
   .target-faction .faction-crest { width: 11px; margin-right: 2px; }
   .minimap-period { --map-room: calc((100dvh - var(--hud-top) - var(--hud-bottom) - 174px) / var(--hud-scale)); }
   .hud-bottom:has(.touch-actions):not(.chat-keyboard) {
     display: block;
-    width: calc(100% - var(--hud-left) - var(--hud-right));
+    width: var(--touch-width);
     transform: none;
   }
   .hud-bottom > * {
-    --stick: clamp(96px, var(--touch-room) * .30 * var(--hud-scale), 116px);
-    --small: clamp(44px, var(--touch-room) * .13 * var(--hud-scale), 48px);
-    --primary: clamp(60px, var(--touch-room) * .18 * var(--hud-scale), 68px);
-    --left-lane: calc(var(--stick) + 8px);
-    --right-lane: calc(var(--small) + var(--primary) + 16px);
+    /* 预留头像、队伍和护盾的高度，状态显隐时不移动摇杆。 */
+    --stick-room: calc(var(--touch-room) - 189px);
+    --stick: clamp(96px, min(var(--touch-room) * .30 * var(--hud-scale), var(--stick-room) - 4px), 116px);
+    --stick-inset: clamp(12px, 10cqw - 40px, 40px);
+    --lane-gap: 8px;
+    --left-lane: calc(var(--stick-inset) + var(--stick) + var(--lane-gap));
+    --touch-gap: clamp(8px, 10cqw - 54px, 20px);
     --middle: calc(100cqw - var(--left-lane) - var(--right-lane));
-    --slot: clamp(40px, min(44px, var(--touch-room) * .12) * var(--hud-scale), 51px);
+    --chat-space: 0px;
+    --page-space: 44px;
+    --slot-gap: 4px;
+    --slot-limit: 51px;
+    /* 每格和后面的空隙占一份，最后一格后面是翻页键。 */
+    --slot-space: calc((var(--middle) - var(--chat-space) - var(--page-space)) / 5 - var(--slot-gap));
+    --slot: clamp(40px, min(44px, var(--touch-room) * .12) * var(--hud-scale), min(var(--slot-limit), var(--slot-space)));
     --tool: 42px;
-    --tools: calc(2 * var(--tool) + 4px);
+    --bag-offset: calc(var(--lane-gap) + (var(--primary) - var(--tool)) / 2);
     --upper: calc(var(--slot) + 6px);
   }
   @container hud-bottom (width < 620px) {
@@ -4715,7 +4729,7 @@ button.chat-name { text-decoration: underline; text-decoration-color: #fae2b878;
       --stick: 96px;
       --small: 44px;
       --primary: 60px;
-      --slot: clamp(40px, min(44px, var(--touch-room) * .12) * var(--hud-scale), 44px);
+      --slot-limit: 44px;
       --tool: 36px;
     }
   }
@@ -4727,9 +4741,11 @@ button.chat-name { text-decoration: underline; text-decoration-color: #fae2b878;
     --chat-control-size: 36px;
     --chat-viewport-limit: min(35dvh, calc(100dvh - 150px));
   }
-  .touch-stick, .touch-actions { position: absolute; bottom: 0; }
-  .set-status { width: fit-content; max-width: var(--party-width); }
-  .touch-stick { display: block; left: 0; width: var(--stick); height: var(--stick); }
+  .set-status { width: fit-content; max-width: var(--party-width); padding-block: 1px; line-height: 1.1; }
+  .touch-stick {
+    display: block; position: absolute; left: var(--stick-inset); bottom: clamp(4px, var(--stick-room) - var(--stick), 28px);
+    width: var(--stick); height: var(--stick);
+  }
   .touch-stick .virtual-joystick {
     inset: 0; width: 100%; height: 100%; transform: none; pointer-events: auto;
     border: 1px solid #e0c589aa;
@@ -4746,7 +4762,12 @@ button.chat-name { text-decoration: underline; text-decoration-color: #fae2b878;
     width: calc(var(--stick) * .42); height: calc(var(--stick) * .42); margin: calc(var(--stick) * -.21);
     background: radial-gradient(circle at 42% 32%, #c4ac79, #796137 55%, #322e21 76%);
   }
-  .touch-actions { right: 0; display: grid; grid-template: var(--small) var(--primary) / var(--small) var(--primary); gap: 8px; place-items: center; }
+  .touch-actions {
+    position: absolute; left: calc(100% - var(--right-lane) + var(--lane-gap)); bottom: 0;
+    display: grid; place-items: center; gap: 6px var(--touch-gap);
+    grid-template: 'attack jump interact' var(--primary) '. dodge dodge' var(--small)
+      / var(--primary) var(--small) var(--small);
+  }
   .touch-actions button, .touch-more, .touch-page {
     display: grid; place-content: center; justify-items: center; gap: 1px; position: relative;
     color: #faeac3; padding: 0; border-radius: 4px; border: 1px solid #b99a5f;
@@ -4760,23 +4781,26 @@ button.chat-name { text-decoration: underline; text-decoration-color: #fae2b878;
     font-size: 10px;
   }
   .touch-actions .touch-attack {
+    grid-area: attack;
     width: var(--primary); height: var(--primary); font-size: 12px;
     border-color: #ebc77a; background: radial-gradient(ellipse at 50% 0%, #a57839, #6a381d 57%, #2c1b10 88%);
     box-shadow: inset 0 0 0 2px #382012, inset 0 0 0 3px #ffd779a6, 0 2px 7px #000b;
   }
   .touch-actions .ui-icon { width: 19px; height: 19px; filter: drop-shadow(0 1px 2px #000); }
   .touch-actions .touch-attack .ui-icon { width: 30px; height: 30px; }
-  .touch-interact { top: 7px; left: 4px; }
+  .touch-jump { grid-area: jump; align-self: start; }
+  .touch-interact { grid-area: interact; align-self: end; }
+  .touch-dodge { grid-area: dodge; margin-left: 10px; }
   .touch-actions button:disabled { filter: grayscale(.65); color: #afa89a; }
   .touch-actions .cooling::before { content: ''; position: absolute; inset: 0; background: conic-gradient(#050708ba var(--cooldown), transparent 0); }
   .hud-bottom button.held, .touch-more[aria-expanded="true"] { filter: brightness(1.45); border-color: #ffe8a7; }
   .hud-bottom .hud-dock {
     display: flex; flex-direction: row; justify-content: center; align-items: end;
-    margin: 0 var(--right-lane) 0 var(--left-lane); padding: 52px 0 0; gap: 4px;
+    margin: 0 var(--right-lane) 0 var(--left-lane); padding: 52px 0 0 var(--chat-space); gap: var(--slot-gap);
     width: var(--middle); border: 0; background: none; filter: none;
   }
   .hud-bottom .hud-dock button { touch-action: none; -webkit-touch-callout: none; }
-  .action-slots { width: calc(5 * var(--slot) + 16px); gap: 4px; }
+  .action-slots { width: calc(5 * var(--slot) + 4 * var(--slot-gap)); gap: var(--slot-gap); }
   .action-slots:not(.second-page) .action-slot:nth-child(n+6),
   .action-slots.second-page .action-slot:nth-child(-n+5) { display: none; }
   .action-slots .action-slot {
@@ -4788,7 +4812,7 @@ button.chat-name { text-decoration: underline; text-decoration-color: #fae2b878;
   .touch-page::before { content: ''; width: 9px; height: 9px; border: solid var(--gold); border-width: 2px 2px 0 0; transform: rotate(45deg); margin: 2px 4px 3px 0; }
   .action-slots.second-page + .touch-page::before { transform: rotate(-135deg); margin-inline: 4px 0; }
   .hud-actions.action-utilities {
-    position: absolute; bottom: var(--upper); right: 0;
+    position: absolute; bottom: 0; left: calc(100% + var(--bag-offset));
     grid-template-columns: repeat(2, var(--tool)); gap: 4px;
   }
   .action-utilities :is(.hud-button, .touch-more) { height: 42px; min-height: 0; }
@@ -4796,13 +4820,24 @@ button.chat-name { text-decoration: underline; text-decoration-color: #fae2b878;
   .touch-more::before { content: ''; width: 4px; height: 4px; border-radius: 50%; background: var(--gold); box-shadow: -7px 0 var(--gold), 7px 0 var(--gold); margin: 6px 0; }
   .touch-extras { display: none; }
   .touch-extras.open {
-    position: absolute; z-index: 1; bottom: calc(100% + 5px); right: 0; display: flex;
-    gap: 4px; padding: 4px; background: #141d18; border: 1px solid var(--bronze); border-radius: 4px;
+    /* 以五格的中心对齐菜单，翻页键始终留在右边。 */
+    --slots-center: calc((var(--middle) - var(--chat-space) + var(--page-space) + var(--slot-gap)) / 2);
+    position: absolute; z-index: 1; bottom: 0; display: flex;
+    right: calc(100% + var(--bag-offset) + var(--slots-center)); transform: translateX(50%);
+    gap: 4px; padding: 0 4px; background: #141d18; border: 1px solid var(--bronze); border-radius: 4px;
   }
   .touch-extras.open .hud-button { width: 50px; }
+  /* 上排放不下时用五格区域临时展示菜单，翻页和战斗键仍可用。 */
+  .hud-dock:has(.touch-extras.open) .action-slots { visibility: hidden; }
+  @container hud-bottom (width >= 620px) {
+    .hud-dock:not(:has(.hud-firearm:not([hidden]), .mage-cast:not([hidden]))) {
+      & .touch-extras.open { bottom: var(--upper); right: calc(100% + var(--bag-offset)); transform: none; padding-block: 4px; }
+      & .action-slots { visibility: inherit; }
+    }
+  }
   .hud-bottom .chat-panel:has(.chat-editor[hidden]) {
     position: absolute; z-index: 1; left: var(--left-lane); bottom: var(--upper);
-    width: clamp(112px, var(--middle) - var(--tools) - 252px, 172px);
+    width: clamp(112px, var(--middle) - 252px, 172px);
     --chat-viewport-limit: calc(2 * var(--chat-line));
     --chat-control-size: 36px; --chat-label-size: max(9px, 9px * var(--hud-scale));
     --chat-line: max(13px, 13px * var(--hud-scale));
@@ -4822,8 +4857,8 @@ button.chat-name { text-decoration: underline; text-decoration-color: #fae2b878;
   .hud-bottom .chat-panel:has(.chat-editor[hidden]) .chat-notices button::before { inset-block: 0; }
   .hud-status { position: absolute; bottom: calc(var(--upper) + 48px); right: var(--right-lane); padding: 2px; font-size: 9px; gap: 3px; }
   .hud-dock :is(.hud-firearm, .mage-cast) {
-    right: calc(var(--tools) + 4px); left: auto; bottom: var(--upper); transform: none;
-    width: min(244px, 100% - var(--tools) - 120px); height: 46px; padding: 0 2px; gap: 2px;
+    right: 0; left: auto; bottom: var(--upper); transform: none;
+    width: min(244px, 100% - 116px); height: 46px; padding: 0 2px; gap: 2px;
   }
   .hud-ammunition { width: auto; flex: 1; min-width: 0; min-height: 0; }
   .hud-reload-button { min-height: 44px; min-width: 44px; }
@@ -4831,14 +4866,10 @@ button.chat-name { text-decoration: underline; text-decoration-color: #fae2b878;
   .hud-ammo { font-size: 12px; }
   .mage-cast-text { padding: 0 3px; font-size: 11px; }
   .mage-cast button { padding: 2px; min-width: 36px; }
-  @container hud-bottom (width >= 804px) {
-    /* 够宽时把入口移到底行两侧，中央上方留给读条或弹匣。 */
-    .hud-actions.action-utilities { bottom: 0; }
+  @container hud-bottom (width >= 805px) {
+    .hud-bottom > * { --chat-space: 116px; }
     .hud-bottom .chat-panel:has(.chat-editor[hidden]) { bottom: 0; width: 112px; }
-    .hud-bottom .chat-panel:has(.chat-editor[hidden]) .chat-log { width: min(180px, (var(--middle) - 260px) / 2); }
-    .hud-dock :is(.hud-firearm, .mage-cast) { right: calc(50% - 122px); }
     .hud-bottom .chat-panel .chat-open { min-height: var(--slot); }
-    .hud-dock:has(.hud-firearm:not([hidden]), .mage-cast:not([hidden])) .touch-extras.open { bottom: calc(var(--upper) + 50px); }
   }
   @container hud-bottom (width < 704px) {
     .hud-ammo-counters { flex-wrap: wrap; gap: 1px; }
@@ -4849,25 +4880,28 @@ button.chat-name { text-decoration: underline; text-decoration-color: #fae2b878;
     .hud-charge-pips { gap: 1px; }
     .hud-charge-pips span { width: 4px; height: 4px; }
   }
-  @container hud-bottom (width < 540px) {
-    /* 翻页和功能键移到右侧动作区上方，给聊天未读、弹匣和读条留出完整的一行。 */
-    .hud-dock :is(.hud-firearm, .mage-cast) { right: 0; width: calc(100% - 116px); }
-    .hud-actions.action-utilities, .hud-dock .touch-page { position: absolute; bottom: calc(var(--right-lane) + 2px); }
-    .hud-actions.action-utilities { right: calc(0px - var(--right-lane)); }
-    .hud-dock .touch-page { right: calc(var(--tools) + 4px - var(--right-lane)); }
-    .action-utilities .touch-extras.open {
-      bottom: calc(-2px - var(--right-lane)); right: calc(var(--right-lane) + var(--middle) / 2); transform: translateX(50%);
-      padding-block: 0;
+  @container hud-bottom (width < 600px) {
+    /* 窄屏把两个辅助键放在普攻上方，翻页键借用背包左侧的空隙。 */
+    .touch-actions {
+      bottom: 50px;
+      grid-template: 'interact jump' var(--small) 'attack dodge' var(--primary) / var(--primary) var(--small);
     }
-    .hud-dock:has(.touch-extras.open) .action-slots { visibility: hidden; }
+    .touch-dodge { margin-left: 0; }
+    .hud-bottom > * { --page-space: calc(44px - var(--bag-offset)); }
+    .hud-dock .touch-page { width: 40px; margin-right: calc(var(--page-space) - 40px); }
+  }
+  @container hud-bottom (width < 480px) {
+    /* 480×320 扣除安全区后只压缩间隔，保留 40px 的翻页键。 */
+    .hud-bottom > * { --stick-inset: 8px; --lane-gap: 4px; --touch-gap: 4px; --slot-gap: 2px; }
   }
   /* 操作条占用战斗区上沿，暂时让出精简记录，保留聊天入口及未读。 */
   #hud:has(.world-interaction:not([hidden])) .chat-panel:has(.chat-editor[hidden]) .chat-log { max-height: 0; padding: 0; }
   #hud:has(.world-interaction:not([hidden])) .hud-status { display: none; }
-  /* 左侧队伍 112px，右侧动作键最多 124px，两边各留 8px。 */
+  /* 左侧给队伍和放大文字后的护盾留空。说明可滚动，操作按钮保持一排。 */
   #hud .world-interaction, #hud:has(.unit-target:not([hidden])) .world-interaction {
-    --interaction-width: clamp(180px, 100vw - var(--hud-left) - var(--hud-right) - 252px, 248px);
+    --interaction-width: clamp(180px, var(--touch-width) - var(--right-lane) - 132px, 248px);
     --interaction-floor: calc(var(--hud-bottom) + var(--dock-height, 103px) + 8px);
-    right: calc(var(--hud-right) + 132px);
+    right: calc(var(--hud-right) + var(--right-lane));
   }
+  .world-interaction button { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 }

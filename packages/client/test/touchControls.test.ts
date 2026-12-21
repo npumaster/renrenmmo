@@ -11,8 +11,8 @@ describe.skipIf(!chromium)('手机横屏多点触摸', () => {
   beforeAll(async () => { fixture = await setupHud(chromium!); }, 30_000);
   afterAll(async () => { await fixture?.browser.close(); });
 
-  async function open() {
-    const { page, handle } = await fixture.open(844, 390, true);
+  async function open(width = 844, height = 390) {
+    const { page, handle } = await fixture.open(width, height, true);
     const events = await handle.evaluateHandle((hud: Hud) => {
       hud.enterPlayer({ name: '游侠', classId: 'archer', level: 30 }, 'male');
       hud.setHp(90, 100);
@@ -33,8 +33,9 @@ describe.skipIf(!chromium)('手机横屏多点触摸', () => {
     return { page, handle, point, left, attack, touch, read };
   }
 
-  it.each([true, false])('移动和普攻独立捕获，摇杆先按下并先松开 %s', async leftFirst => {
-    const { page, handle, touch, read, left, attack } = await open();
+  const holdCases = [[844, 390, true], [844, 390, false], [568, 320, true], [568, 320, false]] as const;
+  it.each(holdCases)('%i×%i 移动和普攻独立捕获，摇杆先按下并先松开 %s', async (width, height, leftFirst) => {
+    const { page, handle, touch, read, left, attack } = await open(width, height);
     try {
       const [first, second] = leftFirst ? [left, attack] : [attack, left];
       await touch('Start', first);
