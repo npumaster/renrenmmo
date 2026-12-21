@@ -61,7 +61,7 @@ export class PartyLayout {
     this.chatLog = this.chat.querySelector<HTMLElement>('.chat-log')!;
     this.bottom = hud.querySelector<HTMLElement>('.hud-bottom')!;
     this.above = [...hud.querySelectorAll<HTMLElement>('.unit-target, .boss-status, .duel-status')];
-    this.below = [...hud.querySelectorAll<HTMLElement>('.hud-dock, .hud-firearm, .hud-status')];
+    this.below = [...hud.querySelectorAll<HTMLElement>('.hud-dock, .hud-firearm, .hud-status, .touch-stick')];
     const observed = [panel, this.player, this.status, this.chat, ...this.above, ...this.below];
     const sizes = new ResizeObserver(this.schedule);
     for (const el of [hud, ...observed]) sizes.observe(el);
@@ -118,9 +118,11 @@ export class PartyLayout {
     else {
       const chat = this.chat.getBoundingClientRect();
       const controls = chat.height - this.chatLog.getBoundingClientRect().height;
-      const chatBottom = Math.min(this.bottom.getBoundingClientRect().bottom, bounds.bottom,
+      // 手机横屏的聊天入口和换弹并排，记录从入口向上伸展，底栏按实际像素布局。
+      const beside = getComputedStyle(this.chat).position === 'absolute';
+      const chatBottom = beside ? chat.bottom : Math.min(this.bottom.getBoundingClientRect().bottom, bounds.bottom,
         ...below.filter(r => r.left < chat.right && r.right > chat.left).map(r => r.top - GAP));
-      const scale = parseFloat(css.getPropertyValue('--hud-scale')) || 1;
+      const scale = beside ? 1 : parseFloat(css.getPropertyValue('--hud-scale')) || 1;
       const limit = `${partyChatLimit(chatBottom, controls, reserved.bottom, statusHeight, scale)}px`;
       if (this.chat.style.getPropertyValue('--party-chat-limit') !== limit) this.chat.style.setProperty('--party-chat-limit', limit);
     }

@@ -204,6 +204,20 @@ it('竖屏保留轻点和按住移动，转成横屏时取消旧手势', () => {
   input.dispose();
 });
 
+it('横屏失焦后旧手指松开不再点击场景', () => {
+  const canvas = makeCanvas();
+  const moves = vi.fn(), pick = vi.fn(() => false);
+  const input = new Input(canvas, groundCamera(), moves, pick);
+  input.setLandscapeTouchMode(true);
+  const finger = { pointerType: 'touch', pointerId: 40, clientX: 38, clientY: 44, button: 0, buttons: 1 };
+  canvas.dispatchEvent(Object.assign(new Event('pointerdown'), finger));
+  input.cancelNavigation();
+  canvas.dispatchEvent(Object.assign(new Event('pointerup'), { ...finger, buttons: 0 }));
+  expect(pick).not.toHaveBeenCalled();
+  expect(moves).not.toHaveBeenCalled();
+  input.dispose();
+});
+
 it('横屏轻点目标优先交互，触控笔点空地仍可移动', () => {
   const canvas = makeCanvas();
   const moves = vi.fn(), pick = vi.fn(() => true);
@@ -684,6 +698,25 @@ it('横屏 TouchEvent 后备路径的右侧拖动仍旋转镜头', () => {
   touchContact(canvas, 'move', 0, 95, 1, 50);
   touchContact(canvas, 'end', 0, 95, 0, 50);
   expect(rotate).toHaveBeenCalledWith(5, -0);
+  expect(move).not.toHaveBeenCalled();
+  input.dispose();
+});
+
+it('横屏固定摇杆下，触摸后备路径从当前镜头触点开始捏合', () => {
+  const canvas = Object.assign(makeCanvas(), { ontouchstart: null });
+  Object.assign(canvas.ownerDocument, { pointerLockElement: canvas });
+  const move = vi.fn(), pick = vi.fn(() => false), zoom = vi.fn(), rotate = vi.fn();
+  const input = new Input(canvas, groundCamera(), move, pick, zoom, rotate);
+  input.setLandscapeTouchMode(true, true);
+  touchContact(canvas, 'start', 0, 70, 1, 50);
+  touchContact(canvas, 'move', 0, 90, 1, 50);
+  touchContact(canvas, 'start', 1, 30, 2, 50);
+  touchContact(canvas, 'move', 0, 100, 2, 50);
+  touchContact(canvas, 'end', 0, 100, 1, 50);
+  touchContact(canvas, 'end', 1, 30, 0, 50);
+  expect(rotate).toHaveBeenCalledOnce();
+  expect(zoom).toHaveBeenCalledWith(60 / 70);
+  expect(pick).not.toHaveBeenCalled();
   expect(move).not.toHaveBeenCalled();
   input.dispose();
 });

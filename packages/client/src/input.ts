@@ -61,8 +61,9 @@ export class Input {
   private hoverActive = false;
   private rightClickOrigin: { x: number; y: number; at: number } | null = null;
   private readonly touchLookPointers = new Map<number, { x: number; y: number; originX: number; originY: number; active: boolean; suppressed: boolean }>();
-  private readonly touchTapPointers = new Map<number, boolean>();
+  private readonly touchTapPointers = new Map<number, { x: number; y: number } | null>();
   private landscapeTouch = false;
+  private fixedJoystick = false;
   private fallbackJoystick: VirtualJoystick | null = null;
   private mode: 'mouse' | 'wasd' = 'mouse';
   private leftSlotDown = false;
@@ -234,21 +235,11 @@ export class Input {
       // 手指滑到画布外面（比如状态栏上）时，后面的事件还是发给画布。
       capturePointer(ev.pointerId);
       const rect = dom.getBoundingClientRect();
-      const x = ev.clientX - rect.left, y = ev.clientY - rect.top;
-      const lookAlreadyStarted = touch && this.landscapeTouch && !this.gestures.hasPointers && [...this.touchLookPointers.values()].some((look) => look.active);
-      const joiningGesture = touch && this.landscapeTouch &&
-        (this.gestures.hasPointers || (lookAlreadyStarted && x >= rect.width / 2));
-      if (joiningGesture) {
-        for (const look of this.touchLookPointers.values()) look.suppressed = true;
-        for (const id of this.touchTapPointers.keys()) this.touchTapPointers.set(id, false);
-      }
-      if (touch && this.landscapeTouch && x >= rect.width / 2) {
-        this.touchLookPointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY, originX: ev.clientX, originY: ev.clientY, active: false, suppressed: joiningGesture });
-      }
-      if (touch && this.landscapeTouch) this.touchTapPointers.set(ev.pointerId, !joiningGesture);
-      if (!lookAlreadyStarted) this.gestures.down(ev.pointerId, touch, x, y, performance.now());
+      if (touch) this.beginTouch(ev.pointerId, ev.clientX, ev.clientY, rect);
+      else this.gestures.down(ev.pointerId, false, ev.clientX - rect.left, ev.clientY - rect.top, performance.now());
     });
     dom.addEventListener('pointermove', (ev) => {
+      this.checkTapDistance(ev.pointerId, ev.clientX, ev.clientY);
       const touchLook = this.touchLookPointers.get(ev.pointerId);
       if (touchLook && ev.pointerType === 'touch') {
         let dx = ev.clientX - touchLook.x, dy = ev.clientY - touchLook.y;
@@ -262,7 +253,6 @@ export class Input {
           touchLook.active = true;
           dx = ev.clientX - touchLook.originX;
           dy = ev.clientY - touchLook.originY;
-          this.touchTapPointers.set(ev.pointerId, false);
           this.gestures.cancel(ev.pointerId);
         }
         if (touchLook.active) {
@@ -355,7 +345,7 @@ export class Input {
           else this.gestures.up(ev.pointerId);
         }
       } else {
-        const tap = ev.pointerType === 'touch' && this.touchTapPointers.get(ev.pointerId) === true && !this.gestures.isPinching;
+        const tap = ev.pointerType === 'touch' && this.checkTapDistance(ev.pointerId, ev.clientX, ev.clientY) && !this.gestures.isPinching;
         this.touchLookPointers.delete(ev.pointerId);
         this.gestures.up(ev.pointerId);
         this.touchTapPointers.delete(ev.pointerId);
@@ -396,17 +386,9 @@ export class Input {
             const x = contact.clientX - rect.left, y = contact.clientY - rect.top;
             if (type === 'touchstart') {
               if (this.landscapeTouch) this.fallbackJoystick?.fallbackDown(id, contact.clientX, contact.clientY);
-              const lookAlreadyStarted = this.landscapeTouch && !this.gestures.hasPointers && [...this.touchLookPointers.values()].some((look) => look.active);
-              const joiningGesture = this.landscapeTouch &&
-                (this.gestures.hasPointers || (lookAlreadyStarted && x >= rect.width / 2));
-              if (joiningGesture) {
-                for (const look of this.touchLookPointers.values()) look.suppressed = true;
-                for (const pointerId of this.touchTapPointers.keys()) this.touchTapPointers.set(pointerId, false);
-              }
-              if (this.landscapeTouch && x >= rect.width / 2) this.touchLookPointers.set(id, { x: contact.clientX, y: contact.clientY, originX: contact.clientX, originY: contact.clientY, active: false, suppressed: joiningGesture });
-              if (this.landscapeTouch) this.touchTapPointers.set(id, !joiningGesture);
-              if (!lookAlreadyStarted) this.gestures.down(id, true, x, y, performance.now());
+              this.beginTouch(id, contact.clientX, contact.clientY, rect);
             } else if (type === 'touchmove') {
+              this.checkTapDistance(id, contact.clientX, contact.clientY);
               if (this.landscapeTouch && this.fallbackJoystick?.fallbackMove(id, contact.clientX, contact.clientY)) {
                 ev.preventDefault();
                 continue;
@@ -420,7 +402,6 @@ export class Input {
                   look.active = true;
                   dx = contact.clientX - look.originX;
                   dy = contact.clientY - look.originY;
-                  this.touchTapPointers.set(id, false);
                   this.gestures.cancel(id);
                 }
                 if (look.active && !look.suppressed && !this.gestures.isPinching) {
@@ -432,7 +413,7 @@ export class Input {
               this.gestures.move(id, x, y);
             } else {
               if (this.landscapeTouch && this.fallbackJoystick?.fallbackUp(id)) continue;
-              const tap = type === 'touchend' && this.touchTapPointers.get(id) === true && !this.gestures.isPinching;
+              const tap = type === 'touchend' && this.checkTapDistance(id, contact.clientX, contact.clientY) && !this.gestures.isPinching;
               this.touchLookPointers.delete(id);
               if (type === 'touchend') {
                 this.gestures.up(id);
@@ -446,6 +427,38 @@ export class Input {
       }, { passive: false });
     }
     dom.addEventListener('auxclick', (ev) => { if (ev.button === 1) ev.preventDefault(); });
+  }
+
+  /** 指针与锁定时的触摸后备路径共用同一套场景手势。 */
+  private beginTouch(id: number, clientX: number, clientY: number, rect: DOMRect): void {
+    const x = clientX - rect.left, y = clientY - rect.top;
+    const now = performance.now();
+    if (this.landscapeTouch) {
+      const right = x >= rect.width / 2;
+      if (!this.gestures.hasPointers) {
+        for (const [other, look] of this.touchLookPointers) {
+          if (!look.active || look.suppressed) continue;
+          // 平板左侧仍可拖出浮动摇杆。手机固定摇杆在画布外独立捕获触点。
+          if (!this.fixedJoystick && !right) {
+            this.touchTapPointers.set(id, { x: clientX, y: clientY });
+            return;
+          }
+          // 开始转动时已从手势中移除第一指，以它的当前位置建立捏合起点。
+          this.gestures.down(other, true, look.x - rect.left, look.y - rect.top, now);
+          break;
+        }
+      }
+      const joining = this.gestures.hasPointers;
+      if (joining) {
+        for (const look of this.touchLookPointers.values()) look.suppressed = true;
+        for (const pointer of this.touchTapPointers.keys()) this.touchTapPointers.set(pointer, null);
+      }
+      if (right) this.touchLookPointers.set(id, {
+        x: clientX, y: clientY, originX: clientX, originY: clientY, active: false, suppressed: joining,
+      });
+      this.touchTapPointers.set(id, joining ? null : { x: clientX, y: clientY });
+    }
+    this.gestures.down(id, true, x, y, now);
   }
 
   /** 横屏轻点在抬手时确认；点空地只发送一次普通移动指令。 */
@@ -569,24 +582,27 @@ export class Input {
     this.active = value;
     if (!value) {
       this.clearAltTap();
-      this.pressed = false;
       this.releaseAttack();
       this.releaseMouseSlots();
-      this.clearHover();
-      this.gestures.cancelAll();
-      this.touchLookPointers.clear();
-      this.touchTapPointers.clear();
+      this.cancelNavigation();
     }
   }
 
+  /** 固定摇杆以外的左侧拖动不能在抬手时误发点地指令。 */
+  private checkTapDistance(id: number, x: number, y: number): boolean {
+    const start = this.touchTapPointers.get(id);
+    if (!start) return false;
+    if (Math.hypot(x - start.x, y - start.y) <= TOUCH_LOOK_SLOP_PX) return true;
+    this.touchTapPointers.set(id, null);
+    return false;
+  }
+
   /** 横屏触摸使用轻点、摇杆和拖动镜头；竖屏恢复原有的点地与按住移动。 */
-  setLandscapeTouchMode(enabled: boolean): void {
-    if (this.landscapeTouch === enabled) return;
+  setLandscapeTouchMode(enabled: boolean, fixedJoystick = false): void {
+    if (this.landscapeTouch === enabled && this.fixedJoystick === fixedJoystick) return;
     this.landscapeTouch = enabled;
-    this.pressed = false;
-    this.gestures.cancelAll();
-    this.touchLookPointers.clear();
-    this.touchTapPointers.clear();
+    this.fixedJoystick = fixedJoystick;
+    this.cancelNavigation();
   }
 
   setTouchFallbackJoystick(joystick: VirtualJoystick): void {
@@ -605,13 +621,9 @@ export class Input {
   set controlMode(value: 'mouse' | 'wasd') {
     if (this.mode === value) return;
     this.mode = value;
-    this.pressed = false;
-    this.gestures.cancelAll();
-    this.touchLookPointers.clear();
-    this.touchTapPointers.clear();
+    this.cancelNavigation();
     this.releaseAttack();
     this.releaseMouseSlots();
-    this.clearHover();
   }
 
   /** 每帧调用。按住时持续朝指针位置移动。 */
@@ -647,7 +659,13 @@ export class Input {
 
   cancelMouseSkills(): void { this.releaseMouseSlots(); }
 
-  cancelNavigation(): void { this.pressed = false; this.clearHover(); }
+  cancelNavigation(): void {
+    this.pressed = false;
+    this.gestures.cancelAll();
+    this.touchLookPointers.clear();
+    this.touchTapPointers.clear();
+    this.clearHover();
+  }
 
   private releaseMouseSlot(slot: 0 | 1): void {
     if (slot === 0 ? !this.leftSlotDown : !this.rightSlotDown) return;

@@ -4,7 +4,7 @@ const RADIUS = 42;
 const DEAD_ZONE = 0.12;
 const START_SLOP_PX = 6;
 
-/** 左半屏按下时在触点位置出现；只提交方向，角色移动仍由服务器权威的 moveTo 控制。 */
+/** 手机横屏固定在 HUD 左下角，平板仍从画布左侧起拖。两种入口共用方向和停步逻辑。 */
 export class VirtualJoystick {
   readonly element: HTMLDivElement;
   private readonly knob: HTMLDivElement;
@@ -12,6 +12,8 @@ export class VirtualJoystick {
   private candidateId: number | null = null;
   private readonly touchPointers = new Set<number>();
   private enabled = false;
+  private fixedHost: HTMLElement | null = null;
+  private radius = RADIUS;
   private centerX = 0;
   private centerY = 0;
 
@@ -32,6 +34,11 @@ export class VirtualJoystick {
     this.knob.className = 'virtual-joystick-knob';
     this.element.append(this.knob);
     root.append(this.element);
+    this.element.addEventListener('pointerdown', this.onFixedDown);
+    this.element.addEventListener('pointermove', this.onPointerMove);
+    this.element.addEventListener('pointerup', this.onPointerEnd);
+    this.element.addEventListener('pointercancel', this.onPointerEnd);
+    this.element.addEventListener('lostpointercapture', this.onPointerEnd);
     root.addEventListener('pointerdown', this.onPointerDown, true);
     root.addEventListener('pointermove', this.onPointerMove, true);
     root.addEventListener('pointerup', this.onPointerEnd, true);
@@ -43,9 +50,19 @@ export class VirtualJoystick {
 
   get active(): boolean { return this.pointerId !== null; }
 
+  setFixedHost(host: HTMLElement | null): void {
+    if (this.fixedHost === host) return;
+    this.stop();
+    this.fixedHost = host;
+    (host ?? this.root).append(this.element);
+    this.element.hidden = !host || !this.enabled;
+    this.radius = RADIUS;
+  }
+
   setVisible(visible: boolean): void {
     this.enabled = visible;
     if (!visible) this.stop();
+    if (this.fixedHost) this.element.hidden = !visible;
   }
 
   cancel(): void { this.stop(); }
@@ -63,8 +80,21 @@ export class VirtualJoystick {
     this.element.remove();
   }
 
+  private readonly onFixedDown = (event: PointerEvent): void => {
+    if (!this.fixedHost || !this.enabled || this.active || event.pointerType !== 'touch' || event.button !== 0) return;
+    event.preventDefault();
+    const rect = this.element.getBoundingClientRect();
+    this.centerX = rect.left + rect.width / 2;
+    this.centerY = rect.top + rect.height / 2;
+    this.radius = Math.max(1, (rect.width - this.knob.getBoundingClientRect().width) / 2);
+    this.element.setPointerCapture(event.pointerId);
+    this.pointerId = event.pointerId;
+    this.element.classList.add('active');
+    this.update(event.clientX, event.clientY);
+  };
+
   private readonly onPointerDown = (event: PointerEvent): void => {
-    if (!this.enabled || event.pointerType !== 'touch' ||
+    if (this.fixedHost || !this.enabled || event.pointerType !== 'touch' ||
         event.button !== 0 || event.target !== this.surface ||
         this.root.ownerDocument.pointerLockElement) return;
     this.touchPointers.add(event.pointerId);
@@ -105,6 +135,7 @@ export class VirtualJoystick {
     if (event.pointerId !== this.pointerId) return;
     event.preventDefault();
     event.stopPropagation();
+    if (this.fixedHost) { this.update(event.clientX, event.clientY); return; }
     const rect = this.root.getBoundingClientRect();
     this.update(event.clientX - rect.left, event.clientY - rect.top);
   };
@@ -128,7 +159,7 @@ export class VirtualJoystick {
 
   /** 指针锁定导致 PointerEvent 坐标冻结时，由 Input 的 TouchEvent 后备路径调用。 */
   fallbackDown(id: number, clientX: number, clientY: number): void {
-    if (!this.enabled) return;
+    if (this.fixedHost || !this.enabled) return;
     this.touchPointers.add(id);
     if (this.pointerId !== null) return;
     if (this.touchPointers.size > 1 && !this.lookAlreadyActive()) { this.candidateId = null; return; }
@@ -164,13 +195,13 @@ export class VirtualJoystick {
   private update(x: number, y: number): void {
     const dx = x - this.centerX, dy = y - this.centerY;
     const length = Math.hypot(dx, dy);
-    const scale = length > RADIUS ? RADIUS / length : 1;
+    const scale = length > this.radius ? this.radius / length : 1;
     this.knob.style.transform = `translate(${dx * scale}px, ${dy * scale}px)`;
-    if (length / RADIUS <= DEAD_ZONE) {
+    if (length / this.radius <= DEAD_ZONE) {
       this.onChange(null);
       return;
     }
-    const magnitude = Math.min(1, length / RADIUS);
+    const magnitude = Math.min(1, length / this.radius);
     this.onChange({ x: dx / length * magnitude, z: dy / length * magnitude });
   }
 
@@ -186,9 +217,10 @@ export class VirtualJoystick {
     }
     const id = this.pointerId;
     this.pointerId = null;
-    if (id >= 0 && this.surface.hasPointerCapture(id)) this.surface.releasePointerCapture(id);
+    const owner = this.fixedHost ? this.element : this.surface;
+    if (id >= 0 && owner.hasPointerCapture(id)) owner.releasePointerCapture(id);
     this.element.classList.remove('active');
-    this.element.hidden = true;
+    this.element.hidden = !this.fixedHost || !this.enabled;
     this.element.style.left = '';
     this.element.style.top = '';
     this.knob.style.transform = '';

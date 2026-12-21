@@ -474,6 +474,15 @@ export class Game {
     this.input.setTouchFallbackJoystick(this.joystick);
     this.landscapeTouchQuery = window.matchMedia('(pointer: coarse) and (orientation: landscape)');
     this.landscapeTouchQuery.addEventListener('change', this.onLandscapeTouchChange);
+    this.hud.touch.media.addEventListener('change', this.onLandscapeTouchChange);
+    this.hud.touch.onAttack = () => this.startTouchAttack();
+    this.hud.touch.onHold = () => {
+      const target = this.remotes.get(this.targeting.targetId);
+      if (this.manualTarget && target && this.canAttack(target) && !this.selfDead) this.sendAttack(true);
+      else this.hud.touch.cancelAttack();
+    };
+    this.hud.touch.onRelease = () => this.sendAttack(false);
+    this.hud.touch.onInteract = () => this.interactNearby();
     this.onLandscapeTouchChange();
 
     // 刚进入世界时，服务器那边药水先走一轮冷却。
@@ -1024,6 +1033,12 @@ export class Game {
   }
 
   stop(): void {
+    this.hud.touch.cancel();
+    this.hud.touch.onAttack = undefined;
+    this.hud.touch.onHold = undefined;
+    this.hud.touch.onRelease = undefined;
+    this.hud.touch.onInteract = undefined;
+    this.hud.touch.media.removeEventListener('change', this.onLandscapeTouchChange);
     this.strikeSounds.clear();
     this.sound.leaveWorld();
     this.cancelKeyboard();
@@ -1817,10 +1832,14 @@ export class Game {
   };
 
   private readonly onFocusIn = (ev: FocusEvent): void => {
-    if (isTextInput(ev.target)) this.cancelKeyboard();
+    if (isTextInput(ev.target) || this.hud.editingActions) {
+      this.hud.touch.cancel();
+      this.cancelKeyboard();
+    }
   };
 
   private readonly onBlur = (): void => {
+    this.hud.touch.cancel();
     this.input.cancelRotation();
     this.input.cancelAttack();
     this.input.cancelMouseSkills();
@@ -1829,19 +1848,15 @@ export class Game {
   };
 
   private readonly onVisibilityChange = (): void => {
-    if (document.visibilityState === 'hidden') {
-      this.input.cancelRotation();
-      this.input.cancelAttack();
-      this.input.cancelMouseSkills();
-      this.input.cancelNavigation();
-      this.cancelKeyboard();
-    }
+    if (document.visibilityState === 'hidden') this.onBlur();
   };
 
   private readonly onLandscapeTouchChange = (): void => {
     const landscape = this.landscapeTouchQuery.matches;
+    this.hud.touch.cancel();
+    this.joystick.setFixedHost(this.hud.touch.media.matches ? this.hud.touch.stick : null);
     this.joystick.setVisible(landscape && !this.selfDead && !this.hud.panelOpen);
-    this.input.setLandscapeTouchMode(landscape);
+    this.input.setLandscapeTouchMode(landscape, this.hud.touch.media.matches);
   };
 
   private readonly onKeyDown = (ev: KeyboardEvent): void => this.handleKeyDown(ev);
@@ -1974,6 +1989,7 @@ export class Game {
     const sent = this.net.send({ t: 'skill', skill, ...((skill === 'dodge' || skill === 'jump' || skill === 'backstep') ? { direction: { x: Math.sin(yaw), z: Math.cos(yaw) } } : {}) });
     if ((skill === 'arcaneBurst' || skill === 'starfall') && sent) {
       this.castRequestedUntil = now + 1500;
+      this.hud.touch?.cancelAttack();
       // 自动普攻无需续报。继续发送旧的按下会被服务端当成新攻击，打断刚开始的读条。
       if (this.targeting.targetId && !this.manualTarget) this.releaseHeldAttack();
     }
@@ -2221,7 +2237,7 @@ export class Game {
     return true;
   }
 
-  /** 模式二的 F 键：在附近找到最近的可交互对象，再复用点选的进场逻辑。 */
+  /** F 键和横屏交互键共用距离判定及点选入口。 */
   private interactNearby(): void {
     if (!this.selfView || this.selfDead) return;
     let nearestId = 0;
@@ -2240,6 +2256,7 @@ export class Game {
       this.floating.spawn(this.local.x, 2.1, this.local.z, '附近没有可交互目标', 'loot-text');
       return;
     }
+    if (this.joystick?.active) this.joystick.cancel();
     this.handleScenePick(nearestId);
   }
 
@@ -2321,13 +2338,41 @@ export class Game {
     return { x: Math.sin(yaw), z: Math.cos(yaw) };
   }
 
+  /** 普攻键接管自动攻击，但只停止追击器发出的路线，不打断摇杆或点地移动。 */
+  private startTouchAttack(): boolean {
+    if (!this.selfView || this.selfDead || this.hud.panelOpen || this.hud.editingActions) return false;
+    const profile = attackProfile(this.equipment, this.relics.level);
+    const id = this.selectedId || this.autoAttack.nearestMonster(performance.now(), this.local, this.remotes, profile);
+    const remote = this.remotes.get(id);
+    if (!remote || !this.canAttack(remote)) {
+      this.floating.spawn(this.local.x, 2.3, this.local.z, '附近没有可攻击目标', 'loot-text');
+      return false;
+    }
+    this.releaseHeldAttack();
+    if (this.chaseMoveActive && !this.movementActive && !this.local.inCombatMotion) this.stopAutomaticMove();
+    this.chaseMoveActive = false;
+    if (!this.manualTarget || this.targeting.targetId !== id) this.selectTarget(id, remote, false, 'movingAttack');
+    const dx = remote.x - this.local.x, dz = remote.z - this.local.z;
+    const distance = Math.hypot(dx, dz);
+    const problem = distance > profile.range + remote.combatRadius ? '目标超出攻击距离'
+      : !this.pathfinder.lineOfSight(this.local.x, this.local.z, remote.x, remote.z) ? '目标被障碍阻挡' : '';
+    if (problem) {
+      this.floating.spawn(this.local.x, 2.3, this.local.z, problem, 'loot-text');
+      return false;
+    }
+    this.attackDirection = distance > 1e-6 ? { x: dx / distance, z: dz / distance } : undefined;
+    this.sendAttack(true);
+    return true;
+  }
+
   private sendAttack(pressed: boolean): void {
     this.net.send({ t: 'attack', pressed, ...(pressed && this.attackDirection ? { direction: this.attackDirection } : {}) });
     if (!pressed) this.attackDirection = undefined;
   }
 
-  /** 停止鼠标走位的左键普攻或 WASD 的普攻槽位，直到下次按下。 */
+  /** 停止横屏普攻键、鼠标左键和 WASD 普攻槽位的续报，直到下次按下。 */
   private releaseHeldAttack(): void {
+    this.hud.touch?.cancelAttack();
     this.input?.cancelAttack();
     if (this.mouseAttackSlot != null) this.onMouseRelease(this.mouseAttackSlot);
   }
@@ -2376,6 +2421,7 @@ export class Game {
   /** 自动与手动选敌共用目标栏；手动再次点中同一只怪也必须接管并更新指令序号。 */
   private selectTarget(id: number, remote: Remote, automatic: boolean, mode: 'chase' | 'lock' | 'manual' | 'movingAttack' = 'chase'): void {
     this.tabClearedTarget = false;
+    this.hud.touch?.cancelAttack();
     this.input?.cancelAttack();
     // 左键锁定和追击都允许服务端在射程内自动普攻，只有追击会主动下达移动。
     this.chaseSuspended = mode !== 'chase';
@@ -2652,6 +2698,7 @@ export class Game {
     this.controlMode = mode;
     this.input.controlMode = mode;
     if (!changed) return;
+    this.hud.touch?.cancelAttack();
     this.mouseAttackSlot = null;
     this.cancelKeyboard();
     this.input.cancelAttack();
@@ -2781,11 +2828,16 @@ export class Game {
       const status = this.lostInPvp ? 'PvP 战败 · 装备已保留' : '你倒下了';
       this.hud.setBanner(seconds > 0 ? `${status} · ${seconds} 秒后在本村复活` : '正在复活…', 'death');
     } else {
-      if (this.movementActive) {
+      if (this.movementActive || this.hud.touch.holdingAttack) {
         if (this.hud.panelOpen || this.hud.editingActions || this.hud.menuOpen ||
             this.quest?.dialog.open || this.relics.panel.mode || !this.interactions.panel.hidden ||
-            isTextInput(document.activeElement) || document.visibilityState !== 'visible') this.cancelKeyboard();
-        else this.updateKeyboard(now);
+            isTextInput(document.activeElement) || document.visibilityState !== 'visible') {
+          this.cancelKeyboard();
+          this.hud.touch.cancelAttack();
+        } else {
+          if (this.movementActive) this.updateKeyboard(now);
+          this.hud.touch.tickAttack(now);
+        }
       }
       this.chaseTarget(now);
       this.local.update(dt, now, this.moveGoal, this.keyboardRunAt !== undefined);

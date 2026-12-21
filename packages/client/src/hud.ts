@@ -2,6 +2,7 @@ import type { ThreatMeter } from './threatMeter';
 import type { AttributeState, CharacterClass, CharacterInfo, MageCast } from '@mmo/shared';
 import { isMageSpell, isPistol, SPARK_MAX_STACKS } from '@mmo/shared';
 import { ActionBar } from './actionBar';
+import { TouchControls } from './touchControls';
 import { MouseSkillBar } from './mouseSkills';
 import type { MouseAction, MouseSlot } from './mouseSkills';
 import {
@@ -218,6 +219,7 @@ export class Hud {
   private readonly xpFill = document.createElement('span');
   private readonly xpText = uiText('unit-xp-value', 'Lv.1');
   private readonly actionBar = new ActionBar();
+  readonly touch = new TouchControls(this.actionBar.element);
   private readonly mouseSkills = new MouseSkillBar();
   private currentItems: Inventory = {};
   private readonly bagButton = document.createElement('button');
@@ -346,6 +348,7 @@ export class Hud {
       if (binding.kind === 'skill') this.onSkill?.(binding.id);
       else this.onUsePotion?.(binding.id);
     };
+    this.touch.onSkill = id => this.onSkill?.(id);
     this.mouseSkills.onActivate = (slot, action) => {
       if (action.kind === 'skill') this.onSkill?.(action.id);
       else this.onMouseAttack?.(slot);
@@ -395,8 +398,9 @@ export class Hud {
     this.minimap.element.addEventListener('keydown', event => {
       if (event.code === 'Space' || event.key === 'Enter') event.stopPropagation();
     });
-    actions.append(this.bagButton, this.menuButton, this.soundButton, this.actionBar.edit);
-    dock.append(weapon, this.actionBar.element, this.mouseSkills.element, actions);
+    this.touch.extras.append(this.menuButton, this.soundButton, this.actionBar.edit);
+    actions.append(this.bagButton, this.touch.more, this.touch.extras);
+    dock.append(weapon, this.actionBar.element, this.touch.page, this.mouseSkills.element, actions);
     this.firearmPanel.className = 'hud-firearm';
     this.firearmPanel.hidden = true;
     const ammunition = document.createElement('div');
@@ -456,19 +460,23 @@ export class Hud {
     const bottom = document.createElement('div');
     bottom.className = 'hud-bottom';
     dock.append(this.castBar);
+    this.touch.bindButtons(dock);
+    this.touch.bindButtons(this.chat.element.querySelector<HTMLButtonElement>('.chat-open')!);
+    bottom.append(this.chat.element, status, dock, this.touch.stick, this.touch.actions);
     // 动作栏不参与 Tab 导航。等浏览器处理完按下再释放焦点，避免打断原生拖拽的初始化。
     for (const control of dock.querySelectorAll<HTMLElement>('button, [tabindex]')) control.tabIndex = -1;
-    dock.addEventListener('focusin', event => {
+    const releaseFocus = (event: FocusEvent): void => {
       const control = event.target;
       if (control instanceof HTMLElement) setTimeout(() => control.blur(), 0);
-    });
+    };
+    dock.addEventListener('focusin', releaseFocus);
+    this.touch.actions.addEventListener('focusin', releaseFocus);
     const releaseDockFocus = (): void => {
       const control = document.activeElement;
       if (control instanceof HTMLElement && dock.contains(control)) control.blur();
     };
     // 在打开窗口前释放入口焦点，防止 dialog 关闭时将它恢复到动作栏。
     for (const type of ['click', 'contextmenu']) dock.addEventListener(type, releaseDockFocus, true);
-    bottom.append(this.chat.element, status, dock);
     // 操作条与日志共用 HUD 的生命周期，重进世界时只替换条内的控件。
     this.interactionPrompt.className = 'world-interaction';
     this.interactionPrompt.hidden = true;
@@ -484,7 +492,7 @@ export class Hud {
   /** 窗口开着时由 HUD 拦住点偏的触摸，避免角色跑开。 */
   private syncPanels(): void {
     const open = this.panelOpen;
-    if (open) this.targetMenu.close();
+    if (open) { this.targetMenu.close(); this.touch.cancel(); }
     this.bag.setTrading(this.shop.open);
     this.chat.setHudVisible(!open && !this.el.hidden);
     this.party.setVisible(!open && !this.el.hidden);
@@ -527,6 +535,8 @@ export class Hud {
   }
 
   hide(): void {
+    this.touch.cancel();
+    this.touch.changePage(false);
     this.el.ownerDocument.removeEventListener('contextmenu', this.onContextMenu, true);
     // 下一次登录的等级可能先于本人入场到达，不能用来校验本次的绑定。
     this.mouseSkills.clearCharacter();
@@ -572,6 +582,7 @@ export class Hud {
   }
 
   enterPlayer(info: Pick<CharacterInfo, 'name' | 'classId' | 'level'>, portrait: AvatarModel): void {
+    if (this.selfName !== info.name || this.classId !== info.classId) this.touch.changePage(false);
     this.classId = info.classId ?? 'adventurer';
     this.setLevel(info.level);
     this.setPlayer(info.name, portrait);
@@ -595,7 +606,9 @@ export class Hud {
   }
 
   setHp(hp: number, maxHp: number): void {
+    if (hp <= 0 && this.currentHp > 0) this.touch.cancel();
     this.currentHp = hp;
+    if (this.touch.actions.hidden !== (hp <= 0)) this.touch.actions.hidden = hp <= 0;
     this.maxHp = maxHp;
     this.player.setHp(hp, maxHp);
   }
@@ -925,6 +938,7 @@ export class Hud {
       firearm: this.currentWeapon && ITEMS[this.currentWeapon].weapon?.kind === 'pistol' ? this.firearm : undefined,
     };
     this.actionBar.update(state, now);
+    this.touch.update(state, now);
     this.mouseSkills?.update(state, now);
   }
 

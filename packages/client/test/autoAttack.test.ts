@@ -545,7 +545,77 @@ describe('Tab 交替锁定和取消目标', () => {
   });
 });
 
-describe('桌面鼠标战斗指令', () => {
+describe('手机横屏普攻键', () => {
+  it('空闲索敌开关关闭时也能手动选最近的怪，边跑边打和松手都不改摇杆路线', () => {
+    const s = gameSetup();
+    s.game.setAutoAttack(false);
+    const remotes = Reflect.get(s.game, 'remotes');
+    remotes.set(3, { ...s.remote, kind: 'player', faction: 'tidebound', x: self.x + .5 });
+    remotes.set(5, { ...s.remote, x: self.x + 3 });
+    s.call('onJoystickChange', { x: 0, z: -1 });
+    const path = s.local.path;
+    expect(s.local.hasMovement).toBe(true);
+    s.messages.length = 0;
+    expect(s.call('startTouchAttack')).toBe(true);
+    s.call('sendAttack', false);
+    s.call('chaseTarget', 2000);
+    expect(s.messages).toEqual([
+      { t: 'target', id: 5, seq: 2, manual: true },
+      { t: 'attack', pressed: true, direction: { x: 1, z: 0 } },
+      { t: 'attack', pressed: false },
+    ]);
+    expect(s.local.path).toBe(path);
+    s.call('onJoystickChange', null);
+    expect(s.messages.at(-1)).toMatchObject({ t: 'target', id: 5, manual: true, stopMove: true });
+  });
+
+  it('主动接管已选目标的自动普攻，已选敌人离得更远时仍不换怪', () => {
+    const s = gameSetup();
+    s.call('acquireAutoTarget', 5000);
+    expect(s.auto.active).toBe(true);
+    Reflect.get(s.game, 'remotes').set(3, { ...s.remote, x: self.x + 1 });
+    expect(s.call('startTouchAttack')).toBe(true);
+    expect(s.messages.at(-2)).toMatchObject({ t: 'target', id: 7, seq: 2, manual: true });
+    expect(s.auto.active).toBe(false);
+    s.call('sendAttack', false);
+    s.messages.length = 0;
+    s.call('acquireAutoTarget', 20000);
+    s.call('chaseTarget', 20000);
+    expect(s.messages).toEqual([]);
+    expect(Reflect.get(s.game, 'selectedId')).toBe(7);
+  });
+
+  it('远处点选后按普攻只停追击，不空射也不再追赶', () => {
+    const s = gameSetup({});
+    Object.assign(s.game, { floating: { spawn: vi.fn() } });
+    s.call('handleScenePick', 7);
+    s.call('chaseTarget', 1000);
+    expect(s.local.hasMovement).toBe(true);
+    expect(s.call('startTouchAttack')).toBe(false);
+    expect(s.local.hasMovement).toBe(false);
+    expect(s.messages.at(-1)).toMatchObject({ t: 'target', id: 7, manual: true });
+    const count = s.messages.length;
+    s.call('chaseTarget', 1500);
+    expect(s.messages).toHaveLength(count);
+    expect(s.messages.some(m => m.t === 'attack')).toBe(false);
+  });
+
+  it('只有敌对玩家或射程外怪物时不自动选人、不发空射', () => {
+    const s = gameSetup();
+    const spawn = vi.fn();
+    Object.assign(s.game, { floating: { spawn } });
+    s.remote.x += 20;
+    Reflect.get(s.game, 'remotes').set(3, { ...s.remote, kind: 'player', faction: 'tidebound', x: self.x + 1 });
+    expect(s.call('startTouchAttack')).toBe(false);
+    expect(spawn).toHaveBeenCalledOnce();
+    expect(s.messages).toEqual([]);
+    expect(s.call('handleScenePick', 3)).toBe(true);
+    expect(s.call('startTouchAttack')).toBe(true);
+    expect(s.messages.at(-2)).toMatchObject({ t: 'target', id: 3, manual: true });
+  });
+});
+
+describe('鼠标与触屏战斗指令', () => {
   function meleeSetup(distance: number) {
     const s = gameSetup({}), world = new World(s.map, () => .99);
     const player = world.join('跑动普攻', { send() {} }, 0, self);
@@ -566,6 +636,24 @@ describe('桌面鼠标战斗指令', () => {
     const keyboard = Reflect.get(s.game, 'keyboard') as KeyboardMovement;
     return { ...s, world, player, monster, dispatch, keyboard };
   }
+
+  it('点怪后按一次横屏普攻，服务端只打一次，松开后保留手动锁定', () => {
+    const s = meleeSetup(1);
+    const hp = () => s.world.getMonster(s.monster)!.hp;
+    const before = hp();
+    s.call('handleScenePick', s.monster);
+    expect(s.call('startTouchAttack')).toBe(true);
+    s.call('sendAttack', false);
+    s.dispatch(0);
+    const after = hp();
+    expect(after).toBeLessThan(before);
+    for (let now = TICK_MS; now < 2 * PLAYER_ATTACK_INTERVAL_MS; now += TICK_MS) s.world.tick(now);
+    expect(hp()).toBe(after);
+    expect(s.call('startTouchAttack')).toBe(true);
+    expect(s.messages.map(m => m.t)).toEqual(['attack']);
+    s.dispatch(2 * PLAYER_ATTACK_INTERVAL_MS);
+    expect(hp()).toBeLessThan(after);
+  });
 
   it('移动消息未发出时不启动本地预测，也不向操作点显示移动标记', () => {
     const s = gameSetup();

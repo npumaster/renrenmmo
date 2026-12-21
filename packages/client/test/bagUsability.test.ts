@@ -120,7 +120,7 @@ function setup() {
     potionReadyAt: 0, level: 15, currentItems: { mana_potion: 3 }, skillCooldowns: {},
     manaBar: new Element(), manaText: new Element(), manaFill: new Element(), attributeButton: new Element(),
     player: { element: { classList: { toggle() {} } } }, bag,
-    actionBar: { update: vi.fn() },
+    actionBar: { update: vi.fn() }, touch: { update: vi.fn() },
   });
   const button = () => detail.children.find(node => node.className === 'armory-actions')!.children[0];
   const update = (mana: number, cooling = false) => {

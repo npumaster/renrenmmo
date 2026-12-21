@@ -4596,3 +4596,193 @@ button.chat-name { text-decoration: underline; text-decoration-color: #fae2b878;
 .landmark-sign.rich-vein { color:#ffce62 }
 .landmark-sign.silver-vein { color: #e3bcff; }
 .landmark-sign.core-vein { color: #ffdf82; background: #402453e8; border-color: #d3a950; }
+
+/* 手机横屏双拇指操作区。平板和竖屏继续使用原十格与四个入口。 */
+.touch-stick, .touch-actions, .touch-page, .touch-more { display: none; }
+.touch-extras { display: contents; }
+
+@media (pointer: coarse) and (orientation: landscape) and (max-height: 520px) {
+  /* 在安全区内按真实触摸像素排版，格子随 HUD 缩放，不再整体缩放摇杆和动作键。 */
+  .hud-units { max-width: calc((100vw - var(--hud-left) - var(--hud-right) - 8px) / var(--hud-scale) - var(--map-size)); }
+  .hud-units .unit-frame { min-width: 0; }
+  .target-faction { font-size: 10px; overflow: hidden; text-overflow: ellipsis; }
+  .target-faction .faction-crest { width: 11px; margin-right: 2px; }
+  .minimap-period { --map-room: calc((100dvh - var(--hud-top) - var(--hud-bottom) - 174px) / var(--hud-scale)); }
+  .hud-bottom:has(.touch-actions):not(.chat-keyboard) {
+    display: block;
+    width: calc(100% - var(--hud-left) - var(--hud-right));
+    transform: none;
+  }
+  .hud-bottom > * {
+    --stick: 116px;
+    --small: 48px;
+    --primary: 68px;
+    --left-lane: calc(var(--stick) + 8px);
+    --right-lane: calc(var(--small) + var(--primary) + 16px);
+    --middle: calc(100cqw - var(--left-lane) - var(--right-lane));
+    --slot: clamp(44px, 44px * var(--hud-scale), 51px);
+    --tool: 42px;
+    --tools: calc(2 * var(--tool) + 4px);
+    --upper: calc(var(--slot) + 6px);
+  }
+  @container hud-bottom (width < 620px) {
+    .hud-bottom > * {
+      --stick: 96px;
+      --small: 44px;
+      --primary: 60px;
+      --slot: clamp(40px, 44px * var(--hud-scale), 44px);
+      --tool: 36px;
+    }
+  }
+  #hud.panel-open .hud-bottom,
+  .hud-bottom:is(.chat-keyboard, :has(.chat-editor:not([hidden]))) > :is(.touch-stick, .touch-actions, .hud-dock, .hud-status),
+  #hud.party-keyboard .hud-bottom { display: none; }
+  .hud-bottom:not(.chat-keyboard) .chat-panel:has(.chat-editor:not([hidden])) {
+    width: min(480px, 100%);
+    --chat-control-size: 36px;
+    --chat-viewport-limit: min(35dvh, calc(100dvh - 150px));
+  }
+  .touch-stick, .touch-actions { position: absolute; bottom: 0; }
+  .set-status { width: fit-content; max-width: var(--party-width); }
+  .touch-stick { display: block; left: 0; width: var(--stick); height: var(--stick); }
+  .touch-stick .virtual-joystick {
+    inset: 0; width: 100%; height: 100%; transform: none; pointer-events: auto;
+    border: 1px solid #e0c589aa;
+    background: radial-gradient(circle, #17241d80 42%, #0d1818aa 44%, #1d2924aa 60%, #131a17cc 61%);
+    box-shadow: inset 0 0 0 3px #0e130f99, inset 0 0 0 4px #cba96061, 0 2px 6px #0007;
+  }
+  .touch-stick .virtual-joystick::before {
+    content: ''; position: absolute; inset: 5%; border-radius: 50%; pointer-events: none;
+    background: repeating-conic-gradient(from -3deg, #f7dfa0 0deg 6deg, transparent 6deg 90deg);
+    mask: radial-gradient(circle, transparent 59%, #000 61%);
+  }
+  .touch-stick .virtual-joystick.active { border-color: #ffde8c; background-color: #785832aa; }
+  .touch-stick .virtual-joystick-knob {
+    width: calc(var(--stick) * .42); height: calc(var(--stick) * .42); margin: calc(var(--stick) * -.21);
+    background: radial-gradient(circle at 42% 32%, #c4ac79, #796137 55%, #322e21 76%);
+  }
+  .touch-actions { right: 0; display: grid; grid-template: var(--small) var(--primary) / var(--small) var(--primary); gap: 8px; place-items: center; }
+  .touch-actions button, .touch-more, .touch-page {
+    display: grid; place-content: center; justify-items: center; gap: 1px; position: relative;
+    color: #faeac3; padding: 0; border-radius: 4px; border: 1px solid #b99a5f;
+    background: var(--metal); box-shadow: var(--inset); font-size: 11px; line-height: 1.1;
+    pointer-events: auto; touch-action: none; text-shadow: 0 1px 2px #000; -webkit-touch-callout: none;
+  }
+  .touch-actions button {
+    width: var(--small); height: var(--small); border-radius: 50%; overflow: hidden;
+    background: radial-gradient(ellipse at 50% 0%, #535c49ef, #1f2d25f2 63%, #0b120f);
+    box-shadow: inset 0 0 0 2px #171910, inset 0 0 0 3px #bb985466, 0 2px 6px #0009;
+    font-size: 10px;
+  }
+  .touch-actions .touch-attack {
+    width: var(--primary); height: var(--primary); font-size: 12px;
+    border-color: #ebc77a; background: radial-gradient(ellipse at 50% 0%, #a57839, #6a381d 57%, #2c1b10 88%);
+    box-shadow: inset 0 0 0 2px #382012, inset 0 0 0 3px #ffd779a6, 0 2px 7px #000b;
+  }
+  .touch-actions .ui-icon { width: 19px; height: 19px; filter: drop-shadow(0 1px 2px #000); }
+  .touch-actions .touch-attack .ui-icon { width: 30px; height: 30px; }
+  .touch-interact { top: 7px; left: 4px; }
+  .touch-actions button:disabled { filter: grayscale(.65); color: #afa89a; }
+  .touch-actions .cooling::before { content: ''; position: absolute; inset: 0; background: conic-gradient(#050708ba var(--cooldown), transparent 0); }
+  .hud-bottom button.held, .touch-more[aria-expanded="true"] { filter: brightness(1.45); border-color: #ffe8a7; }
+  .hud-bottom .hud-dock {
+    display: flex; flex-direction: row; justify-content: center; align-items: end;
+    margin: 0 var(--right-lane) 0 var(--left-lane); padding: 52px 0 0; gap: 4px;
+    width: var(--middle); border: 0; background: none; filter: none;
+  }
+  .hud-bottom .hud-dock button { touch-action: none; -webkit-touch-callout: none; }
+  .action-slots { width: calc(5 * var(--slot) + 16px); gap: 4px; }
+  .action-slots:not(.second-page) .action-slot:nth-child(n+6),
+  .action-slots.second-page .action-slot:nth-child(-n+5) { display: none; }
+  .action-slots .action-slot {
+    --action-icon-size: calc(var(--slot) - 19px);
+    height: var(--slot); min-height: 0; border: 1px solid #a28c5a; box-shadow: var(--inset), 0 2px 4px #0008;
+  }
+  .action-slot .hud-action-label { font-size: clamp(10px, var(--slot) / 4, 12px); line-height: 13px; }
+  .touch-page { width: 44px; height: var(--slot); font-size: 12px; font-variant-numeric: tabular-nums; }
+  .touch-page::before { content: ''; width: 9px; height: 9px; border: solid var(--gold); border-width: 2px 2px 0 0; transform: rotate(45deg); margin: 2px 4px 3px 0; }
+  .action-slots.second-page + .touch-page::before { transform: rotate(-135deg); margin-inline: 4px 0; }
+  .hud-actions.action-utilities {
+    position: absolute; bottom: var(--upper); right: 0;
+    grid-template-columns: repeat(2, var(--tool)); gap: 4px;
+  }
+  .action-utilities :is(.hud-button, .touch-more) { height: 42px; min-height: 0; }
+  .action-utilities .hud-button { display: flex; align-items: center; font-size: 10px; border: 1px solid #a28c5a; }
+  .touch-more::before { content: ''; width: 4px; height: 4px; border-radius: 50%; background: var(--gold); box-shadow: -7px 0 var(--gold), 7px 0 var(--gold); margin: 6px 0; }
+  .touch-extras { display: none; }
+  .touch-extras.open {
+    position: absolute; z-index: 1; bottom: calc(100% + 5px); right: 0; display: flex;
+    gap: 4px; padding: 4px; background: #141d18; border: 1px solid var(--bronze); border-radius: 4px;
+  }
+  .touch-extras.open .hud-button { width: 50px; }
+  .hud-bottom .chat-panel:has(.chat-editor[hidden]) {
+    position: absolute; z-index: 1; left: var(--left-lane); bottom: var(--upper);
+    width: clamp(112px, var(--middle) - var(--tools) - 252px, 172px);
+    --chat-viewport-limit: calc(2 * var(--chat-line));
+    --chat-control-size: 36px; --chat-label-size: max(9px, 9px * var(--hud-scale));
+    --chat-line: max(13px, 13px * var(--hud-scale));
+  }
+  .hud-bottom .chat-panel .chat-open { min-height: 42px; }
+  .hud-bottom .chat-panel:has(.chat-editor[hidden]) .chat-log {
+    padding-block: 0;
+    max-height: min(var(--chat-viewport-limit), round(down, var(--party-chat-limit, 100dvh), var(--chat-line)));
+  }
+  .hud-bottom .chat-open::before { inset: 0; }
+  .hud-bottom .chat-open .ui-icon { width: 14px; height: 14px; }
+  .hud-bottom .chat-panel:has(.chat-editor[hidden]) .chat-notices { flex-wrap: nowrap; }
+  .hud-bottom .chat-panel:has(.chat-editor[hidden]) .chat-unread { min-width: 36px; }
+  .hud-bottom .chat-panel:has(.chat-editor[hidden]) .chat-notices button {
+    padding: 0 1px; font-size: 9px; line-height: 10px; text-wrap: wrap; overflow-wrap: anywhere;
+  }
+  .hud-bottom .chat-panel:has(.chat-editor[hidden]) .chat-notices button::before { inset-block: 0; }
+  .hud-status { position: absolute; bottom: calc(var(--upper) + 48px); right: var(--right-lane); padding: 2px; font-size: 9px; gap: 3px; }
+  .hud-dock :is(.hud-firearm, .mage-cast) {
+    right: calc(var(--tools) + 4px); left: auto; bottom: var(--upper); transform: none;
+    width: min(244px, 100% - var(--tools) - 120px); height: 46px; padding: 0 2px; gap: 2px;
+  }
+  .hud-ammunition { width: auto; flex: 1; min-width: 0; min-height: 0; }
+  .hud-reload-button { min-height: 44px; min-width: 44px; }
+  .hud-ammo-counters { gap: 3px; }
+  .hud-ammo { font-size: 12px; }
+  .mage-cast-text { padding: 0 3px; font-size: 11px; }
+  .mage-cast button { padding: 2px; min-width: 36px; }
+  @container hud-bottom (width >= 804px) {
+    /* 够宽时把入口移到底行两侧，中央上方留给读条或弹匣。 */
+    .hud-actions.action-utilities { bottom: 0; }
+    .hud-bottom .chat-panel:has(.chat-editor[hidden]) { bottom: 0; width: 112px; }
+    .hud-bottom .chat-panel:has(.chat-editor[hidden]) .chat-log { width: min(180px, (var(--middle) - 260px) / 2); }
+    .hud-dock :is(.hud-firearm, .mage-cast) { right: calc(50% - 122px); }
+    .hud-bottom .chat-panel .chat-open { min-height: var(--slot); }
+    .hud-dock:has(.hud-firearm:not([hidden]), .mage-cast:not([hidden])) .touch-extras.open { bottom: calc(var(--upper) + 50px); }
+  }
+  @container hud-bottom (width < 704px) {
+    .hud-ammo-counters { flex-wrap: wrap; gap: 1px; }
+    .hud-ammo, .hud-spark-label, .hud-reload-hint { font-size: 10px; line-height: 12px; }
+    .hud-ammo { flex-basis: 100%; }
+    .hud-spark-label { margin-left: 0; }
+    .hud-reload-hint { overflow: hidden; text-overflow: ellipsis; }
+    .hud-charge-pips { gap: 1px; }
+    .hud-charge-pips span { width: 4px; height: 4px; }
+  }
+  @container hud-bottom (width < 540px) {
+    /* 翻页和功能键移到右侧动作区上方，给聊天未读、弹匣和读条留出完整的一行。 */
+    .hud-dock :is(.hud-firearm, .mage-cast) { right: 0; width: calc(100% - 116px); }
+    .hud-actions.action-utilities, .hud-dock .touch-page { position: absolute; bottom: calc(var(--right-lane) + 2px); }
+    .hud-actions.action-utilities { right: calc(0px - var(--right-lane)); }
+    .hud-dock .touch-page { right: calc(var(--tools) + 4px - var(--right-lane)); }
+    .action-utilities .touch-extras.open {
+      bottom: calc(-2px - var(--right-lane)); right: calc(var(--right-lane) + var(--middle) / 2); transform: translateX(50%);
+      padding-block: 0;
+    }
+    .hud-dock:has(.touch-extras.open) .action-slots { visibility: hidden; }
+  }
+  /* 操作条占用战斗区上沿，暂时让出精简记录，保留聊天入口及未读。 */
+  #hud:has(.world-interaction:not([hidden])) .chat-panel:has(.chat-editor[hidden]) .chat-log { max-height: 0; padding: 0; }
+  #hud:has(.world-interaction:not([hidden])) .hud-status { display: none; }
+  /* 左侧队伍 112px，右侧动作键最多 124px，两边各留 8px。 */
+  #hud .world-interaction, #hud:has(.unit-target:not([hidden])) .world-interaction {
+    --interaction-width: clamp(180px, 100vw - var(--hud-left) - var(--hud-right) - 252px, 248px);
+    --interaction-floor: calc(var(--hud-bottom) + var(--dock-height, 103px) + 8px);
+    right: calc(var(--hud-right) + 132px);
+  }
+}

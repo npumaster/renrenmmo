@@ -10,7 +10,7 @@ export async function setupHud(chromiumPath: string) {
   const { build } = await import('vite');
   const output = await build({
     root: fileURLToPath(new URL('..', import.meta.url)), configFile: false, publicDir: false, logLevel: 'error',
-    build: { write: false, lib: { entry: 'src/hud.ts', formats: ['iife'], name: 'HudUI' } },
+    build: { write: false, lib: { entry: 'test/hudBrowser.ts', formats: ['iife'], name: 'HudUI' } },
   });
   const bundle = Array.isArray(output) ? output[0] : output;
   if (!('output' in bundle)) throw Error('未生成角色状态栏');
