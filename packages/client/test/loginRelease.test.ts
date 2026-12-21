@@ -78,12 +78,68 @@ it('待发布不借用旧时间，缺失或错误的摘要和日期在构建时�
 });
 
 const chromiumPath = process.env.MMO_AUTH_TEST_CHROMIUM;
-it.skipIf(!chromiumPath)('仅手机竖屏将三版摘要放在登录框下方，短屏可滚动阅读，创建角色时隐藏说明', async () => {
+const overlay = html.slice(html.indexOf('<div id="overlay">'), html.indexOf('<script type="module"'));
+it.skipIf(!chromiumPath)('横屏可用高度变小、文字放大时，登录和注册仍能直接提交，展开指南可以滚动', async () => {
+  const { chromium } = createRequire(new URL('../../../tools/models/package.json', import.meta.url))('playwright-core');
+  const browser = await chromium.launch({ executablePath: chromiumPath, args: ['--no-sandbox'] });
+  try {
+    const page = await browser.newPage({ isMobile: true, hasTouch: true, reducedMotion: 'reduce' });
+    const cdp = await page.context().newCDPSession(page);
+    await page.setContent('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">' + overlay);
+    await page.addStyleTag({ content: clientStyles() });
+    await page.evaluate(() => {
+      document.querySelector('#overlay-message')!.textContent = '';
+      document.querySelector<HTMLElement>('#login-sound')!.hidden = false;
+      document.querySelector('#password-hint')!.textContent = '6–72 位，请妥善保管你的密码。';
+      document.querySelector('#primary-button')!.textContent = '登录游戏';
+    });
+    for (const [width, height, zoom, left = 0, right = 0, bottom = 0] of [
+      [978,465,100], [856,407,100], [790,376,100], [761,362,100], [761,362,130],
+      [761,362,130,42,0,21], [600,320,130,44,44,21], [568,320,130,0,44,21],
+      [520,320,130,44,44,21], [519,320,130,44,0,21], [480,300,130], [540,300,100],
+      [768,540,130,0,0,20], [1024,600,130],
+    ]) {
+      await page.setViewportSize({ width, height });
+      await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { left, right, bottom, top: 0 } });
+      const errors = await page.evaluate(async ({ zoom, left, right, bottom }: {
+        zoom: number; left: number; right: number; bottom: number;
+      }) => {
+        const el = (selector: string) => document.querySelector<HTMLElement>(selector)!;
+        const root = el('#overlay');
+        document.documentElement.style.setProperty('-webkit-text-size-adjust', zoom + '%');
+        const errors: string[] = [];
+        for (const register of [false, true]) {
+          el('#confirm-password-field').hidden = el('#password-hint').hidden = !register;
+          el('#primary-button').textContent = register ? '创建账号' : '登录游戏';
+          await document.fonts.ready;
+          if (root.scrollWidth > root.clientWidth || root.scrollTop) errors.push('首屏溢出');
+          if (el('.auth-release-list').clientHeight < 56) errors.push('版本说明不可读');
+          for (const control of root.querySelectorAll<HTMLElement>('#login-sound, #auth-modes button, #login-fields input, .auth-reveal, #primary-button')) {
+            if (!register && control.closest('#confirm-password-field')) continue;
+            const r = control.getBoundingClientRect();
+            if (r.left < left || r.top < 0 || r.right > innerWidth - right || r.bottom > innerHeight - bottom ||
+                r.height < 42 || !control.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)))
+              errors.push((register ? '注册' : '登录') + (control.id || control.textContent));
+          }
+          if (register && el('[for=confirm-password-input]').offsetHeight > el('[for=password-input]').offsetHeight)
+            errors.push('标签被挤成两行');
+        }
+        return errors;
+      }, { zoom, left, right, bottom });
+      expect(errors, `${width}×${height} ${zoom}% 安全区 ${left}/${right}/${bottom}`).toEqual([]);
+    }
+    await page.setViewportSize({ width: 568, height: 320 });
+    await page.locator('#controls-guide summary').click();
+    await page.locator('#controls-guide dd').last().scrollIntoViewIfNeeded();
+    expect(await page.locator('#overlay').evaluate((node: HTMLElement) => node.scrollTop)).toBeGreaterThan(0);
+  } finally { await browser.close(); }
+}, 20_000);
+
+it.skipIf(!chromiumPath)('手机竖屏和极窄横屏将三版摘要放在登录框下方，短屏可滚动阅读，创建角色时隐藏说明', async () => {
   const { chromium } = createRequire(new URL('../../../tools/models/package.json', import.meta.url))('playwright-core');
   const browser = await chromium.launch({ executablePath: chromiumPath, args: ['--no-sandbox'] });
   try {
     const css = clientStyles();
-    const overlay = html.slice(html.indexOf('<div id="overlay">'), html.indexOf('<script type="module"'));
     for (const [width, height, mobile, position] of [
       [1366, 768, false, 'left'], [390, 844, false, 'above'], [768, 1024, true, 'left'],
       [320, 568, true, 'below'], [375, 667, true, 'below'], [360, 740, true, 'below'],

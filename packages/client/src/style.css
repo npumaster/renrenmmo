@@ -3235,7 +3235,8 @@ button.chat-name { text-decoration: underline; text-decoration-color: #fae2b878;
 @media (max-width: 760px) {
   .auth-release-list { max-height: max(184px, 100dvh - 520px); }
 }
-@media (max-width: 760px) and (max-height: 735px), (orientation: landscape) and (max-height: 520px) {
+@media (max-width: 760px) and (max-height: 735px), (orientation: landscape) and (max-height: 520px),
+       (pointer: coarse) and (orientation: landscape) and (max-width: 1059px) and (max-height: 700px) {
   #overlay:not(.creating) .auth-brand {
     grid-template: 'emblem chapter' auto 'emblem title' auto 'release release' auto / auto minmax(0, 1fr);
     gap: 2px 12px;
@@ -3245,16 +3246,6 @@ button.chat-name { text-decoration: underline; text-decoration-color: #fae2b878;
   #overlay:not(.creating) .auth-brand h1 { grid-area: title; font-size: 30px; }
   #overlay:not(.creating) :is(.auth-ornament, .auth-genre, .auth-story) { display: none; }
   .auth-release { grid-area: release; }
-}
-@media (orientation: landscape) and (max-height: 520px) and (min-width: 568px) {
-  .auth-release-list { max-height: max(96px, 100dvh - 242px); }
-  .auth-download { margin-top: 4px; padding-block: 5px; }
-}
-@media (orientation: landscape) and (max-height: 520px) and (min-width: 568px) and (max-width: 760px) {
-  #overlay:not(.creating) .login-shell { width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 16px; }
-  #overlay:not(.creating) .auth-brand { column-gap: 8px; }
-  #overlay:not(.creating) .auth-emblem { width: 36px; height: 36px; }
-  #overlay:not(.creating) #login-sound { right: calc(50% + 8px); }
 }
 @media (max-height: 350px), (max-width: 760px) and (min-height: 521px) and (max-height: 685px) {
   #overlay:not(.creating) { padding-top: max(10px, env(safe-area-inset-top)); }
@@ -3290,6 +3281,88 @@ button.chat-name { text-decoration: underline; text-decoration-color: #fae2b878;
 @media (pointer: coarse) and (orientation: portrait) and (max-width: 760px) and (min-height: 736px) {
   /* 给版本摘要和下载卡片留出空间，表单的输入框和按钮仍保持原高度。 */
   #overlay:not(.creating) #auth-form { padding-block: 12px; gap: 8px; }
+}
+/* 横屏 WebView 的可用高度可能远小于屏幕短边。音量键与标题共用左栏，安全区左右不对称时也不会盖住表单。 */
+@media (orientation: landscape) and (max-height: 520px) and (min-width: 520px),
+       (pointer: coarse) and (orientation: landscape) and (min-width: 520px) and (max-width: 1059px) and (max-height: 700px) {
+  #overlay:not(.creating) {
+    padding: var(--login-top) max(12px, env(safe-area-inset-right))
+      var(--login-bottom) max(12px, env(safe-area-inset-left));
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 390px));
+    gap: 4px clamp(12px, 3vw, 28px);
+    align-items: start;
+    align-content: safe center;
+    justify-content: center;
+  }
+  #overlay:not(.creating) .login-shell { display: contents; }
+  #overlay:not(.creating) #login-sound { position: static; grid-area: 1 / 1; justify-self: end; }
+  #overlay:not(.creating) .auth-brand {
+    grid-area: 1 / 1;
+    grid-template: 'emblem chapter .' auto 'emblem title .' auto 'release release release' 1fr
+      'download download download' auto / auto minmax(0, 1fr) 42px;
+    gap: 3px 8px;
+    min-height: clamp(270px, var(--login-room) - 48px, 390px);
+  }
+  #overlay:not(.creating) .auth-emblem { width: 36px; height: 36px; }
+  #overlay:not(.creating) .auth-brand h1 { font-size: clamp(22px, 4.2vw, 30px); }
+  /* 标题和下载卡片折行时，仍给版本列表留出能滚动阅读的高度。 */
+  .auth-release { display: grid; grid-template-rows: auto 1fr; margin-top: 2px; }
+  .auth-release-list { contain: size; min-height: 60px; max-height: none; }
+  .auth-download { grid-area: download; padding: 5px 8px; gap: 0 8px; }
+  .auth-download strong { font-size: 15px; }
+  #overlay:not(.creating) #auth-form { grid-area: 1 / 2; }
+}
+@media (orientation: landscape) and (min-width: 520px) and (max-width: 620px) and (max-height: 520px) {
+  .auth-chapter { letter-spacing: 0; }
+  .auth-download strong { font-size: 13px; }
+  .auth-download { font-size: 12px; padding-inline: 4px; gap: 0 4px; }
+}
+/* 极窄横屏先显示表单，说明和下载仍可向下滚动查看。 */
+@media (pointer: coarse) and (orientation: landscape) and (max-width: 519px) {
+  #overlay:not(.creating) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 42px;
+    align-content: start;
+    gap: 8px;
+    padding-block: var(--login-top) var(--login-bottom);
+  }
+  #overlay:not(.creating) .login-shell { display: contents; }
+  #overlay:not(.creating) #auth-form { grid-area: 1 / 1; }
+  #overlay:not(.creating) #login-sound { position: static; grid-area: 1 / 2; }
+  #overlay:not(.creating) .auth-brand { grid-column: 1 / -1; }
+}
+/* 把字段名放在输入框旁边，保留完整触摸高度。报错和展开的操作指南随外层滚动。 */
+@media (orientation: landscape) and (max-height: 520px),
+       (pointer: coarse) and (orientation: landscape) and (max-height: 700px) {
+  #overlay:not(.creating) {
+    --login-top: max(10px, env(safe-area-inset-top));
+    --login-bottom: max(10px, env(safe-area-inset-bottom));
+    --login-room: calc(100dvh - var(--login-top) - var(--login-bottom));
+  }
+  #overlay:not(.creating) .login-shell { align-items: start; }
+  #overlay:not(.creating) #auth-form {
+    --login-gap: clamp(4px, var(--login-room) * .05 - 11px, 12px);
+    gap: var(--login-gap);
+    padding: calc(2 * var(--login-gap)) clamp(8px, 2vw, 18px);
+  }
+  /* 注册多一行确认密码，密码提示在大字号下也可能换行。先收紧间距，保留输入框和按钮高度。 */
+  #overlay:not(.creating) #auth-form:has(#confirm-password-field:not([hidden])) {
+    --login-gap: clamp(2px, var(--login-room) * .1 - 28px, 12px);
+  }
+  #auth-modes { padding-block: min(3px, var(--login-gap) / 2); }
+  #auth-form:has(#auth-modes:not([hidden])) #auth-heading { display: none; }
+  #overlay:not(.creating) #login-fields {
+    grid-template-columns: max-content minmax(0, 1fr);
+    align-items: center;
+    gap: var(--login-gap) 6px;
+  }
+  #login-fields .auth-field { display: contents; font-size: 12px; }
+  #login-fields p { grid-column: 1 / -1; line-height: 1.25; }
+  #login-fields input { padding: 5px 8px; }
+  #login-fields .auth-password input { padding-right: 52px; }
+  #login-fields .auth-reveal { min-width: 48px; padding: 0 4px; }
+  #overlay:not(.creating) #controls-guide summary { padding-block: 8px; }
 }
 @media (prefers-reduced-motion: reduce) {
   #overlay:not(.creating) .login-shell, #auth-form[aria-busy='true'] #primary-button::before { animation: none; }
@@ -4601,8 +4674,20 @@ button.chat-name { text-decoration: underline; text-decoration-color: #fae2b878;
 .touch-stick, .touch-actions, .touch-page, .touch-more { display: none; }
 .touch-extras { display: contents; }
 
+/* 固定格子用 HUD 档位控制字号，避免浏览器再次放大后截断四字技能名。 */
+@media (pointer: coarse) {
+  .touch-actions, .hud-dock {
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+  }
+}
+
 @media (pointer: coarse) and (orientation: landscape) and (max-height: 520px) {
-  /* 在安全区内按真实触摸像素排版，格子随 HUD 缩放，不再整体缩放摇杆和动作键。 */
+  /* 按安全区内实际可用的短边和 HUD 偏好缩放，分别保留各控件的最小触摸尺寸。 */
+  #hud {
+    --touch-room: calc(100dvh - var(--hud-top) - var(--hud-bottom));
+    --map-size: clamp(86px, var(--touch-room) * .27, 101px);
+  }
   .hud-units { max-width: calc((100vw - var(--hud-left) - var(--hud-right) - 8px) / var(--hud-scale) - var(--map-size)); }
   .hud-units .unit-frame { min-width: 0; }
   .target-faction { font-size: 10px; overflow: hidden; text-overflow: ellipsis; }
@@ -4614,13 +4699,13 @@ button.chat-name { text-decoration: underline; text-decoration-color: #fae2b878;
     transform: none;
   }
   .hud-bottom > * {
-    --stick: 116px;
-    --small: 48px;
-    --primary: 68px;
+    --stick: clamp(96px, var(--touch-room) * .30 * var(--hud-scale), 116px);
+    --small: clamp(44px, var(--touch-room) * .13 * var(--hud-scale), 48px);
+    --primary: clamp(60px, var(--touch-room) * .18 * var(--hud-scale), 68px);
     --left-lane: calc(var(--stick) + 8px);
     --right-lane: calc(var(--small) + var(--primary) + 16px);
     --middle: calc(100cqw - var(--left-lane) - var(--right-lane));
-    --slot: clamp(44px, 44px * var(--hud-scale), 51px);
+    --slot: clamp(40px, min(44px, var(--touch-room) * .12) * var(--hud-scale), 51px);
     --tool: 42px;
     --tools: calc(2 * var(--tool) + 4px);
     --upper: calc(var(--slot) + 6px);
@@ -4630,7 +4715,7 @@ button.chat-name { text-decoration: underline; text-decoration-color: #fae2b878;
       --stick: 96px;
       --small: 44px;
       --primary: 60px;
-      --slot: clamp(40px, 44px * var(--hud-scale), 44px);
+      --slot: clamp(40px, min(44px, var(--touch-room) * .12) * var(--hud-scale), 44px);
       --tool: 36px;
     }
   }

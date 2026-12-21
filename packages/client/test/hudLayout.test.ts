@@ -248,7 +248,7 @@ describe.skipIf(!chromiumPath)('快捷栏与聊天布局', () => {
       } finally { await page.close(); }
     }, 20_000);
 
-  it.each([[1366,768,false],[390,844,true],[844,390,true]] as const)(
+  it.each([[1366,768,false],[390,844,true],[844,390,true],[761,362,true]] as const)(
     '缩放时日志不能盖住时段牌，%i×%i 的牌面与下沿都能点中', async (width,height,mobile) => {
       const { page, handle } = await open(mobile);
       await page.setViewportSize({ width, height });
@@ -285,6 +285,8 @@ describe.skipIf(!chromiumPath)('快捷栏与聊天布局', () => {
     const { page, handle } = await open(true);
     for (const [width, height] of [[320, 568], [360, 800], [375, 812], [390, 844], [768, 540]]) {
       await page.setViewportSize({ width, height });
+      await page.evaluate((zoom: string) => document.documentElement.style.setProperty('-webkit-text-size-adjust', zoom),
+        width === 390 ? '130%' : '100%');
       for (const hudScale of [85, 100, 115] as const) {
         const result = await handle.evaluate((hud: Hud, settings: GameSettings) => {
           hud.setSettings(settings);
@@ -315,12 +317,39 @@ describe.skipIf(!chromiumPath)('快捷栏与聊天布局', () => {
     await page.close();
   }, 20_000);
 
+  it('同宽横屏的摇杆、普攻、技能格和小地图随可用高度与 HUD 档位调整', async () => {
+    const { page, handle } = await open(true);
+    try {
+      await handle.evaluate((hud: Hud) => hud.setHp(97, 100));
+      const sizes = async (height: number, hudScale: GameSettings['hudScale'], bottom = 11) => {
+        await page.setViewportSize({ width: 761, height });
+        return handle.evaluate(async (hud: Hud, { settings, bottom }: { settings: GameSettings; bottom: number }) => {
+          hud.setSettings(settings);
+          document.querySelector<HTMLElement>('#hud')!.style.setProperty('--hud-bottom', bottom + 'px');
+          await new Promise(requestAnimationFrame);
+          return ['.touch-stick', '.touch-attack', '.action-slots .action-slot', '.minimap']
+            .map(selector => document.querySelector(selector)!.getBoundingClientRect().width);
+        }, { settings: { ...DEFAULT_SETTINGS, hudScale }, bottom });
+      };
+      const large = await sizes(465, 100), compact = await sizes(362, 100), inset = await sizes(362, 100, 32);
+      const small = await sizes(362, 85), enlarged = await sizes(362, 115);
+      for (let i = 0; i < compact.length; i++) {
+        expect(large[i]).toBeGreaterThan(compact[i]);
+        expect(inset[i]).toBeLessThan(compact[i]);
+        expect(small[i]).toBeLessThan(compact[i]);
+        expect(enlarged[i]).toBeGreaterThan(compact[i]);
+      }
+    } finally { await page.close(); }
+  });
+
   it('手机横屏分两页，真实字库与安全区内每个按钮都能独立点击', async () => {
     const { page, handle } = await open(true);
     try {
       for (const [width, height, inset] of [[568,320,0], [600,320,0], [568,320,44], [667,375,0],
-        [844,390,47], [844,390,0], [932,430,59]]) {
+        [761,362,0], [761,362,42], [790,376,0], [844,390,47], [844,390,0], [932,430,59]]) {
         await page.setViewportSize({ width, height });
+        await page.evaluate((zoom: string) => document.documentElement.style.setProperty('-webkit-text-size-adjust', zoom),
+          width === 761 ? '130%' : '100%');
         for (const hudScale of [85, 100, 115] as const) {
           const errors = await handle.evaluate(async (hud: Hud, { inset, settings }: { inset: number; settings: GameSettings }) => {
             const el = (s: string) => document.querySelector<HTMLElement>(s)!;
