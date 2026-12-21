@@ -6,7 +6,7 @@ import type { MageCast, MageSpell } from '@mmo/shared';
 import * as THREE from 'three';
 import cues from './assets/audio/cues.json';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
+import { WorldLabel } from './worldLabels';
 import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
 import {
   MONSTERS, MINING_MS, MOVE_SPEED, appearanceSeed, sameAppearance, skinToneFor, SKIN_TONES, PISTOL_RELOAD_MS,
@@ -388,7 +388,7 @@ export class EntityView {
   /** 角色的身高，点选和飘字用它确定位置。 */
   height = FALLBACK_HEIGHT;
   get headY(): number { return this.root.position.y + this.height; }
-  private readonly label: CSS2DObject;
+  private readonly label: WorldLabel;
   private readonly labelName: Text;
   private militaryLabel?: HTMLSpanElement;
   private readonly baseName: string;
@@ -616,7 +616,7 @@ export class EntityView {
     this.hpFill.className = 'hp-fill';
     bar.appendChild(this.hpFill);
     element.append(nameText, bar);
-    this.label = new CSS2DObject(element);
+    this.label = new WorldLabel(element);
     // 标签大小按屏幕像素计算，从底边向上排，拉远镜头时血条才不会盖住头部。
     this.label.center.set(0.5, 1);
     // 投影用这一帧的镜头和角色矩阵，气泡贴近屏幕边缘时仍能指回角色。

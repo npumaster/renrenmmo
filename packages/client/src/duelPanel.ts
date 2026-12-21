@@ -78,7 +78,10 @@ export class DuelPanel {
     if (this.errorUntil && performance.now() >= this.errorUntil) { this.feedback.hidden = true; this.errorUntil = 0; }
     const state = this.state;
     if (!state || state.phase === 'ended') {
-      if (this.resultUntil && performance.now() >= this.resultUntil) this.element.hidden = true;
+      if (this.resultUntil && performance.now() >= this.resultUntil) {
+        this.resultUntil = 0;
+        this.element.hidden = true;
+      }
       return;
     }
     const seconds = Math.max(0, Math.ceil((state.until - now) / 1000));

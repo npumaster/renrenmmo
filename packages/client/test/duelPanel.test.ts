@@ -20,6 +20,23 @@ function setup() {
 
 afterEach(() => vi.restoreAllMocks());
 
+it('单挑结果到期后只隐藏一次，下一次错误仍能正常显示和到期', () => {
+  let now = 1000;
+  vi.spyOn(performance, 'now').mockImplementation(() => now);
+  const { panel, element } = setup();
+  const write = vi.fn();
+  Object.defineProperty(element, 'hidden', { set: write });
+  panel.receive({ ...identity, phase: 'ended', reason: 'defeated', result: 'win' });
+  now = 7100;
+  panel.frame(now);
+  panel.frame(now + 1);
+  panel.error('邀请已经失效。');
+  now = 13200;
+  panel.frame(now);
+  panel.frame(now + 1);
+  expect(write.mock.calls).toEqual([[false], [true], [false], [true]]);
+});
+
 it('撤销与同意同时发生时，迟到的错误不能覆盖已开始的单挑状态或认输入口', () => {
   let now = 1000; vi.spyOn(performance, 'now').mockImplementation(() => now);
   const s = setup();

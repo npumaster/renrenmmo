@@ -974,7 +974,8 @@ export class Hud {
   setBossStatus(text: string | null, title = '', alive = false, enraged = false): void {
     if (this.bossName.textContent !== title) this.bossName.textContent = title;
     if (this.bossText.textContent !== (text ?? '')) this.bossText.textContent = text ?? '';
-    this.boss.hidden = !text;
+    const hidden = !text;
+    if (this.boss.hidden !== hidden) this.boss.hidden = hidden;
     this.boss.classList.toggle('alive', alive);
     this.boss.classList.toggle('enraged', enraged);
   }

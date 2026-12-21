@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
+import { WorldLabel } from './worldLabels';
 import { CLIENT_QUEST_INTERACTION_RANGE, CLIENT_WAREHOUSE_RANGE, RELIC, mentorPosition, patrolSites, warehousePosition } from '@mmo/shared';
 import type { Faction, GameMap, Pathfinder, Point, RelicRequest, RelicStatus, ServerMsg, VillageMessage } from '@mmo/shared';
 import type { Hud } from './hud';
@@ -69,7 +69,7 @@ export class RelicView {
       if (this.crates.has(at.id)) continue;
       const root = new THREE.Group(); root.position.set(at.x, 0, at.z); this.scene.add(root);
       const sign = document.createElement('span'); sign.className = 'landmark-sign'; sign.textContent = at.id === 'depot' ? '北二桥物资箱' : '封印物资';
-      const label = new CSS2DObject(sign); label.position.y = 1.1; root.add(label);
+      const label = new WorldLabel(sign); label.position.y = 1.1; root.add(label);
       this.crates.set(at.id, { ...at, id: this.nextId--, root, cargo: at.id === 'depot' ? undefined : at.id });
     }
     this.nextDraw = 0;

@@ -39,6 +39,10 @@ it.skipIf(!chromiumPath)('誓约护盾只显示剩余值，混穿和换档后及
     const result = await page.evaluate(() => {
       const panel = new SetUI.SetStatusPanel();
       document.body.append(panel.element);
+      const observer = new MutationObserver(() => {});
+      observer.observe(panel.element, { attributeFilter: ['hidden'] });
+      for (let frame = 0; frame < 10; frame++) panel.update(performance.now(), frame);
+      const idleChanges = observer.takeRecords().length;
       const row = () => [...panel.element.children].map(el => el.textContent).filter(Boolean);
       panel.flash('oathShield', 9);
       panel.setState({ effects: [], shield: 7 });
@@ -53,13 +57,18 @@ it.skipIf(!chromiumPath)('誓约护盾只显示剩余值，混穿和换档后及
       }
       const changed = row();
       panel.update(performance.now(), 6100);
-      return { shield, mixed, changed, hidden: panel.element.hidden };
+      panel.update(performance.now(), 6200);
+      const visibilityChanges = observer.takeRecords().length;
+      observer.disconnect();
+      return { shield, mixed, changed, hidden: panel.element.hidden, idleChanges, visibilityChanges };
     });
     expect(result).toEqual({
       shield: ['誓约护盾 7'],
       mixed: ['尉官破军', '誓约护盾 3', '不屈誓约 2s'],
       changed: ['大元帅·战神', '龙血觉醒 6s'],
       hidden: true,
+      idleChanges: 0,
+      visibilityChanges: 2,
     });
   } finally { await browser.close(); }
 }, 20_000);

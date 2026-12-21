@@ -79,6 +79,8 @@ export class SetStatusPanel {
       this.flashRow.textContent = '';
       this.flashRow.dataset.effect = '';
     }
-    this.element.hidden = !this.name.textContent && !this.shield.textContent && !this.effects.childElementCount && !this.flashRow.textContent;
+    // 重复写入 hidden 也会触发队伍和冒险日志的布局观察器。
+    const hidden = !this.name.textContent && !this.shield.textContent && !this.effects.childElementCount && !this.flashRow.textContent;
+    if (this.element.hidden !== hidden) this.element.hidden = hidden;
   }
 }

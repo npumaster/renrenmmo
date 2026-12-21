@@ -21,6 +21,28 @@ describe.skipIf(!chromiumPath)('快捷栏与聊天布局', () => {
     return view;
   }
 
+  it('首领栏连续收到相同显隐状态时不重复触发布局，倒计时仍能更新', async () => {
+    const { page, handle } = await open(false);
+    try {
+      const result = await handle.evaluate((hud: Hud) => {
+        const boss = document.querySelector<HTMLElement>('.boss-status')!;
+        const observer = new MutationObserver(() => {});
+        observer.observe(boss, { attributeFilter: ['hidden'] });
+        for (let i = 0; i < 12; i++) hud.setBossStatus(null);
+        const idle = observer.takeRecords().length;
+        hud.setBossStatus('南三桥', '距狂暴 1:10', true);
+        hud.setBossStatus('南三桥', '距狂暴 1:09', true);
+        const updated = !boss.hidden && boss.textContent?.includes('1:09');
+        hud.setBossStatus(null);
+        hud.setBossStatus(null);
+        const changes = observer.takeRecords().length;
+        observer.disconnect();
+        return { idle, changes, updated, hidden: boss.hidden };
+      });
+      expect(result).toEqual({ idle: 0, changes: 2, updated: true, hidden: true });
+    } finally { await page.close(); }
+  });
+
   it.each([[1366, 768, false], [390, 844, true], [844, 390, true], [320, 568, true]] as const)(
     '四职业武器格只显示名称和攻击力，换武器、换弹与星火变化不挤动快捷格，%i×%i', async (width, height, mobile) => {
       const { page, handle } = await open(mobile);

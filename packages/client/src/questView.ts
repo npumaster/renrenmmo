@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
+import { WorldLabel } from './worldLabels';
 import {
   ANCIENT_DRAGON, BOUNTY_OFFICER_NAME, bountyOfficerPosition, CLIENT_QUEST_INTERACTION_RANGE, CLIENT_WEEKLY_RANGE,
   contractBoardPosition, ELITE_MONSTER_COUNT, ITEMS, MAX_ACTIVE_CONTRACTS, mentorPosition, MONSTERS, patrolSites, SITE_NAMES,
@@ -171,7 +171,7 @@ export class QuestView {
     const labelElement = document.createElement('span');
     labelElement.className = 'landmark-sign quest-landmark';
     labelElement.textContent = '冒险者告示牌';
-    const label = new CSS2DObject(labelElement);
+    const label = new WorldLabel(labelElement);
     label.position.y = 2.2;
     this.board.add(label);
     this.group.add(this.board);
@@ -189,7 +189,7 @@ export class QuestView {
       const root = new THREE.Group(); root.position.set(site.x, 0, site.z); root.visible = false;
       const clue = storyClue(site.clue === 'patrol' ? 0 : 1)!;
       const label2 = document.createElement('span'); label2.className = 'landmark-sign story-landmark'; label2.textContent = clue.name;
-      const text = new CSS2DObject(label2); text.position.y = 1.1; root.add(text);
+      const text = new WorldLabel(label2); text.position.y = 1.1; root.add(text);
       this.group.add(root);
       this.landmarks.push({ ...site, site, pickId: -22 - this.landmarks.length, kind: 'clue', mesh: root });
       const load = async (item: typeof clue.model, height: number, dx = 0) => {
@@ -643,10 +643,10 @@ export class QuestView {
     this.hud.quest.replaceChildren();
     this.mentor.dispose();
     this.officer.dispose();
-    this.group.traverse(child => { if (child instanceof CSS2DObject) child.element.remove(); });
+    this.group.traverse(child => { if (child instanceof WorldLabel) child.element.remove(); });
     this.group.removeFromParent();
     this.board.traverse((child) => {
-      if (child instanceof CSS2DObject) child.element.remove();
+      if (child instanceof WorldLabel) child.element.remove();
       if (child instanceof THREE.Mesh) {
         child.geometry.dispose();
         const materials = Array.isArray(child.material) ? child.material : [child.material];

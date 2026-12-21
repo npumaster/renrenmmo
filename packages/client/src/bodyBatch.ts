@@ -2,6 +2,7 @@ import { BufferAttribute, BufferGeometry, type MeshStandardMaterial, type Object
 import { bodyIndices, bodyKey, type BodyJob, type BodySource } from './bodyIndices';
 import { BASE_BODY_LAYERS, COVERED_LAYERS } from './equipmentModels';
 import { skinSeams } from './skinSeams';
+import { skipBareBones } from './skinnedEquipment';
 
 type Part = SkinnedMesh<BufferGeometry, MeshStandardMaterial>;
 interface Batch { geometry: BufferGeometry; users: number }
@@ -134,6 +135,7 @@ export function bindPlayerBody(root: Object3D, remote: boolean) {
     if (!mesh.skeleton.boneTexture && sameBones(skin, mesh)) mesh.skeleton = skin.skeleton;
   }
   for (const mesh of parts) if (mesh !== skin) mesh.visible = false;
+  const restoreBones = remote ? skipBareBones(root) : undefined;
   let key: string | undefined;
   return {
     update(hidden: ReadonlySet<string>) {
@@ -144,6 +146,7 @@ export function bindPlayerBody(root: Object3D, remote: boolean) {
       key = next;
     },
     dispose() {
+      restoreBones?.();
       if (key !== undefined) cache.release(key);
       key = undefined;
       skin.geometry = original;

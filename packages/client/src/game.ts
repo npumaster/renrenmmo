@@ -210,6 +210,7 @@ function isTextInput(target: EventTarget | null): boolean {
 export class Game {
   private readonly duelSession = new DuelSession();
   private readonly renderer: THREE.WebGLRenderer;
+  private readonly viewport = new THREE.Vector2();
   private readonly portraits: CharacterPortraits;
   private readonly labels: CSS2DRenderer;
   private readonly world: WorldScene;
@@ -2794,6 +2795,7 @@ export class Game {
     const height = this.container.clientHeight || window.innerHeight;
     this.applyResolution();
     this.renderer.setSize(width, height);
+    this.viewport.set(width, height);
     this.labels.setSize(width, height);
     this.rig.resize(width / height);
     this.world.setViewScale(this.rig.viewScale);
@@ -2907,7 +2909,8 @@ export class Game {
     this.telegraphs.update(this.net.serverNow());
     this.updateBossStatus();
     this.rig.update(display.x, display.z, dt, this.local.inCombatMotion || display.preparing);
-    this.combatFeedback?.update(this.rig.camera, now, this.renderer.domElement.clientWidth, this.renderer.domElement.clientHeight);
+    // 投影偏移用画布的逻辑尺寸。写完 HUD 后再读取 DOM 宽高会让浏览器同步排版。
+    this.combatFeedback?.update(this.rig.camera, now, this.viewport.x, this.viewport.y);
     this.skillEffects.update(this.net.serverNow(), this.rig.camera, this.selfId, this.selectedId,
       now < this.attackerUntil ? this.attackerId : 0, this.quality.lowDetail);
     this.world.update(this.rig.camera, now / 1000, { x: display.x, z: display.z }, dt, this.interactions.sceneryBounds);

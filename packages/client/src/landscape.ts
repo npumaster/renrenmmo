@@ -3,7 +3,7 @@ import { treeGrowth } from './ecology';
 import meadowFlowers from './meadowFlowers.json';
 import { mountainGeometry } from './relief';
 import * as THREE from 'three';
-import { CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
+import { WorldLabel } from './worldLabels';
 import { Biome, mineDebris, mulberry32, Terrain, VEGETATION, villagePositions } from '@mmo/shared';
 import type { Bridge, Discovery, GameMap, Obstacle, Point, Village } from '@mmo/shared';
 import { FACTION_CRESTS } from './ui';
@@ -597,7 +597,7 @@ function addSigns(scenery: Scenery, group: THREE.Group, map: GameMap): void {
     const element = document.createElement('div');
     element.className = 'landmark-sign signpost-label';
     element.textContent = name;
-    const label = new CSS2DObject(element);
+    const label = new WorldLabel(element);
     label.position.set(x, 1.98, z);
     group.add(label);
   };

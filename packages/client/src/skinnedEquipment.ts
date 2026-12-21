@@ -39,3 +39,34 @@ export function disposeSkeletons(root: THREE.Object3D): void {
   root.traverse(child => { if (child instanceof THREE.SkinnedMesh) skeletons.add(child.skeleton); });
   for (const skeleton of skeletons) skeleton.dispose();
 }
+
+/** 纯骨骼分支没有物体可绘制。Three.js 仍逐帧更新隐藏骨骼的世界矩阵和蒙皮。 */
+export function skipBareBones(root: THREE.Object3D): () => void {
+  const skipped = new Set<THREE.Object3D>();
+  // 异步挂载物可能加到任意关节，只恢复通往这个关节的分支。
+  function reveal({ target }: { target: THREE.Object3D }): void {
+    for (let node: THREE.Object3D | null = target; node && skipped.delete(node); node = node.parent) {
+      node.visible = true;
+      node.removeEventListener('childadded', reveal);
+    }
+  }
+
+  function visit(node: THREE.Object3D): boolean {
+    let bare = node instanceof THREE.Bone && node.visible;
+    for (const child of node.children) if (!visit(child)) bare = false;
+    if (bare) {
+      skipped.add(node);
+      node.visible = false;
+      node.addEventListener('childadded', reveal);
+    }
+    return bare;
+  }
+  visit(root);
+  return () => {
+    for (const node of skipped) {
+      node.visible = true;
+      node.removeEventListener('childadded', reveal);
+    }
+    skipped.clear();
+  };
+}

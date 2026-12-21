@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { merchantPosition, warehousePosition, SAFE_ZONE_RADIUS, villagePositions, valleySky, VALLEY_NOON_MS } from '@mmo/shared';
 import type { GameMap, Point } from '@mmo/shared';
+import { GameScene } from './worldLabels';
 import { Footprints } from './footprints';
 import { createLandscape } from './landscape';
 import type { LandscapeTextures, TerrainLayerData } from './terrain';
@@ -17,7 +18,7 @@ const MERCHANT_RUG_RADIUS = 1.3;
 
 /** 3D 场景：地面、障碍物、安全区边界、商人的地毯、光照和雾。 */
 export class WorldScene {
-  readonly scene = new THREE.Scene();
+  readonly scene = new GameScene();
   readonly reflections: WorldReflections;
   readonly footprints: Footprints;
   private reduced = false;

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
+import { WorldLabel } from './worldLabels';
 import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
 import { ITEMS, MILITARY_STEEL_COLOR, MILITARY_STEEL_TINT } from '@mmo/shared';
 import type { DropInfo, EquipSlot, ItemId } from '@mmo/shared';
@@ -378,7 +378,7 @@ export class DropView {
   /** 物品顶端离地的高度，点选时用它确定范围。 */
   height: number;
   private readonly body = new THREE.Group();
-  private readonly label: CSS2DObject;
+  private readonly label: WorldLabel;
   private readonly labelGap: number;
   private readonly phase: number;
   private readonly text: string;
@@ -428,7 +428,7 @@ export class DropView {
     element.className = `drop-label ${info.item}`;
     element.dataset.quality = ITEMS[info.item].quality;
     element.textContent = this.text;
-    this.label = new CSS2DObject(element);
+    this.label = new WorldLabel(element);
     this.label.center.set(.5, 1);
     this.label.position.y = this.height + this.labelGap;
 

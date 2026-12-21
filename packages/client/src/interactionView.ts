@@ -11,7 +11,7 @@ import { clone as cloneSkeleton } from 'three/addons/utils/SkeletonUtils.js';
 import { buildPropBatches, disposePropBatch } from './propBatches';
 import type { Decoration } from './propBatches';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
+import { WorldLabel } from './worldLabels';
 import { HarvestFx } from './harvestFx';
 import { assembleVein, exposedSeam, seamPoint, silverOre, veinBed, veinGem, veinStyle } from './isleOre';
 import { bagTotals, CLIENT_WORK_STANCE_RANGE, MINES, riverBank, MINING_MS, CLIENT_INTERACTION_RANGE, INTERACTION_RANGE, CHESTS, ENHANCE_ERRORS, ITEMS, RUNE_ERRORS, canEquipClass, enhanceCost, prepareEnhance } from '@mmo/shared';
@@ -69,7 +69,7 @@ interface Target {
   object: WorldObject;
   pickId: number;
   root: THREE.Group;
-  marker: CSS2DObject;
+  marker: WorldLabel;
   mixer?: THREE.AnimationMixer;
   clips?: THREE.AnimationClip[];
   action?: THREE.AnimationAction;
@@ -206,7 +206,7 @@ export class InteractionView {
       const label = document.createElement('span');
       label.className = 'landmark-sign';
       label.textContent = object.name;
-      const marker = new CSS2DObject(label);
+      const marker = new WorldLabel(label);
       marker.position.y = 1.8;
       root.add(marker);
       const pickId = -100 - i;

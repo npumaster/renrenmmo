@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { describe, expect, it, vi } from 'vitest';
-import { disposeSkeletons, equipmentBindings } from '../src/skinnedEquipment';
+import { disposeSkeletons, equipmentBindings, skipBareBones } from '../src/skinnedEquipment';
 
 function fixture() {
   const target = new THREE.Group(), source = new THREE.Group();
@@ -21,6 +21,48 @@ function fixture() {
   const chest = part('Outfit_chest'), shoulders = part('Outfit_shoulders');
   return { target, source, bones, chest, shoulders };
 }
+
+describe('纯骨骼分支', () => {
+  it('不参与绘制遍历的关节仍参与蒙皮，挂上新物件后立即恢复整条路径', () => {
+    const model = new THREE.Group(), hand = new THREE.Bone(), finger = new THREE.Bone(), foot = new THREE.Bone();
+    model.add(hand, foot);
+    hand.add(finger);
+    const skeleton = new THREE.Skeleton([hand, finger, foot]);
+    const restore = skipBareBones(model);
+    const visible = () => {
+      const nodes: THREE.Object3D[] = [];
+      model.traverseVisible(node => nodes.push(node));
+      return nodes;
+    };
+    expect(visible()).toEqual([model]);
+    model.position.x = 1;
+    hand.position.y = 2;
+    finger.position.z = 3;
+    model.updateMatrixWorld();
+    skeleton.update();
+    expect([...skeleton.boneMatrices!.slice(28, 31)]).toEqual([1, 2, 3]);
+    const item = new THREE.Mesh();
+    finger.add(item);
+    expect(visible()).toEqual([model, hand, finger, item]);
+    expect(foot.visible).toBe(false);
+    restore();
+    expect(foot.visible).toBe(true);
+  });
+
+  it('已有挂件和原本就隐藏的分支不受影响，释放时解绑监听', () => {
+    const model = new THREE.Group(), a = new THREE.Bone(), b = new THREE.Bone(), c = new THREE.Bone();
+    model.add(a, b, c);
+    a.add(new THREE.Mesh());
+    b.visible = false;
+    const restore = skipBareBones(model);
+    expect([a.visible, b.visible, c.visible]).toEqual([true, false, false]);
+    restore();
+    expect([a.visible, b.visible, c.visible]).toEqual([true, false, true]);
+    c.visible = false;
+    c.add(new THREE.Mesh());
+    expect(c.visible).toBe(false);
+  });
+});
 
 describe('蒙皮装备完整性', () => {
   it('胸甲和肩甲所有子网格都映射到当前人物骨骼，保留原骨骼数字', () => {

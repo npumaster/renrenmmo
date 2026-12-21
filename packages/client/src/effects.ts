@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
+import { WorldLabel } from './worldLabels';
 import { ANCIENT_DRAGON } from '@mmo/shared';
 import type { BossCast } from '@mmo/shared';
 
@@ -41,7 +41,7 @@ export class TargetRing {
 }
 
 interface FloatingText {
-  object: CSS2DObject;
+  object: WorldLabel;
   age: number;
   baseY: number;
 }
@@ -57,7 +57,7 @@ export class FloatingTexts {
     const element = document.createElement('div');
     element.className = className;
     element.textContent = text;
-    const object = new CSS2DObject(element);
+    const object = new WorldLabel(element);
     // 稍微错开一点，连续几次命中的数字不会完全叠在一起。
     object.position.set(x + (Math.random() - 0.5) * 0.5, y, z);
     this.scene.add(object);
