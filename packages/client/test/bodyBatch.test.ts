@@ -1,12 +1,13 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { BufferGeometry, MeshStandardMaterial, Object3D, SkinnedMesh, Texture } from 'three';
+import { BufferGeometry, MeshStandardMaterial, Object3D, SkinnedMesh, Sphere, Texture, Vector3 } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clone } from 'three/addons/utils/SkeletonUtils.js';
 import { bindPlayerBody } from '../src/bodyBatch';
 import { bodyKey, prepareBodyIndices, type BodyJob } from '../src/bodyIndices';
 import { BASE_BODY_LAYERS, COVERED_LAYERS } from '../src/equipmentModels';
 import { skinSeams } from '../src/skinSeams';
+import { PLAYER_SHADOW_LAYER } from '../src/crowdShadows';
 
 type Part = SkinnedMesh<BufferGeometry, MeshStandardMaterial>;
 const covers = Object.values(COVERED_LAYERS);
@@ -36,6 +37,86 @@ function player(source: Object3D) {
 }
 
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+function shadowPlayer(source: Object3D) {
+  const body = player(source);
+  for (const mesh of body.meshes) {
+    mesh.castShadow = true;
+    mesh.boundingSphere = new Sphere(new Vector3(0, .9, 0), 2.2);
+  }
+  const eyes = body.meshes.find(mesh => mesh.name === 'Eyes')!;
+  const brows = body.meshes.find(mesh => mesh.name === 'Eyebrows')!;
+  const caster = () => body.skin.parent!.children.find(mesh => mesh.layers.isEnabled(PLAYER_SHADOW_LAYER)) as Part;
+  return { ...body, eyes, brows, caster };
+}
+
+describe('远端角色深度绘制', () => {
+  it.each(['male', 'female', 'male_regular', 'female_regular', 'male_teen', 'female_teen'])(
+    '%s 的眼眉与皮肤共用投影，换装后的索引、位置和蒙皮保持一致', async file => {
+      const { root, parts, skin, eyes, brows, caster } = shadowPlayer(await load(file));
+      const order = skin.parent!.children.map(mesh => mesh.id);
+      const batch = bindPlayerBody(root, true)!;
+      const visible = [brows, eyes, skin];
+      for (const part of parts) if (part !== skin) expect(part.parent).toBeNull();
+      for (let mask = 0; mask < 16; mask++) {
+        batch.update(new Set(covers.flatMap((names, slot) => mask & 1 << slot ? names : [])));
+        const shadow = caster();
+        expect(shadow.skeleton).toBe(skin.skeleton);
+        expect(shadow.castShadow).toBe(true);
+        expect(shadow.layers.isEnabled(0)).toBe(false);
+        expect(visible.every(m => m.visible && !m.castShadow)).toBe(true);
+        const merged = shadow.geometry, index = merged.index!.array;
+        let offset = 0, base = 0;
+        for (const mesh of visible) {
+          const g = mesh.geometry;
+          expect(g.index!.array.every((v, i) => index[offset + i] === v + base)).toBe(true);
+          if (!mask) for (const attr of ['position', 'skinIndex', 'skinWeight']) {
+            const a = g.attributes[attr], b = merged.attributes[attr];
+            let differences = 0;
+            for (let i = 0; i < a.count; i++) for (let c = 0; c < a.itemSize; c++)
+              if (a.getComponent(i, c) !== b.getComponent(base + i, c)) differences++;
+            expect(differences).toBe(0);
+          }
+          offset += g.index!.count;
+          base += g.attributes.position.count;
+        }
+        expect(index.length).toBe(offset);
+      }
+      batch.dispose();
+      expect(caster()).toBeUndefined();
+      expect(skin.parent!.children.map(mesh => mesh.id)).toEqual(order);
+      expect(visible.every(m => m.castShadow)).toBe(true);
+      expect(parts.every(m => m.parent === skin.parent && m.visible)).toBe(true);
+    });
+
+  it('仅共享几何体，最后一个使用者离场时释放；不合并透明、绑定不一致或裁剪范围不同的网格', async () => {
+    const source = await load();
+    const a = shadowPlayer(source), b = shadowPlayer(source);
+    const first = bindPlayerBody(a.root, true)!, second = bindPlayerBody(b.root, true)!;
+    first.update(new Set()); second.update(new Set());
+    expect(a.caster().skeleton).not.toBe(b.caster().skeleton);
+    expect(a.caster().geometry).toBe(b.caster().geometry);
+    const free = vi.spyOn(a.caster().geometry, 'dispose');
+    first.dispose();
+    expect(free).not.toHaveBeenCalled();
+    second.dispose();
+    expect(free).toHaveBeenCalledOnce();
+    for (const reason of ['binding', 'bounds', 'transparency']) {
+      const model = shadowPlayer(source);
+      if (reason === 'binding') model.eyes.bindMatrix.elements[13] += 1;
+      if (reason === 'bounds') model.eyes.boundingSphere!.radius += .1;
+      if (reason === 'transparency') {
+        model.eyes.material = model.eyes.material.clone();
+        model.eyes.material.transparent = true;
+      }
+      const batch = bindPlayerBody(model.root, true)!;
+      batch.update(new Set());
+      expect(model.caster()).toBeUndefined();
+      expect(model.eyes.castShadow && model.skin.castShadow).toBe(true);
+      batch.dispose();
+    }
+  });
+});
 
 describe('玩家身体合批', () => {
   it.each(['male', 'female', 'male_regular', 'female_regular', 'male_teen', 'female_teen'])(

@@ -3,6 +3,7 @@ import { merchantPosition, warehousePosition, SAFE_ZONE_RADIUS, villagePositions
 import type { GameMap, Point } from '@mmo/shared';
 import { GameScene } from './worldLabels';
 import { Footprints } from './footprints';
+import { CrowdShadows, PLAYER_SHADOW_LAYER } from './crowdShadows';
 import { createLandscape } from './landscape';
 import type { LandscapeTextures, TerrainLayerData } from './terrain';
 import type { NatureAssets } from './natureAssets';
@@ -21,6 +22,7 @@ export class WorldScene {
   readonly scene = new GameScene();
   readonly reflections: WorldReflections;
   readonly footprints: Footprints;
+  readonly crowdShadows = new CrowdShadows();
   private reduced = false;
   private high = true;
   private readonly light = new ValleyLight();
@@ -38,6 +40,7 @@ export class WorldScene {
     this.setDayPhase(VALLEY_NOON_MS);
     const sun = this.light.sun;
     sun.castShadow = true;
+    sun.shadow.camera.layers.enable(PLAYER_SHADOW_LAYER);
     sun.shadow.mapSize.set(2048, 2048);
     sun.shadow.camera.left = -SHADOW_RANGE;
     sun.shadow.camera.right = SHADOW_RANGE;
@@ -48,7 +51,7 @@ export class WorldScene {
     sun.shadow.bias = -0.0005;
     sun.shadow.normalBias = 0.03;
     sun.shadow.radius = 1.65;
-    scene.add(sun, sun.target);
+    scene.add(sun, sun.target, this.crowdShadows.mesh);
 
     this.landscape = createLandscape(map, textures, nature, prepared, this.reflections.surfaces);
     this.footprints = new Footprints(map, this.landscape.layers, this.landscape.reserved, textures.soles);
@@ -77,6 +80,7 @@ export class WorldScene {
   }
 
   dispose(): void {
+    this.crowdShadows.dispose();
     this.light.sun.shadow.dispose();
     this.footprints.dispose();
     this.landscape.dispose();

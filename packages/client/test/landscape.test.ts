@@ -28,6 +28,30 @@ function useModelFiles(missing?: string) {
 }
 
 describe('地图精细模型', () => {
+  it('固定区块跳过重复矩阵遍历，新增实例、移动父级或重新挂载后能刷新', () => {
+    const scenery = new Scenery(), scene = new THREE.Scene(), parent = new THREE.Group();
+    const mesh = new THREE.Mesh(), other = new THREE.Mesh();
+    const update = vi.spyOn(mesh, 'updateMatrixWorld');
+    scene.add(scenery.group);
+    scenery.group.add(mesh);
+    scene.updateMatrixWorld();
+    scene.updateMatrixWorld();
+    expect(update).toHaveBeenCalledTimes(1);
+    other.position.y = 2;
+    scenery.group.add(other);
+    scene.updateMatrixWorld();
+    expect(other.matrixWorld.elements[13]).toBe(2);
+    scene.position.x = 3;
+    scene.updateMatrixWorld();
+    expect(mesh.matrixWorld.elements[12]).toBe(3);
+    parent.add(scenery.group);
+    parent.position.x = 5;
+    parent.updateMatrixWorld();
+    expect(other.matrixWorld.elements[12]).toBe(5);
+    expect(update).toHaveBeenCalledTimes(4);
+    scenery.dispose();
+  });
+
   it('同一种子的两处大红花改种浅杏和淡紫花丛，相邻的单株位置不变', async () => {
     useModelFiles();
     vi.spyOn(THREE.TextureLoader.prototype, 'load').mockReturnValue(new THREE.Texture());

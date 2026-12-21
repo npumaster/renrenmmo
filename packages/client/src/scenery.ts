@@ -152,9 +152,32 @@ export class SceneryResources {
   }
 }
 
+// 只收纳已烘焙的地形和静态实例。风和逐实例裁剪只改着色器或实例缓冲。
+class SceneryGroup extends THREE.Group {
+  private readonly world = new THREE.Matrix4();
+  private dirty = true;
+
+  constructor() {
+    super();
+    this.addEventListener('childadded', () => { this.dirty = true; });
+  }
+
+  override updateMatrixWorld(_force?: boolean): void {
+    if (this.matrixAutoUpdate) this.updateMatrix();
+    if (this.parent) this.world.multiplyMatrices(this.parent.matrixWorld, this.matrix);
+    else this.world.copy(this.matrix);
+    if (!this.dirty && this.world.equals(this.matrixWorld)) {
+      this.matrixWorldNeedsUpdate = false;
+      return;
+    }
+    this.dirty = false;
+    super.updateMatrixWorld(true);
+  }
+}
+
 /** 每个物件只建一套精细实例，实例变换已在世界坐标系下。 */
 export class Scenery {
-  readonly group = new THREE.Group();
+  readonly group = new SceneryGroup();
   private relief?: THREE.Mesh;
   addRelief(geometry: THREE.BufferGeometry, resources: SceneryResources): void {
     this.relief = new THREE.Mesh(geometry, resources.relief);

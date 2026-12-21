@@ -28,7 +28,9 @@ import { tintOutfitMaterial } from './outfitMaterials';
 import { loadModelSource } from './modelSources';
 import { ModelSubscriptions } from './modelSubscriptions';
 import { bindPlayerBody } from './bodyBatch';
-import { disposeSkeletons, equipmentBindings } from './skinnedEquipment';
+import { CrowdAnimation } from './crowd';
+import { setSimpleShadow, type CrowdShadows } from './crowdShadows';
+import { disposeSkeletons, equipmentBindings, equipmentSkin } from './skinnedEquipment';
 import { factionCrest } from './ui';
 import { WeaponTrail } from './meleeEffects';
 import { handScale, motionStyle, quiverTransform, STAFF_BOLT_MS, WeaponMotions } from './weaponMotions';
@@ -443,6 +445,7 @@ export class EntityView {
     rest.getWorldQuaternion(bag.quaternion).invert();
     bag.position.set(0, -.09, -.22).applyQuaternion(bag.quaternion);
     bone.add(bag);
+    this.shadowDirty = true;
   }
   private mountedAppearance: Appearance | null = null;
   private disposed = false;
@@ -453,7 +456,9 @@ export class EntityView {
   private readonly monsterKind?: MonsterKind;
   private readonly creatureMaterials = new CreatureMaterials();
   private foreground = true;
-  private animationElapsed = 0;
+  private simpleShadow = false;
+  private shadowDirty = false;
+  private readonly animationClock: CrowdAnimation;
   private pendingOutfit: Outfit | null = null;
   /** 这个角色自己的材质，以及各自平时的自发光颜色（受击闪烁之后要恢复）。 */
   private readonly ownedMaterials: { material: THREE.MeshStandardMaterial; color: THREE.Color; emissive: THREE.Color }[] = [];
@@ -592,6 +597,7 @@ export class EntityView {
     const look = isMonster ? MONSTER_LOOK : isNpc ? MERCHANT_LOOK : playerLook(info.name, info.appearance);
     this.look = look;
     this.animationSeed = info.id;
+    this.animationClock = new CrowdAnimation(info.id);
     this.portrait = look.model;
     this.maxHp = info.maxHp;
     this.monsterKind = info.monsterKind;
@@ -632,6 +638,16 @@ export class EntityView {
   }
 
   get inForeground(): boolean { return this.foreground; }
+
+  /** 当前帧挂载和姿势都已确定。坐下、倒地时沿用实际轮廓，不能投出站立的影子。 */
+  updateShadow(shadows: CrowdShadows): void {
+    const simple = this.remotePlayer && this.reducedDetail && !this.foreground &&
+      !!this.model?.visible && !this.dead && !this.resting;
+    if (simple !== this.simpleShadow || (simple && this.shadowDirty)) setSimpleShadow(this.root, simple);
+    this.simpleShadow = simple;
+    this.shadowDirty = false;
+    if (simple) shadows.add(this.root, this.height);
+  }
 
   get alive(): boolean { return !this.dead; }
 
@@ -836,6 +852,7 @@ export class EntityView {
     this.hair = { source, object, materials };
     this.hairAnchor = anchor;
     anchor.add(object);
+    this.shadowDirty = true;
     anchor.visible = !this.worn.has('head');
     return true;
   }
@@ -862,6 +879,7 @@ export class EntityView {
       if (this.player) this.bodyBatch = bindPlayerBody(model, this.remotePlayer);
       this.root.add(model);
       this.model = model;
+      this.shadowDirty = true;
       this.mountedAppearance = this.appearance;
       this.installHair(outfit);
       this.weaponSocket = model.getObjectByName(WEAPON_NODE) ?? null;
@@ -1209,6 +1227,7 @@ export class EntityView {
       install();
       mounted++;
     }
+    if (mounted) this.shadowDirty = true;
     return mounted;
   }
 
@@ -1291,6 +1310,7 @@ export class EntityView {
         bag.visible = !this.relicBag;
         this.quiver = bag;
         spine.add(bag);
+        this.shadowDirty = true;
       }).catch(error => console.warn('箭袋加载失败',error));
     }
     // 武器骨骼的 Y 轴是剑身方向，站姿下朝前；法杖要竖着拿，先把手里的模型转回角色上方。
@@ -1379,11 +1399,11 @@ export class EntityView {
     if (!target) return null;
     const bindings = equipmentBindings(target, source.model.scene, source.parts);
     if (!bindings) return null;
-    source.model.scene.updateMatrixWorld(true);
-    target.updateMatrixWorld(true);
+    // loadModel 已更新静态服装源的世界矩阵。绑定时显式提供原绑定矩阵，无需重算整个人物。
     const group = new THREE.Group();
     group.name = item ? `item_${item}` : 'npc_outfit';
-    for (const { original, bones } of bindings) {
+    for (const binding of bindings) {
+      const { original } = binding;
       const sourceMaterials = Array.isArray(original.material) ? original.material : [original.material];
       const materials = sourceMaterials.map(entry => {
         const material = (entry as THREE.MeshStandardMaterial).clone();
@@ -1397,13 +1417,12 @@ export class EntityView {
       });
       // 服装与人物的骨骼名字和顺序一致。沿用服装的逆绑定矩阵、换成当前人物的骨头，
       // 常规服装会自然适配健壮和少年体型，同时完整复用人物动作。
-      const skeleton = new THREE.Skeleton(
-        bones,
-        original.skeleton.boneInverses.map(matrix => matrix.clone()),
-      );
-      const mesh = new THREE.SkinnedMesh(original.geometry, Array.isArray(original.material) ? materials : materials[0]!);
+      const { geometry, skeleton } = equipmentSkin(binding);
+      const mesh = new THREE.SkinnedMesh(geometry, Array.isArray(original.material) ? materials : materials[0]!);
       mesh.name = original.name;
       original.matrixWorld.decompose(mesh.position, mesh.quaternion, mesh.scale);
+      mesh.updateMatrix();
+      mesh.matrixAutoUpdate = false;
       mesh.bindMode = original.bindMode;
       mesh.bind(skeleton, original.bindMatrix.clone());
       mesh.castShadow = true;
@@ -1449,6 +1468,7 @@ export class EntityView {
       }
     }
     this.bodyBatch?.update(hidden);
+    this.shadowDirty = true;
     if (this.hairAnchor) this.hairAnchor.visible = !this.worn.has('head');
   }
 
@@ -1649,6 +1669,7 @@ export class EntityView {
       tool.name = 'MiningTool';
       tool.visible = false;
       this.root.add(tool);
+      this.shadowDirty = true;
       this.pickaxe = tool;
       this.updateHeldItems();
     }).catch(() => { /* 下载失败时仍显示读条，下一次采矿再加载。 */ });
@@ -1783,6 +1804,7 @@ export class EntityView {
       bottle.scale.setScalar(height / potion.height);
       bottle.position.set(0, -height * .48, 0).applyQuaternion(bottle.quaternion);
       this.weaponSocket.add(bottle);
+      this.shadowDirty = true;
     }
     if (this.drinkBottle) this.drinkBottle.visible = drinking;
   }
@@ -1868,12 +1890,9 @@ export class EntityView {
       this.idleElapsed = 0;
     }
     // 远处玩家仍逐帧插值位置与朝向，只降低骨骼采样频率。
-    dt += this.animationElapsed;
-    if (!this.foreground && dt < 1 / 12 && !this.bowDraw) {
-      this.animationElapsed = dt;
-      return;
-    }
-    this.animationElapsed = 0;
+    const elapsed = this.animationClock.step(dt, this.foreground || !!this.bowDraw);
+    if (elapsed === undefined) return;
+    dt = elapsed;
     // 主循环截断超过 100ms 的帧。倒地是一次性动作，慢帧按实际经过时间追上，
     // 跨过触地时仍显示一次接触姿势。只推进动画，不改变位置或复活时间。
     if (this.deathStartedAt !== undefined && this.death && this.current === this.death) {
@@ -1973,7 +1992,7 @@ export class EntityView {
     this.pistolAims = [];
     this.restEnter = this.restLoop = this.restExit = this.interactAction = null;
     this.walk = null; this.walking = false; this.motionDistance = 0; this.motionRatio = 1;
-    this.animationElapsed = 0;
+    this.animationClock.reset();
     this.idleVariants = [];
     this.hitActions = [];
     this.punches = [];

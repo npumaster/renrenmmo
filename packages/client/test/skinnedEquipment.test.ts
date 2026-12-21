@@ -1,6 +1,8 @@
 import * as THREE from 'three';
+import { readFileSync } from 'node:fs';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { describe, expect, it, vi } from 'vitest';
-import { disposeSkeletons, equipmentBindings, skipBareBones } from '../src/skinnedEquipment';
+import { disposeSkeletons, equipmentBindings, equipmentSkin, skipBareBones } from '../src/skinnedEquipment';
 
 function fixture() {
   const target = new THREE.Group(), source = new THREE.Group();
@@ -65,6 +67,63 @@ describe('纯骨骼分支', () => {
 });
 
 describe('蒙皮装备完整性', () => {
+  it('同一身体只索引一次，换人后不共用骨骼；缓存命中后仍校验整件装备', () => {
+    const { target, source, bones, shoulders } = fixture();
+    const parts = ['Outfit_chest', 'Outfit_shoulders'];
+    const traverse = vi.spyOn(target, 'traverse');
+    const first = equipmentBindings(target, source, parts)!;
+    expect(equipmentBindings(target, source, parts)![0].bones[0]).toBe(bones[0]);
+    expect(traverse).toHaveBeenCalledOnce();
+    const other = fixture();
+    const a = equipmentSkin(first[0]), b = equipmentSkin(equipmentBindings(other.target, source, parts)![0]);
+    expect(a.geometry).toBe(b.geometry);
+    expect(a.skeleton.bones[0]).toBe(bones[0]);
+    expect(b.skeleton.bones[0]).toBe(other.bones[0]);
+    expect(a.skeleton.boneInverses[0]).not.toBe(b.skeleton.boneInverses[0]);
+    const free = vi.spyOn(a.geometry, 'dispose');
+    const sourceGeometry = first[0].original.geometry;
+    sourceGeometry.dispose();
+    expect(free).toHaveBeenCalledOnce();
+    expect(equipmentSkin(first[0]).geometry).not.toBe(a.geometry);
+    sourceGeometry.dispose();
+    expect(free).toHaveBeenCalledOnce();
+    shoulders.geometry.deleteAttribute('skinWeight');
+    expect(equipmentBindings(target, source, parts)).toBeNull();
+  });
+
+  it.each(['male', 'female'])('%s 全部服装逐顶点保持关节、权重和逆绑定矩阵，源几何体不变', async model => {
+    const loader = new GLTFLoader().register(parser => {
+      parser.loadTextureImage = async () => new THREE.Texture();
+      return { name: 'test-texture' };
+    });
+    let before = 0, after = 0;
+    for (const style of ['knight', 'mail', 'wizard', 'ranger', 'peasant']) {
+      const file = new URL('../public/models/outfits-v2/' + model + '_' + style + '.glb', import.meta.url);
+      const { scene } = await loader.parseAsync(Uint8Array.from(readFileSync(file)).buffer, '');
+      scene.traverse(original => {
+        if (!(original instanceof THREE.SkinnedMesh)) return;
+        const bones = original.skeleton.bones;
+        const source = original.geometry, indices = source.attributes.skinIndex;
+        const { geometry, skeleton } = equipmentSkin({ original, bones });
+        before += bones.length; after += skeleton.bones.length;
+        expect(geometry.index).toBe(source.index);
+        expect(geometry.attributes.skinWeight).toBe(source.attributes.skinWeight);
+        expect(geometry.attributes.position).toBe(source.attributes.position);
+        expect(source.attributes.skinIndex).toBe(indices);
+        const remap = skeleton.bones.map(bone => bones.indexOf(bone));
+        expect(skeleton.boneInverses.every((m, i) => m.equals(original.skeleton.boneInverses[remap[i]]))).toBe(true);
+        let mismatches = 0;
+        for (let i = 0; i < indices.count; i++) for (let c = 0; c < 4; c++) {
+          const slot = geometry.attributes.skinIndex.getComponent(i, c);
+          if (remap[slot] !== indices.getComponent(i, c)) mismatches++;
+        }
+        expect(mismatches).toBe(0);
+      });
+    }
+    expect(after).toBeGreaterThan(0);
+    expect(after).toBeLessThan(before);
+  });
+
   it('胸甲和肩甲所有子网格都映射到当前人物骨骼，保留原骨骼数字', () => {
     const { target, source, bones, chest, shoulders } = fixture();
     expect(equipmentBindings(target, source, ['Outfit_chest', 'Outfit_shoulders']))

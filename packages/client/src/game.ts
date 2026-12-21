@@ -1395,7 +1395,11 @@ export class Game {
   }
 
   private onHit(from: number, to: number, damage: number, shot?: Extract<ServerMsg, { t: 'hit' }>['shot'], skillFx?: SkillHitFx): void {
-    if (to === this.selfId) { this.attackerId = from; this.attackerUntil = performance.now() + 6000; }
+    if (to === this.selfId) {
+      const now = performance.now();
+      if (this.attackerId !== from || now >= this.attackerUntil) this.nextCrowdAt = 0;
+      this.attackerId = from; this.attackerUntil = now + 6000;
+    }
     const attacker = this.viewOf(from);
     const target = this.viewOf(to);
     const secondary = skillFx?.thorns || skillFx?.set === 'windExtra' || skillFx?.set === 'spellEcho' || skillFx?.set === 'riftEcho';
@@ -2464,6 +2468,7 @@ export class Game {
   /** 只更新查看的对象；单挑接受时显示对手，但不替玩家发出攻击或追击。 */
   private showSelectedTarget(id: number, remote: Remote, automatic = false): void {
     const changed = this.selectedId !== id;
+    if (changed) this.nextCrowdAt = 0;
     this.selectedId = id;
     this.hud.showTarget(remote.name, remote.hp, remote.maxHp, remote.kind === 'player' ? {
       kind: 'player', id, faction: remote.faction, portrait: remote.view.portrait, hostile: remote.faction !== this.selfFaction,
@@ -2648,6 +2653,7 @@ export class Game {
         this.moveGoal = null; this.jumpInput = 'none';
       }
     }
+    if (this.selectedId) this.nextCrowdAt = 0;
     this.selectedId = 0;
     this.threatExpiresAt = 0;
     this.targeting.clear();
@@ -2783,6 +2789,7 @@ export class Game {
     this.applyResolution();
     const reduced = this.quality.lowDetail;
     if (wasReduced !== reduced) {
+      this.nextCrowdAt = 0;
       this.world.setReducedDetail(reduced);
       this.selfView?.setReducedDetail(reduced);
       for (const remote of this.remotes.values()) remote.view.setReducedDetail(reduced);
@@ -2864,6 +2871,7 @@ export class Game {
     installPlayerModels(this.remotes, this.foregroundIds, this.quality.lowDetail);
     let monsters = 0;
     this.nearbyPlayers.length = 0;
+    this.world.crowdShadows.begin();
     for (const [id, remote] of this.remotes) {
       if (remote.kind === 'monster') monsters++;
       else {
@@ -2879,7 +2887,9 @@ export class Game {
         } else if (!remote.restAt) remote.view.setResting(false);
       }
       remote.view.update(dt, this.rig.screenUp, now);
+      if (remote.kind === 'player') remote.view.updateShadow(this.world.crowdShadows);
     }
+    this.world.crowdShadows.finish();
     for (const drop of this.drops.values()) drop.update(dt, renderTime + INTERP_DELAY_MS, this.rig.screenUp);
     this.updateMerchant(dt);
     this.updateWarehouse(dt);

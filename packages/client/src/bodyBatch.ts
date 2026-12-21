@@ -3,6 +3,7 @@ import { bodyIndices, bodyKey, type BodyJob, type BodySource } from './bodyIndic
 import { BASE_BODY_LAYERS, COVERED_LAYERS } from './equipmentModels';
 import { skinSeams } from './skinSeams';
 import { skipBareBones } from './skinnedEquipment';
+import { bindBodyShadow } from './bodyShadow';
 
 type Part = SkinnedMesh<BufferGeometry, MeshStandardMaterial>;
 interface Batch { geometry: BufferGeometry; users: number }
@@ -135,6 +136,14 @@ export function bindPlayerBody(root: Object3D, remote: boolean) {
     if (!mesh.skeleton.boneTexture && sameBones(skin, mesh)) mesh.skeleton = skin.skeleton;
   }
   for (const mesh of parts) if (mesh !== skin) mesh.visible = false;
+  // 这些叶节点的面已经纳入 Skin 的索引。仅隐藏仍会逐帧求世界矩阵和逆矩阵。
+  // 保留网格及其独立材质供换色和卸载使用，骨骼、挂点始终留在树上。
+  const parent = skin.parent;
+  const detached = remote && parent ? parts.filter(mesh => mesh !== skin).map(mesh => ({
+    mesh, parent, index: parent.children.indexOf(mesh),
+  })) : [];
+  for (const { mesh } of detached) mesh.removeFromParent();
+  const shadow = remote ? bindBodyShadow(skin, meshes) : undefined;
   const restoreBones = remote ? skipBareBones(root) : undefined;
   let key: string | undefined;
   return {
@@ -143,10 +152,17 @@ export function bindPlayerBody(root: Object3D, remote: boolean) {
       if (next === key) return;
       if (key !== undefined) cache.release(key);
       skin.geometry = cache.acquire(next, hidden);
+      shadow?.update();
       key = next;
     },
     dispose() {
       restoreBones?.();
+      shadow?.dispose();
+      for (const { mesh, parent, index } of detached) if (!mesh.parent) {
+        parent.add(mesh);
+        // add 会追加到末尾，恢复分区原有的三角形遍历顺序。
+        parent.children.splice(index, 0, parent.children.pop()!);
+      }
       if (key !== undefined) cache.release(key);
       key = undefined;
       skin.geometry = original;

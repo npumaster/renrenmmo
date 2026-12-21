@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { defaultAppearance, SKIN_TONES } from '@mmo/shared';
 import type { Equipment, ItemId } from '@mmo/shared';
 import { CharacterAssets, EntityView } from '../src/entities';
+import { CrowdShadows, PLAYER_SHADOW_LAYER } from '../src/crowdShadows';
 import { BASE_BODY_LAYERS, npcOutfitRef, wornModelRef } from '../src/equipmentModels';
 
 class ElementStub {
@@ -78,6 +79,63 @@ function bodyVisible(view: EntityView, layer: string) {
 async function settled() { await Promise.resolve(); await Promise.resolve(); }
 
 describe('基础身体与服务器装备的显示分层', () => {
+  it('流畅档只简化非重点站立玩家的投影，异步装备、画质切换和离场没有残留', async () => {
+    const f = fixture(), shadows = new CrowdShadows();
+    const remote = f.create('player', false), self = f.create(), npc = f.create('npc');
+    for (const view of [remote, self, npc]) view.setReducedDetail(true);
+    function render() {
+      shadows.begin();
+      for (const view of [remote, self, npc]) view.updateShadow(shadows);
+      shadows.finish();
+      return shadows.mesh.count;
+    }
+    const unlit = new THREE.Mesh();
+    remote.root.add(unlit);
+    expect(render()).toBe(0);
+    remote.installPendingOutfit();
+    remote.place(5, 7);
+    expect(render()).toBe(1);
+    expect(shadows.mesh.layers.isEnabled(0)).toBe(false);
+    expect(shadows.mesh.layers.isEnabled(PLAYER_SHADOW_LAYER)).toBe(true);
+    const matrix = new THREE.Matrix4();
+    shadows.mesh.getMatrixAt(0, matrix);
+    expect(matrix.elements[12]).toBe(5);
+    expect(matrix.elements[13]).toBeCloseTo(remote.height / 2);
+    expect(matrix.elements[14]).toBe(7);
+    const skin = remote.root.getObjectByName('Skin')!;
+    expect(skin.visible && skin.receiveShadow && !skin.castShadow).toBe(true);
+    expect(self.root.getObjectByName('Skin')!.castShadow).toBe(true);
+    expect(npc.root.getObjectByName('Skin')!.castShadow).toBe(true);
+    f.load.mockResolvedValue(f.gear('plate_chest_1').source);
+    remote.setEquipment({ chest: 'plate_chest_1' });
+    await settled();
+    expect(remote.installPendingEquipment(1)).toBe(1);
+    const armor = remote.root.getObjectByName('item_plate_chest_1')!.children[0];
+    expect(render()).toBe(1);
+    expect(armor.castShadow).toBe(false);
+    remote.setForeground(true);
+    expect(render()).toBe(0);
+    expect(skin.castShadow && armor.castShadow && !unlit.castShadow).toBe(true);
+    remote.setForeground(false);
+    remote.setReducedDetail(false);
+    expect(render()).toBe(0);
+    remote.setReducedDetail(true);
+    expect(render()).toBe(1);
+    remote.setResting(true);
+    expect(render()).toBe(0);
+    remote.setResting(false);
+    expect(render()).toBe(1);
+    remote.setDead(true);
+    expect(render()).toBe(0);
+    expect(skin.castShadow && armor.castShadow).toBe(true);
+    remote.setDead(false);
+    expect(render()).toBe(1);
+    remote.dispose(); self.dispose(); npc.dispose();
+    shadows.begin(); shadows.finish();
+    expect(shadows.mesh.visible).toBe(false);
+    shadows.dispose();
+  });
+
   it('只有 NPC 加载农夫服，保留原材质且不占装备格，多个 NPC 独立绑定', async () => {
     const f = fixture(), outfit = f.npcOutfit(), player = f.create();
     expect(f.loadNpc).not.toHaveBeenCalled();

@@ -63,6 +63,7 @@ function install({ scene, frames, cpuOnly }) {
     measure(game.world.scene, 'updateMatrixWorld', 'matrices');
     measure(game.world, 'update', 'landscape');
     measure(game.renderer, 'render', 'webgl');
+    measure(game.renderer.shadowMap, 'render', 'shadow');
     measure(game.labels, 'render', 'labels');
     measure(game.hud, 'frame', 'hud');
     game.frame = () => {
@@ -93,6 +94,7 @@ function install({ scene, frames, cpuOnly }) {
       row.cpu = performance.now() - start;
       row.draws = game.renderer.info.render.calls;
       row.triangles = game.renderer.info.render.triangles;
+      row.simpleShadows = game.world.crowdShadows?.mesh.count ?? 0;
       if (!readyAt && index >= 12 && game.remotes.size === count &&
         [...game.remotes.values()].every(({ view }) => view.mixer && view.worn.size === view.equipmentCount)) readyAt = index;
       if (readyAt && index >= readyAt + 8) rows.push(row);
