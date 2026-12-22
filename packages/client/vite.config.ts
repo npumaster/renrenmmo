@@ -43,6 +43,10 @@ export default defineConfig({
   },
   build: {
     target: 'es2022',
+    // 选角、游戏和预览共用引擎。独立缓存，登录表单不依赖这个分包。
+    rolldownOptions: {
+      output: { codeSplitting: { groups: [{ name: 'three', test: /[\\/]three[\\/]build[\\/]/ }] } },
+    },
     // three.js 压缩后就有 600 多 KB，把提示阈值调到它之上。
     chunkSizeWarningLimit: 800,
   },

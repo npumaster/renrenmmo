@@ -4,6 +4,23 @@ import { PreviewStudio } from '../src/previewStudio';
 
 afterEach(() => vi.unstubAllGlobals());
 
+it.each([['high', 3, 1024], ['ultra', 4, 2048]] as const)('触屏手选 %s 预览锁定像素比和阴影', (mode, ratio, size) => {
+  vi.stubGlobal('devicePixelRatio', 4);
+  vi.stubGlobal('matchMedia', () => ({ matches: true }));
+  vi.stubGlobal('localStorage', { getItem: (key: string) => key === 'mmo25d.settings.quality' ? JSON.stringify(mode) : null });
+  vi.stubGlobal('document', { visibilityState: 'visible' });
+  const scene = new THREE.Scene(), stage = new THREE.Scene(), setPixelRatio = vi.fn();
+  const studio = new PreviewStudio({
+    extensions: { has: () => false }, capabilities: { getMaxAnisotropy: () => 2 },
+    render: vi.fn(), getRenderTarget: () => null, setRenderTarget: vi.fn(), setPixelRatio, shadowMap: {},
+  } as unknown as THREE.WebGLRenderer, scene);
+  for (let at = 0; at < 15000; at += 50) studio.update(stage, at);
+  expect(setPixelRatio.mock.calls).toEqual([[ratio]]);
+  const key = scene.children.find(node => node instanceof THREE.DirectionalLight && node.castShadow) as THREE.DirectionalLight;
+  expect(key.shadow.mapSize.toArray()).toEqual([size, size]);
+  studio.dispose();
+});
+
 it('脚底阴影跟随换装，只采集投影网格，保留主画面的光环和粒子', () => {
   vi.stubGlobal('devicePixelRatio', 1);
   vi.stubGlobal('document', { visibilityState: 'visible' });

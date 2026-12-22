@@ -6,7 +6,7 @@ export interface PickCandidate {
   radius: number;
 }
 
-/** 名称跟随 CSS2DRenderer 排列。只在指针点选或悬停时读取显示中的标签，重叠时取最上层。 */
+/** 名称跟随 LabelRenderer 排列。只在指针点选或悬停时读取显示中的标签，重叠时取最上层。 */
 export function pickDropLabel(
   drops: ReadonlyMap<number, { readonly labelElement: HTMLElement }>,
   clientX: number, clientY: number, padding: number,

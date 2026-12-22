@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { Group, Object3D, OrthographicCamera, Scene } from 'three';
 import { CSS2DRenderer } from 'three/addons/renderers/CSS2DRenderer.js';
+import { LabelRenderer } from '../src/labelRenderer';
 import { renderWorld } from '../src/renderer';
 import { GameScene, WorldLabel } from '../src/worldLabels';
 
@@ -13,15 +14,17 @@ function fixture() {
   const camera = new OrthographicCamera(-5, 5, 5, -5, .1, 20);
   camera.position.z = 10;
   const element = { style: {}, appendChild(child: HTMLElement) { Object.assign(child, { parentNode: this }); } };
-  const labels = new CSS2DRenderer({ element: element as unknown as HTMLElement });
+  const labels = new LabelRenderer(element as unknown as HTMLElement);
   labels.setSize(800, 400);
   const webgl = { render(world: Scene) { if (world.matrixWorldAutoUpdate) world.updateMatrixWorld(); } };
   return { scene, camera, labels, draw: () => renderWorld(webgl, labels, scene, camera) };
 }
 
 describe('场景标签投影', () => {
-  it('只收集可见标签，嵌套父节点移动、隐藏和再次显示时与整场投影逐项一致', () => {
+  it('只收集可见标签，嵌套父节点移动、隐藏和再次显示时与原 CSS2DRenderer 整场投影逐项一致', () => {
     const { scene, camera, labels, draw } = fixture();
+    const reference = new CSS2DRenderer({ element: labels.domElement });
+    reference.setSize(800, 400);
     const parent = new Group(), nested = new Group(), model = new Object3D();
     const a = label(), b = label(), c = label();
     parent.add(model, nested);
@@ -30,7 +33,7 @@ describe('场景标签投影', () => {
     c.renderOrder = 2;
     const states = () => [a, b, c].map(({ element }) => {
       const { display, transform, zIndex } = element.style;
-      return [display, transform, zIndex];
+      return [display, transform, String(zIndex)];
     });
     const onRender = vi.fn();
     a.onBeforeRender = onRender;
@@ -39,11 +42,11 @@ describe('场景标签投影', () => {
     expect(update).toHaveBeenCalledOnce();
     expect(scene.labels.children).toEqual([a, b, c]);
     expect(a.parent).toBe(nested);
-    expect([a, b, c].map(x => x.element.style.zIndex)).toEqual([2, 1, 3]);
+    expect([a, b, c].map(x => x.element.style.zIndex)).toEqual(['2', '1', '3']);
     expect(onRender).toHaveBeenCalledOnce();
     expect(onRender.mock.calls[0][2]).toBe(camera);
     const start = a.element.style.transform;
-    parent.position.x = 1;
+    parent.position.set(1.318, .456, .1);
     for (const [branch, individual] of [[true, true], [false, true], [true, false], [true, true]]) {
       parent.visible = branch;
       b.visible = individual;
@@ -51,10 +54,64 @@ describe('场景标签投影', () => {
       const fast = states();
       expect(a.element.style.display).toBe(branch ? '' : 'none');
       expect(b.element.style.display).toBe(individual ? '' : 'none');
-      labels.render(scene, camera);
+      reference.render(scene, camera);
       expect(fast).toEqual(states());
     }
     expect(a.element.style.transform).not.toBe(start);
+  });
+
+  it('场景直接收起父级或标签后原地复现，静止帧不重复写 DOM', () => {
+    const { scene, draw } = fixture();
+    const parent = new Group(), a = label();
+    const writes = vi.fn(Reflect.set);
+    Object.defineProperty(a.element, 'style', { value: new Proxy(a.element.style, { set: writes }) });
+    parent.add(a);
+    scene.add(parent);
+    draw();
+    writes.mockClear();
+    draw();
+    expect(writes).not.toHaveBeenCalled();
+    for (const node of [parent, a]) {
+      node.visible = false;
+      draw();
+      expect(scene.labels.children).toHaveLength(0);
+      expect(a.element.style.display).toBe('none');
+      node.visible = true;
+      draw();
+      expect(a.element.style.display).toBe('');
+    }
+  });
+
+  it('镜头边缘、深度和图层恢复时重新投影，按距离和 renderOrder 排序', () => {
+    const { scene, camera, draw } = fixture();
+    const near = label(), far = label();
+    scene.add(far, near);
+    near.position.z = 3;
+    const after = vi.fn();
+    near.onAfterRender = after;
+    draw();
+    expect(near.element.style.zIndex).toBe('2');
+    near.layers.set(3);
+    draw();
+    expect(near.element.style.display).toBe('none');
+    camera.layers.enable(3);
+    near.position.z = 12;
+    draw();
+    expect(near.element.style.display).toBe('none');
+    near.position.set(12, 0, 1);
+    draw();
+    expect(near.element.style.display).toBe('none');
+    expect(after).toHaveBeenCalledOnce();
+    near.position.set(0, 0, 1);
+    near.center.set(.25, .75);
+    near.rotation2D = .5;
+    far.renderOrder = 1;
+    draw();
+    expect(near.element.style.display).toBe('');
+    expect(near.element.style.transformOrigin).toBe('25% 75%');
+    expect(near.element.style.transform).toContain('rotate(-0.5rad)');
+    expect(after).toHaveBeenCalledTimes(2);
+    expect(far.element.style.zIndex).toBe('2');
   });
 
   it('子标签只随父标签投影一次，祖先隐藏时两者一起消失', () => {
@@ -73,6 +130,7 @@ describe('场景标签投影', () => {
     parent.visible = true;
     draw();
     expect(render).toHaveBeenCalledTimes(2);
+    expect([a, b].map(x => x.element.style.display)).toEqual(['', '']);
   });
 
   it('局部更新不会重复登记，离场后下一帧不再投影，也不影响其他场景', () => {

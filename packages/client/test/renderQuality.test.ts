@@ -36,10 +36,10 @@ describe('RenderQuality', () => {
     game.setQuality('low');
     game.setQuality('low');
     expect(setPixelRatio.mock.calls).toEqual([[1.5]]);
-    expect(setReducedDetail).toHaveBeenCalledWith(true);
+    expect(setReducedDetail).toHaveBeenCalledWith(true, false);
     game.setQuality('auto');
     expect(setPixelRatio).toHaveBeenLastCalledWith(Math.min(dpr, 2.5));
-    expect(setReducedDetail).toHaveBeenLastCalledWith(false);
+    expect(setReducedDetail).toHaveBeenLastCalledWith(false, false);
     expect(setSurfaceDetail).toHaveBeenLastCalledWith(false);
   });
 
@@ -154,11 +154,72 @@ describe('RenderQuality', () => {
     expect(quality.pixelRatio(3)).toBe(2);
     expect(play(quality, 0, 3600, 65)).toBe(0);
     expect(play(quality, 3600, 9000, 65)).toBe(1);
-    expect(quality.pixelRatio(3)).toBeCloseTo(.95);
+    expect(quality.pixelRatio(3)).toBe(2);
+    expect(quality.lowDetail).toBe(true);
     expect(play(quality, 12600, 8000, 16)).toBe(0);
     expect(play(quality, 20600, 2000, 16)).toBe(1);
     expect(quality.pixelRatio(3)).toBe(2);
     expect(quality.detailedSurfaces(false)).toBe(true);
+  });
+
+  it.each([
+    [1, [1]],
+    [1.25, [1.25, 1]],
+    [1.75, [1.75, 1.5, 1.25, 1]],
+    [3, [2, 1.5, 1.25, 1]],
+  ] as const)('电脑 %i 倍屏连续 30 帧每秒只用一套档位，恢复分辨率后才恢复特效', (dpr, expected) => {
+    vi.stubGlobal('window', { devicePixelRatio: dpr });
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    const q = new RenderQuality(), down = [], up = [];
+    for (let ms = 0; ms < 40000; ms += 1000 / 30) {
+      if (q.update(ms, true)) down.push(q.pixelRatio(dpr));
+      expect(q.ultra).toBe(false);
+    }
+    expect(down).toEqual(expected);
+    expect(q.pixelRatio(dpr)).toBe(1);
+    for (let ms = 40000; ms < 85000; ms += 16) {
+      if (q.update(ms, true)) up.push(q.pixelRatio(dpr));
+    }
+    expect(up).toEqual([...expected.slice(0, -1).reverse(), expected[0]]);
+    expect(q.lowDetail).toBe(false);
+    expect(q.ultra).toBe(false);
+  });
+
+  it.each([true, false])('手动档位不会随负载缩放，超清只由显式选择启用（触屏 %s）', touch => {
+    if (touch) touchDevice(5);
+    for (const target of ['scene', 'preview'] as const) {
+      const q = new RenderQuality(target);
+      for (const mode of ['ultra', 'high', 'low'] as const) {
+        q.setMode(mode);
+        const ratio = q.pixelRatio(5);
+        expect(play(q, 0, 45000, 66)).toBe(0);
+        expect(q.pixelRatio(5)).toBe(ratio);
+        expect(q.ultra).toBe(mode === 'ultra');
+        if (mode === 'ultra') {
+          expect(ratio).toBe(4);
+          expect(q.detailedSurfaces()).toBe(true);
+        }
+        if (mode === 'high') expect(ratio).toBe(touch ? 3 : 2);
+      }
+      q.setMode('auto');
+      expect(q.ultra).toBe(false);
+      expect(q.pixelRatio(5)).toBe(touch ? 2.5 : 2);
+    }
+  });
+
+  it('精细与超清像素比相同时仍刷新阴影和人群，重复选择不重建', () => {
+    touchDevice(2);
+    const quality = new RenderQuality(), setReducedDetail = vi.fn(), setPixelRatio = vi.fn();
+    const game: Game = Object.assign(Object.create(Game.prototype), {
+      quality, renderer: { setPixelRatio, getPixelRatio: () => 2 }, remotes: new Map(),
+      world: { setReducedDetail, setSurfaceDetail: vi.fn() },
+    });
+    game.setQuality('high');
+    game.setQuality('ultra');
+    game.setQuality('ultra');
+    game.setQuality('high');
+    expect(setReducedDetail.mock.calls).toEqual([[false, true], [false, false]]);
+    expect(setPixelRatio).not.toHaveBeenCalled();
   });
 
   it('电脑自动档避免反复加载增强贴图，稳定运行后遇到新负载仍正常恢复', () => {

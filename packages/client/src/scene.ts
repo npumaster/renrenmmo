@@ -96,12 +96,12 @@ export class WorldScene {
     this.footprints.setQuality(this.reduced, high);
   }
 
-  setReducedDetail(reduced: boolean): void {
+  setReducedDetail(reduced: boolean, ultra = false): void {
     this.reduced = reduced;
     this.landscape.setReducedDetail(reduced, this.high);
     this.footprints.setQuality(reduced, this.high);
     const shadow = this.light.sun.shadow;
-    const size = reduced ? 1024 : 2048;
+    const size = reduced ? 1024 : ultra ? 4096 : 2048;
     if (shadow.mapSize.x === size) return;
     shadow.map?.dispose();
     shadow.map = null;

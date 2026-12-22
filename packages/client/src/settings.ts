@@ -1,4 +1,4 @@
-export type QualityMode = 'auto' | 'low' | 'high';
+export type QualityMode = 'auto' | 'low' | 'high' | 'ultra';
 export type HudScale = 85 | 100 | 115;
 export type SpaceAction = 'dodge' | 'jump';
 export type ControlMode = 'mouse' | 'wasd';
@@ -57,7 +57,7 @@ export function loadSettings(storage?: Pick<Storage, 'getItem'>): GameSettings {
       const volume = saved[key];
       if (typeof volume === 'number' && Number.isFinite(volume)) settings[key] = Math.min(100, Math.max(0, Math.round(volume)));
     }
-    if (saved.quality === 'auto' || saved.quality === 'low' || saved.quality === 'high') settings.quality = saved.quality;
+    if (saved.quality === 'auto' || saved.quality === 'low' || saved.quality === 'high' || saved.quality === 'ultra') settings.quality = saved.quality;
     if (saved.hudScale === 85 || saved.hudScale === 100 || saved.hudScale === 115) settings.hudScale = saved.hudScale;
     if (saved.spaceAction === 'dodge' || saved.spaceAction === 'jump') settings.spaceAction = saved.spaceAction;
     if (saved.controlMode === 'mouse' || saved.controlMode === 'wasd') settings.controlMode = saved.controlMode;

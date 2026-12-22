@@ -209,6 +209,34 @@ describe('地图分区与渲染预算', () => {
     }
   });
 
+  it('足印静止时不上传，淡出只改透明度，失效后补位时更新矩阵', () => {
+    const map = emptyMap(64);
+    const tracks = new Footprints(map, terrainLayers(map).layers, new Set(), new THREE.Texture());
+    const matrix = tracks.mesh.instanceMatrix;
+    const stamp = tracks.mesh.geometry.getAttribute('stamp') as THREE.InstancedBufferAttribute;
+    const camera = new THREE.OrthographicCamera();
+    const actor = { root: new THREE.Group(), sampleFeet(now: number, emit: Stamp) {
+      if (now === 0 || now === 1000) emit(now === 0 ? 20 : 22, 20, 0, 1, false, 1);
+    } };
+    tracks.update(0, camera, actor, []);
+    expect(matrix.updateRanges).toEqual([{ start: 0, count: 16 }]);
+    expect(stamp.updateRanges).toEqual([{ start: 0, count: 3 }]);
+    matrix.clearUpdateRanges(); stamp.clearUpdateRanges();
+    tracks.update(50, camera, actor, []);
+    expect([matrix.updateRanges, stamp.updateRanges]).toEqual([[], []]);
+    tracks.update(1000, camera, actor, []);
+    expect(matrix.updateRanges).toEqual([{ start: 16, count: 16 }]);
+    matrix.clearUpdateRanges(); stamp.clearUpdateRanges();
+    tracks.update(2400, camera, actor, []);
+    expect(matrix.updateRanges).toEqual([]);
+    expect(stamp.updateRanges).toEqual([{ start: 0, count: 6 }]);
+    tracks.update(3001, camera, actor, []);
+    expect(tracks.mesh.count).toBe(1);
+    expect(matrix.getComponent(0, 12)).toBe(22);
+    expect(matrix.updateRanges).toEqual([{ start: 0, count: 16 }]);
+    tracks.dispose();
+  });
+
   it('近处优先，切档和时间跳变后及时回收，缺图时静默停用', () => {
     const map = emptyMap(64);
     const data = terrainLayers(map);

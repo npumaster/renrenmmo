@@ -9,45 +9,35 @@ import {
   CLOSE_MAP_MISMATCH,
   CLOSE_REPLACED,
   CLOSE_SERVER_FULL,
-  defaultAppearance,
   PASSWORD_CHANGE_UNCERTAIN_MESSAGE,
 } from '@mmo/shared';
-import type { AuthSuccess, ServerMsg } from '@mmo/shared';
+import type { AuthSuccess, ChangePasswordRequest, ServerMsg } from '@mmo/shared';
 import { changePassword, clearSession, loadSession, login, logout, register, saveSession } from './api';
+import type { PasswordOutcome } from './api';
 import { AuthScreen } from './authScreen';
 import type { AuthView } from './authScreen';
 import { AuthAttempt } from './authState';
 import type { AuthInput, AuthMode } from './authState';
-import { loadItemAssets } from './drops';
 import type { CharacterEditor } from './characterEditor';
 import { ControlIntro } from './controlIntro';
-import { CharacterAssets } from './entities';
 import type { Game } from './game';
-import { GameMenu } from './gameMenu';
-import { Hud } from './hud';
-import { Net } from './net';
+import type { createInterface } from './gameEntry';
+import type { Net } from './net';
 import { SoundPlayer } from './sound';
 import { loadSettings, saveSettings, SETTINGS_KEY } from './settings';
 import type { GameSettings } from './settings';
-import { loadLandscapeTextures } from './terrain';
-import { loadNatureAssets } from './natureAssets';
-import { WebGLContextError } from './renderer';
-import { prepareMap } from './prepareMap';
 
 const app = document.getElementById('app') as HTMLElement;
 const overlay = document.getElementById('overlay') as HTMLElement;
 const auth = new AuthScreen(overlay);
 const authAttempt = new AuthAttempt();
 const creationRoot = document.getElementById('character-creation') as HTMLElement;
-const menu = new GameMenu(document.querySelector<HTMLDialogElement>('#game-menu')!);
-const hud = new Hud(document.getElementById('hud') as HTMLElement, document.getElementById('banner') as HTMLElement, menu);
+let ui: ReturnType<typeof createInterface> | undefined;
 const controlIntro = new ControlIntro(document.querySelector<HTMLDialogElement>('#control-intro')!,
-  open => hud.setExternalPanel(open), controlMode => changeSettings({ controlMode }));
-const characters = new CharacterAssets();
+  open => ui?.hud.setExternalPanel(open), controlMode => changeSettings({ controlMode }));
 let settings = loadSettings();
 // 声音从登录页就准备着：浏览器要等用户点过、按过键才让出声，登录的那一下正好算数。
 const sound = new SoundPlayer(settings);
-hud.setSettings(settings);
 const loginSound = document.querySelector<HTMLButtonElement>('#login-sound')!;
 function updateLoginSound(): void {
   loginSound.setAttribute('aria-pressed', String(settings.musicEnabled));
@@ -56,10 +46,8 @@ function updateLoginSound(): void {
 }
 updateLoginSound();
 loginSound.onclick = () => changeSettings({ musicEnabled: !settings.musicEnabled });
-hud.onToggleSound = () => changeSettings({ sfxEnabled: !settings.sfxEnabled });
-menu.onChange = changeSettings;
-menu.onLogout = switchAccount;
-menu.password.onSubmit = async (body) => {
+
+async function submitPassword(body: ChangePasswordRequest): Promise<PasswordOutcome> {
   const current = session;
   if (!current) return { ok: false, message: '请重新登录后修改密码。' };
   const outcome = await changePassword(current.token, body);
@@ -70,11 +58,9 @@ menu.password.onSubmit = async (body) => {
     returnToLogin(outcome.message, current.name);
   }
   return outcome;
-};
-hud.onPanelSound = () => sound.play('click');
+}
 
 let session: AuthSuccess | null = loadSession();
-let assetsPromise: ReturnType<typeof loadAssets> | null = null;
 let creator: CharacterEditor | null = null;
 let connection: Net | null = null;
 let game: Game | null = null;
@@ -88,7 +74,7 @@ function applySettings(next: GameSettings): void {
   settings = next;
   sound.setSettings(settings);
   updateLoginSound();
-  hud.setSettings(settings);
+  ui?.hud.setSettings(settings);
   game?.setQuality(settings.quality);
   game?.setAutoAttack(settings.autoAttack);
   game?.setCombatFeedback(settings.combatFeedback);
@@ -100,14 +86,6 @@ window.addEventListener('storage', (event) => {
   const key = event.key;
   if (key === null || key === SETTINGS_KEY || key.startsWith(SETTINGS_KEY + '.')) applySettings(loadSettings());
 });
-
-/** 模型与场景材质一起加载，缺少一项时用对应的默认样式。 */
-async function loadAssets() {
-  const [items, landscape, nature, { Game }] = await Promise.all([
-    loadItemAssets(), loadLandscapeTextures(), loadNatureAssets(), import('./game'), characters.load(defaultAppearance('male')),
-  ]);
-  return { items, landscape, nature, Game };
-}
 
 auth.onAuthenticate = (mode, input) => { void authenticate(mode, input); };
 auth.onEnter = enterWorld;
@@ -155,10 +133,10 @@ function returnToLogin(text?: string, name = '', tone: 'info' | 'error' = 'error
   connection = null;
   previous?.close();
   controlIntro.close();
-  hud.chat.reset();
+  ui?.hud.chat.reset();
   game?.stop();
   game = null;
-  menu.password.reset();
+  ui?.menu.password.reset();
   auth.resetCredentials(name);
   show('login', text, tone);
   auth.focusCredentials();
@@ -167,6 +145,8 @@ function returnToLogin(text?: string, name = '', tone: 'info' | 'error' = 'error
 async function authenticate(action: AuthMode, { username, password }: AuthInput): Promise<void> {
   if (authAttempt.pending) return;
   setBusy(true, action === 'login' ? '正在登录…' : '正在注册…');
+  // 与认证并行，只预取模块。未提交表单、停在继续游戏页面时不请求三维场景。
+  void import('./gameEntry').catch(() => { /* 正式进入时统一处理加载失败。 */ });
   const outcome = await authAttempt.run(() => action === 'login' ? login(username, password) : register(username, password));
   if (!outcome) return;
   if (!outcome.ok) {
@@ -179,12 +159,37 @@ async function authenticate(action: AuthMode, { username, password }: AuthInput)
   enterWorld();
 }
 
-function enterWorld(): void {
+async function enterWorld(): Promise<void> {
   if (!session) return;
-  const { token, name } = session;
+  const current = session;
+  const { token, name } = current;
+  const start = performance.now();
   show('resume');
   setBusy(true, '正在连接服务器…', true);
-  const net = new Net();
+  let entry: typeof import('./gameEntry');
+  try {
+    entry = await import('./gameEntry');
+    if (session !== current) return;
+    if (!ui) {
+      ui = entry.createInterface();
+      const { hud, menu } = ui;
+      menu.onChange = changeSettings;
+      menu.onLogout = switchAccount;
+      menu.password.onSubmit = submitPassword;
+      hud.onToggleSound = () => changeSettings({ sfxEnabled: !settings.sfxEnabled });
+      hud.onPanelSound = () => sound.play('click');
+      hud.setSettings(settings);
+    }
+  } catch (error) {
+    if (session !== current) return;
+    console.error('游戏界面加载失败', error);
+    show('ended', '场景文件加载失败，请检查网络后点「重新进入」加载最新版本。');
+    return;
+  }
+  const { hud, characters } = ui;
+  const flag = new URLSearchParams(location.search).get('profile');
+  const profile = flag === '1' || flag === '' ? new entry.RenderProfile(start) : undefined;
+  const net = new entry.Net();
   connection = net;
   let startupFailed = false;
   let loading = false;
@@ -202,6 +207,7 @@ function enterWorld(): void {
   net.onMessage = (msg) => {
     if (connection !== net) return;
     if (msg.t === 'createCharacter') {
+      profile?.connected();
       creating = !msg.reshape;
       void import('./characterEditor').then(({ CharacterEditor }) => {
         if (connection !== net) return;
@@ -233,6 +239,8 @@ function enterWorld(): void {
       else if (loading && msg.t !== 'snap' && msg.t !== 'hit' && msg.t !== 'heal') buffered.push(msg);
       return;
     }
+    profile?.connected();
+    profile?.mark('welcome');
     // 服务器确认新建成功后再登记，加载场景期间断线也能在下次入场继续确认。
     if (creating) controlIntro.markNew(name);
     if (msg.chatVersion === CHAT_VERSION) hud.chat.start(name, request => net.send(request));
@@ -240,15 +248,15 @@ function enterWorld(): void {
     show('resume');
     loading = true;
     setBusy(true, '正在加载场景…', true);
-    assetsPromise ??= loadAssets().catch((err: unknown) => {
-      assetsPromise = null;
-      throw err;
-    });
-    void Promise.all([assetsPromise, prepareMap(msg.seed)]).then(([assets, prepared]) => {
+    void Promise.all([
+      entry.worldAssets(characters).then(value => { profile?.mark('assets'); return value; }),
+      entry.prepareMap(msg.seed).then(value => { profile?.mark('map'); return value; }),
+    ]).then(([assets, prepared]) => {
       if (connection !== net) return;
       try {
+        profile?.mark('init');
         game = new assets.Game(app, net, hud, sound, characters, assets.items, assets.landscape, assets.nature,
-          msg.selfId, msg.seed, settings.quality, prepared.map, prepared.atlases, prepared.terrainData);
+          msg.selfId, msg.seed, settings.quality, prepared.map, prepared.atlases, prepared.terrainData, profile);
         game.setAutoAttack(settings.autoAttack);
         game.setCombatFeedback(settings.combatFeedback);
         game.setSpaceAction(settings.spaceAction);
@@ -259,7 +267,7 @@ function enterWorld(): void {
         auth.hide();
         controlIntro.showIfPending(name);
       } catch (err) {
-        failStartup(err, err instanceof WebGLContextError ? err.message : '游戏场景初始化失败，请重新进入。');
+        failStartup(err, err instanceof entry.WebGLContextError ? err.message : '游戏场景初始化失败，请重新进入。');
       }
     }, (err: unknown) => failStartup(err, '场景文件加载失败，请检查网络后点「重新进入」加载最新版本。'));
   };
@@ -295,5 +303,7 @@ function enterWorld(): void {
     }
   };
 
+  // 已有入场意图时并行下载主循环代码，地图种子和场景资源仍等 welcome。
+  void import('./game').catch(() => { /* worldAssets 负责报告错误。 */ });
   net.connect(token);
 }

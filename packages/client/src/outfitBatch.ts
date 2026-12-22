@@ -1,0 +1,99 @@
+import { BufferAttribute, Matrix4, MeshStandardMaterial, Skeleton, type BufferGeometry, type Material, type SkinnedMesh } from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import type { ItemId } from '@mmo/shared';
+
+export interface OutfitPart { mesh: SkinnedMesh; key: string }
+
+const identity = new Matrix4();
+const shared = new Map<string, { geometry: BufferGeometry; users: number }>();
+
+/** 挂载时按原材质和实际染色分组，军装还要区分不同部位的着色器参数。 */
+export function outfitPart(mesh: SkinnedMesh, source: Material | Material[], item?: ItemId): OutfitPart | undefined {
+  const { geometry, material } = mesh;
+  if (Array.isArray(source) || !(material instanceof MeshStandardMaterial) ||
+      !mesh.visible || !material.visible || material.transparent || !material.depthWrite || mesh.bindMode !== 'attached' ||
+      !mesh.bindMatrix.equals(identity) || !mesh.matrix.equals(identity) ||
+      !geometry.index || geometry.groups.length || geometry.drawRange.start ||
+      geometry.drawRange.count < geometry.index.count || Object.keys(geometry.morphAttributes).length) return;
+  const { position, skinIndex: index, skinWeight } = geometry.attributes;
+  if (position?.itemSize !== 3 || skinWeight?.itemSize !== 4 || !index || index.normalized || index.itemSize !== 4 ||
+      !(index.array instanceof Uint8Array || index.array instanceof Uint16Array)) return;
+  const layout: string[] = [];
+  for (const name of Object.keys(geometry.attributes).sort()) {
+    const a = geometry.attributes[name];
+    if (a.count !== position.count) return;
+    layout.push([name, a.itemSize, a.array.constructor.name, a.normalized, 'gpuType' in a ? a.gpuType : ''].join(':'));
+  }
+  const tint = material.userData.militaryTier ? item : material.color.toArray().join(',');
+  return { mesh, key: [source.uuid, tint, ...layout].join('|') };
+}
+
+/** 原件的坐标和法线已量化，不做空间变换。按原顺序拼接紧凑关节表，连零权重的编号也保留。 */
+function combine(meshes: SkinnedMesh[]): BufferGeometry | null {
+  const joints = meshes.reduce((n, mesh) => n + mesh.skeleton.bones.length, 0);
+  if (joints > 65536) return null;
+  const geometry = mergeGeometries(meshes.map(mesh => mesh.geometry));
+  if (!geometry) return null;
+  const indices = geometry.attributes.skinIndex;
+  // mergeGeometries 已复制属性。只在一字节容不下合并后的关节编号时另分配缓冲。
+  const data = joints > 256 && indices.array instanceof Uint8Array ? new Uint16Array(indices.array.length) : indices.array;
+  let start = 0, offset = 0;
+  for (const mesh of meshes) {
+    const end = start + mesh.geometry.attributes.skinIndex.count * 4;
+    const count = mesh.skeleton.bones.length;
+    for (let i = start; i < end; i++) {
+      if (indices.array[i] >= count) {
+        geometry.dispose();
+        return null;
+      }
+      data[i] = indices.array[i] + offset;
+    }
+    start = end;
+    offset += count;
+  }
+  if (data !== indices.array) geometry.setAttribute('skinIndex', new BufferAttribute(data, 4));
+  return geometry;
+}
+
+/** 合批只在一次换装完成后做。几何体跨人复用，骨骼、逆绑定和受击材质留在各自人物上。 */
+export function batchOutfit(parts: OutfitPart[]): (() => void) | undefined {
+  if (parts.length < 2) return;
+  const groups = new Map<string, SkinnedMesh[]>();
+  for (const { key, mesh } of parts) {
+    const group = groups.get(key);
+    if (group) group.push(mesh);
+    else groups.set(key, [mesh]);
+  }
+  const undo: (() => void)[] = [];
+  for (const meshes of groups.values()) {
+    if (meshes.length < 2) continue;
+    const key = meshes.map(m => m.geometry.id + ':' + m.skeleton.bones.length).join('/');
+    let entry = shared.get(key);
+    if (!entry) {
+      const geometry = combine(meshes);
+      if (!geometry) continue;
+      shared.set(key, entry = { geometry, users: 0 });
+    }
+    entry.users++;
+    const [first, ...others] = meshes;
+    const { geometry, skeleton } = first;
+    const combined = new Skeleton(meshes.flatMap(m => m.skeleton.bones), meshes.flatMap(m => m.skeleton.boneInverses));
+    // 异步到达的部件可能已经单独绘制过。归还各自的骨骼纹理，拆批再绘制时由 Three.js 重建。
+    for (const mesh of meshes) if (mesh.skeleton.boneTexture) mesh.skeleton.dispose();
+    // 保留每件装备的挂载组和材质。第一片代画整组，卸装前恢复，原来的逐槽释放仍然有效。
+    first.geometry = entry.geometry;
+    first.skeleton = combined;
+    for (const mesh of others) mesh.visible = false;
+    undo.push(() => {
+      first.geometry = geometry;
+      first.skeleton = skeleton;
+      for (const mesh of others) mesh.visible = true;
+      combined.dispose();
+      if (--entry.users === 0) {
+        shared.delete(key);
+        entry.geometry.dispose();
+      }
+    });
+  }
+  if (undo.length) return () => { for (const restore of undo) restore(); };
+}

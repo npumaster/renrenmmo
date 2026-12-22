@@ -1,0 +1,112 @@
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { batchOutfit, outfitPart, type OutfitPart } from '../src/outfitBatch';
+import { equipmentSkin } from '../src/skinnedEquipment';
+
+describe('蒙皮服装合批', () => {
+  it.each(['male', 'female'])('%s 的所有服装包逐顶点保持原属性、索引、骨头和逆绑定矩阵', async model => {
+    const loader = new GLTFLoader().register(parser => {
+      parser.loadTextureImage = async () => new THREE.Texture();
+      return { name: 'test-texture' };
+    });
+    for (const style of ['knight', 'mail', 'wizard', 'ranger', 'peasant']) {
+      const file = new URL('../public/models/outfits-v2/' + model + '_' + style + '.glb', import.meta.url);
+      const { scene } = await loader.parseAsync(Uint8Array.from(readFileSync(file)).buffer, '');
+      const parts: OutfitPart[] = [];
+      const originals = new Map<THREE.SkinnedMesh, THREE.SkinnedMesh>();
+      scene.traverse(original => {
+        if (!(original instanceof THREE.SkinnedMesh)) return;
+        const { geometry, skeleton } = equipmentSkin({ original, bones: original.skeleton.bones });
+        const mesh = new THREE.SkinnedMesh(geometry, original.material.clone());
+        mesh.bind(skeleton, original.bindMatrix.clone());
+        const part = outfitPart(mesh, original.material);
+        if (!part) return;
+        parts.push(part);
+        originals.set(mesh, original);
+      });
+      const restore = batchOutfit(parts);
+      expect(restore, style).toBeDefined();
+      expect(parts.filter(p => p.mesh.visible).length).toBeLessThan(parts.length);
+      for (const key of new Set(parts.map(p => p.key))) {
+        const group = parts.filter(p => p.key === key);
+        const { geometry, skeleton } = group[0].mesh;
+        let vertex = 0, index = 0, errors = 0;
+        for (const { mesh } of group) {
+          const original = originals.get(mesh)!;
+          const source = original.geometry;
+          for (let i = 0; i < source.index!.count; i++) {
+            if (geometry.index!.getX(index++) !== source.index!.getX(i) + vertex) errors++;
+          }
+          for (const name of Object.keys(source.attributes)) {
+            const a = source.attributes[name], b = geometry.attributes[name];
+            expect(b.itemSize).toBe(a.itemSize);
+            for (let i = 0; i < a.count; i++) for (let c = 0; c < a.itemSize; c++) {
+              const from = a.getComponent(i, c), to = b.getComponent(i + vertex, c);
+              if (name === 'skinIndex') {
+                if (skeleton.bones[to] !== original.skeleton.bones[from] ||
+                    !skeleton.boneInverses[to].equals(original.skeleton.boneInverses[from])) errors++;
+              } else if (from !== to) errors++;
+            }
+          }
+          vertex += source.attributes.position.count;
+        }
+        expect(errors, style).toBe(0);
+        expect(vertex).toBe(geometry.attributes.position.count);
+        expect(index).toBe(geometry.index!.count);
+      }
+      restore!();
+      expect(parts.every(p => p.mesh.visible)).toBe(true);
+    }
+  });
+
+  it('关节编号跨过 255 时扩容，合批和拆分分别释放单件和合并后的骨骼纹理', () => {
+    const source = new THREE.MeshStandardMaterial();
+    const geometry = new THREE.PlaneGeometry();
+    geometry.setAttribute('skinIndex', new THREE.Uint8BufferAttribute(new Uint8Array(16).fill(129), 4));
+    geometry.setAttribute('skinWeight', new THREE.Float32BufferAttribute(new Float32Array(16).fill(.25), 4));
+    const parts = [0, 1].map(() => {
+      const mesh = new THREE.SkinnedMesh(geometry, source.clone());
+      mesh.bind(new THREE.Skeleton(Array.from({ length: 130 }, () => new THREE.Bone())));
+      mesh.skeleton.computeBoneTexture();
+      return outfitPart(mesh, source)!;
+    });
+    const single = parts.map(({ mesh }) => mesh.skeleton);
+    const restore = batchOutfit(parts);
+    const { geometry: merged, skeleton } = parts[0].mesh;
+    expect(merged.attributes.skinIndex.array).toBeInstanceOf(Uint16Array);
+    expect(merged.attributes.skinIndex.getX(4)).toBe(259);
+    expect(skeleton.bones[259]).toBe(single[1].bones[129]);
+    expect(geometry.attributes.skinIndex.getX(0)).toBe(129);
+    for (const skin of single) expect(skin.boneTexture).toBeNull();
+    skeleton.computeBoneTexture();
+    restore!();
+    expect(skeleton.boneTexture).toBeNull();
+    expect(parts[0].mesh.skeleton).toBe(single[0]);
+    expect(parts[0].mesh.geometry).toBe(geometry);
+  });
+
+  it('不同染色、军装槽位、部分绘制和不同绑定姿势保留独立网格', () => {
+    const geometry = new THREE.PlaneGeometry();
+    geometry.setAttribute('skinIndex', new THREE.Uint8BufferAttribute(new Uint8Array(16), 4));
+    const source = new THREE.MeshStandardMaterial();
+    const a = new THREE.SkinnedMesh(geometry, source.clone());
+    const b = new THREE.SkinnedMesh(geometry, source.clone());
+    expect(outfitPart(a, source)).toBeUndefined();
+    geometry.setAttribute('skinWeight', new THREE.Float32BufferAttribute(new Float32Array(16).fill(.25), 4));
+    b.material.color.set(0xff0000);
+    expect(outfitPart(a, source)!.key).not.toBe(outfitPart(b, source)!.key);
+    b.material.color.copy(a.material.color);
+    a.material.userData.militaryTier = b.material.userData.militaryTier = 1;
+    expect(outfitPart(a, source, 'plate_chest_1')!.key).not.toBe(outfitPart(b, source, 'plate_hands_1')!.key);
+    b.bindMatrix.makeTranslation(1, 0, 0);
+    expect(outfitPart(b, source)).toBeUndefined();
+    b.bindMatrix.identity();
+    geometry.setDrawRange(0, 3);
+    expect(outfitPart(b, source)).toBeUndefined();
+    geometry.setDrawRange(0, Infinity);
+    b.material.transparent = true;
+    expect(outfitPart(b, source)).toBeUndefined();
+  });
+});

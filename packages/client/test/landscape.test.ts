@@ -320,6 +320,42 @@ it('手机横屏迎着晨光看河岸，桥头路牌在画外时仍保留右边�
   resources.dispose();
 });
 
+it('16 米分组的实例裁剪仅上传变化区间，未上传的改动不被下一次裁剪覆盖', () => {
+  const resources = new SceneryResources(new THREE.Texture(), new THREE.Texture());
+  const trees = new Scenery();
+  for (const x of [1, 4, 7, 10, 13, 17]) trees.add('wood', [x, 1, 1], [.5, 2, .5], x * 0x0e0000, { detail: true });
+  trees.build(resources);
+  expect(trees.group.children).toHaveLength(2);
+  const mesh = trees.group.children[0] as THREE.InstancedMesh;
+  const matrix = mesh.instanceMatrix, color = mesh.instanceColor!;
+  expect([matrix.usage, color.usage]).toEqual([THREE.DynamicDrawUsage, THREE.DynamicDrawUsage]);
+  const matrices = matrix.array.slice(), colors = color.array.slice();
+  const view = new THREE.Frustum();
+  // 模拟镜头按顺序看到不同的实例集合，所有区块自身的包围盒始终可见。
+  const select = (...xs: number[]) => {
+    view.intersectsBox = box => box.max.x - box.min.x > 3 || xs.includes(Math.round((box.min.x + box.max.x) / 2));
+    trees.update(view, { x: 0, z: 0 });
+  };
+  select(1, 4, 10);
+  expect(mesh.count).toBe(3);
+  expect(matrix.updateRanges).toEqual([{ start: 32, count: 16 }]);
+  expect(color.updateRanges).toEqual([{ start: 6, count: 3 }]);
+  expect(matrix.array[44]).toBe(10);
+  expect(color.getX(2)).toBe(colors[9]);
+  const version = matrix.version;
+  select(1, 4, 10);
+  expect(matrix.version).toBe(version);
+  select(1, 7, 10);
+  expect(matrix.updateRanges).toEqual([{ start: 16, count: 32 }]);
+  expect(color.updateRanges).toEqual([{ start: 3, count: 6 }]);
+  matrix.clearUpdateRanges(); color.clearUpdateRanges();
+  select(1, 4, 7, 10, 13);
+  expect(mesh.count).toBe(5);
+  expect(matrix.array).toEqual(matrices);
+  expect(color.array).toEqual(colors);
+  trees.dispose(); resources.dispose();
+});
+
 it('月影与日影在树林两边轮转，单株裁剪随光源改变，矩阵原件不变', () => {
   const resources = new SceneryResources(new THREE.Texture(), new THREE.Texture());
   const trees = new Scenery();

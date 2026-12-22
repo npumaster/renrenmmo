@@ -54,7 +54,7 @@ it('变为重点玩家或拉弓时立即结清剩余时间，更换模型不会�
   expect(clock.step(.01, true)).toBe(.01);
 });
 
-it('拥挤时优先为选中者和攻击者逐帧播放动作，低画质有独立名额', () => {
+it('拥挤时优先为选中者和攻击者逐帧播放动作，低画质与超清档有独立名额', () => {
   const people = Array.from({ length: 96 }, (_, id) => ({ id, distance2: id * id, pinned: id >= 94, foreground: id === 23 }));
   for (const low of [true, false]) {
     const ids = foregroundPlayers(people, low);
@@ -62,6 +62,9 @@ it('拥挤时优先为选中者和攻击者逐帧播放动作，低画质有独�
     expect([...ids]).toEqual(expect.arrayContaining([0, 94, 95]));
     expect(ids.has(50)).toBe(false);
   }
+  const ultra = foregroundPlayers(people, false, true);
+  expect(ultra.size).toBe(32);
+  expect([...ultra]).toEqual(expect.arrayContaining([0, 94, 95]));
 });
 
 it('头顶信息与逐帧动画按角色间距和当前画质分配', () => {

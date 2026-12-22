@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 
 const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
@@ -30,6 +31,60 @@ interface RouteInfo {
   fulfill(response: { status: number; contentType: string; body: string }): Promise<void>;
   abort(error: string): Promise<void>;
 }
+
+it.skipIf(!chromiumPath)('登录前和继续游戏页面空闲时不取场景代码，提交后先加载代码，收到 welcome 才加载场景', async () => {
+  const { chromium } = createRequire(new URL('../../../tools/models/package.json', import.meta.url))('playwright-core');
+  const { createServer } = await import('vite');
+  const server = await createServer({
+    root: fileURLToPath(new URL('..', import.meta.url)), logLevel: 'error',
+    server: { host: '127.0.0.1', port: 0, hmr: false, watch: null },
+  });
+  const browser = await chromium.launch({ executablePath: chromiumPath, args: ['--no-sandbox'] });
+  try {
+    await server.listen();
+    const page = await browser.newPage();
+    const paths: string[] = [], errors: string[] = [];
+    page.on('request', (req: RequestInfo) => paths.push(new URL(req.url()).pathname));
+    page.on('pageerror', (error: Error) => errors.push(error.message));
+    let joined = false;
+    await page.routeWebSocket('**/ws', (ws: { onMessage(fn: (data: string) => void): void }) => {
+      ws.onMessage(data => { if (JSON.parse(data).t === 'join') joined = true; });
+    });
+    let accept!: () => void;
+    const response = new Promise<void>(resolve => { accept = resolve; });
+    await page.route('**/api/login', async (route: RouteInfo) => {
+      await response;
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ name: '旅人', token: 'test' }) });
+    });
+    const gameCode = () => paths.filter(path => /\/(gameEntry|game|hud|entities)\.ts$/.test(path));
+    const world = () => paths.filter(path => /\.glb$|\/mapWorker\.ts$/.test(path));
+    await page.goto(server.resolvedUrls!.local[0], { waitUntil: 'networkidle' });
+    await page.locator('#primary-button').click();
+    expect(gameCode()).toEqual([]);
+    expect(world()).toEqual([]);
+    await page.locator('#username-input').fill('旅人');
+    await page.locator('#password-input').fill('test-password');
+    const prefetch = page.waitForRequest((req: RequestInfo) => new URL(req.url()).pathname === '/src/gameEntry.ts');
+    await page.locator('#primary-button').click();
+    await prefetch;
+    expect(joined).toBe(false);
+    expect(world()).toEqual([]);
+    accept();
+    await expect.poll(() => joined, { timeout: 15000 }).toBe(true);
+    await page.waitForLoadState('networkidle');
+    expect(gameCode()).toContain('/src/game.ts');
+    expect(world()).toEqual([]);
+    paths.length = 0;
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.locator('#overlay[data-view=resume]').waitFor();
+    expect(gameCode()).toEqual([]);
+    expect(world()).toEqual([]);
+    expect(errors).toEqual([]);
+  } finally {
+    await browser.close();
+    await server.close();
+  }
+}, 45000);
 
 for (const scenario of ['禁用 JavaScript', '入口脚本加载失败']) {
   it.skipIf(!chromiumPath)(`${scenario}时点击与回车不能提交，原生提交也不携带凭据`, async () => {

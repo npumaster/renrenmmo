@@ -34,11 +34,11 @@ export function distantPlayer(active: boolean, distance2: number, pixels: number
 }
 
 /** 优先为近处和交战目标逐帧播放动画、显示头顶信息。 */
-export function foregroundPlayers(members: CrowdMember[], low: boolean): Set<number> {
+export function foregroundPlayers(members: CrowdMember[], low: boolean, ultra = false): Set<number> {
   const nearest = members.filter(m => m.pinned || m.distance2 <= (low ? 24 : 36) ** 2);
   const score = (m: CrowdMember) => m.distance2 * (m.foreground ? .8 : 1);
   nearest.sort((a, b) => Number(b.pinned) - Number(a.pinned) || score(a) - score(b) || a.id - b.id);
-  return new Set(nearest.slice(0, low ? 12 : 24).map(m => m.id));
+  return new Set(nearest.slice(0, low ? 12 : ultra ? 32 : 24).map(m => m.id));
 }
 
 type PlayerView = Pick<EntityView, 'installPendingOutfit' | 'installPendingEquipment'>;

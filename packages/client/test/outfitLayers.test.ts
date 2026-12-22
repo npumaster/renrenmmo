@@ -79,6 +79,68 @@ function bodyVisible(view: EntityView, layer: string) {
 async function settled() { await Promise.resolve(); await Promise.resolve(); }
 
 describe('基础身体与服务器装备的显示分层', () => {
+  it('简化投影按矩阵槽位比较，站定和只缩小数量时无需上传', () => {
+    const shadows = new CrowdShadows(), attr = shadows.mesh.instanceMatrix;
+    const a = new THREE.Group(), b = new THREE.Group(), c = new THREE.Group();
+    a.position.x = 1.23; b.position.x = 4.56; c.position.x = 7.89;
+    function draw(...people: THREE.Group[]) {
+      attr.clearUpdateRanges();
+      shadows.begin();
+      for (const actor of people) shadows.add(actor, 1.8);
+      shadows.finish();
+      expect(shadows.mesh.count).toBe(people.length);
+      return attr.updateRanges;
+    }
+    expect(draw(a, b, c)).toEqual([{ start: 0, count: 48 }]);
+    expect(draw(a, b, c)).toEqual([]);
+    b.position.z += .25;
+    expect(draw(a, b, c)).toEqual([{ start: 16, count: 16 }]);
+    expect(draw(a, b)).toEqual([]);
+    expect(draw(a, c)).toEqual([{ start: 16, count: 16 }]);
+    expect(draw()).toEqual([]);
+    expect(shadows.mesh.visible).toBe(false);
+    shadows.dispose();
+  });
+
+  it('同款不同顺序到达共用合批几何体，卸下主片时恢复其他槽位，最后离场才释放', () => {
+    const f = fixture();
+    const chest = f.gear('plate_chest_1').source, hands = f.gear('plate_hands_1').source;
+    const primary = chest.model.scene.getObjectByName('Outfit_chest')!.children[0] as THREE.SkinnedMesh;
+    const secondary = hands.model.scene.getObjectByName('Outfit_hands')!.children[0] as THREE.SkinnedMesh;
+    secondary.material = primary.material;
+    for (const part of [primary, secondary]) part.geometry.setIndex([0, 0, 0]);
+    vi.mocked(f.assets.cachedEquipment).mockImplementation(id => id === 'plate_chest_1' ? chest : hands);
+    const a = f.create(), b = f.create('player', false);
+    a.setEquipment({ hands: 'plate_hands_1' });
+    a.setEquipment({ chest: 'plate_chest_1', hands: 'plate_hands_1' });
+    b.installPendingOutfit();
+    b.setEquipment({ chest: 'plate_chest_1', hands: 'plate_hands_1' });
+    b.installPendingEquipment(2);
+    const main = (v: EntityView) => v.root.getObjectByName('item_plate_chest_1')!.children[0] as THREE.SkinnedMesh;
+    const sleeve = a.root.getObjectByName('item_plate_hands_1')!.children[0] as THREE.SkinnedMesh;
+    const source = sleeve.geometry;
+    a.update(0); b.update(0);
+    const shared = main(a).geometry;
+    expect(shared.index!.count).toBe(6);
+    expect(main(b).geometry).toBe(shared);
+    expect(main(a).skeleton).not.toBe(main(b).skeleton);
+    expect(main(a).material).not.toBe(main(b).material);
+    expect(sleeve.visible).toBe(false);
+    const free = vi.spyOn(shared, 'dispose');
+    const freeSkeleton = vi.spyOn(main(a).skeleton, 'dispose');
+    a.update(.1);
+    expect(freeSkeleton).not.toHaveBeenCalled();
+    a.setEquipment({ hands: 'plate_hands_1' });
+    expect(sleeve.visible).toBe(true);
+    expect(sleeve.geometry).toBe(source);
+    expect(freeSkeleton).toHaveBeenCalledOnce();
+    expect(free).not.toHaveBeenCalled();
+    a.dispose(); b.dispose();
+    expect(free).toHaveBeenCalledOnce();
+    expect(primary.geometry.index!.count).toBe(3);
+    expect(secondary.geometry.index!.count).toBe(3);
+  });
+
   it('流畅档只简化非重点站立玩家的投影，异步装备、画质切换和离场没有残留', async () => {
     const f = fixture(), shadows = new CrowdShadows();
     const remote = f.create('player', false), self = f.create(), npc = f.create('npc');

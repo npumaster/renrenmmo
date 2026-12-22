@@ -18,7 +18,7 @@ const cpuOnly = !!values['cpu-only'], frames = Number(values.frames ?? (cpuOnly 
 if (cpuOnly && values.gpu) throw new Error('--gpu 需要完整绘制，不能与 --cpu-only 一起使用。');
 const sizes = { desktop: [1280, 720], landscape: [844, 390], portrait: [390, 844] };
 if (!Object.hasOwn(sizes, device) || !['solo', 'crowd', 'battle', 'mixed', 'spread'].includes(scene) ||
-  !['low', 'high'].includes(quality) ||
+  !['low', 'high', 'ultra'].includes(quality) ||
   !Number.isInteger(frames) || frames < 1 || frames > 3600) {
   throw new Error('请检查场景、设备、画质和帧数，详见 docs/CLIENT_RENDERING.md。');
 }
@@ -86,9 +86,14 @@ function install({ scene, frames, cpuOnly, gpu, quality }) {
       }
     }
     function finish(deadline) {
-      if (performance.now() > deadline && pending.length) timing = 'timeout';
+      // 软件光栅化可能推迟定时器回调。先读已经就绪的结果，再判断还要等多久。
       collect();
-      if (pending.length) return setTimeout(() => finish(deadline), 16);
+      if (pending.length) {
+        if (performance.now() < deadline) return setTimeout(() => finish(deadline), 16);
+        timing = 'timeout';
+        for (const { query } of pending) gl.deleteQuery(query);
+        pending.length = 0;
+      }
       if (timing === 'ok' && rows.some(r => !(r.gpu > 0))) timing = 'invalid';
       if (timing !== 'ok') for (const r of rows) delete r.gpu;
       window.profile = { rows, renderer, timing };
@@ -158,7 +163,9 @@ function install({ scene, frames, cpuOnly, gpu, quality }) {
       if (sampling()) rows.push(row);
       if (rows.length === frames) {
         game.renderer.setAnimationLoop(null);
-        finish(performance.now() + 30000);
+        // 停止帧循环后不再有下一帧自动提交。只在采样完成后显式提交剩余查询。
+        if (pending.length) gl.flush();
+        finish(performance.now() + 90_000);
       }
       index++;
     };
@@ -210,7 +217,7 @@ async function run(browser, origin) {
   mkdirSync(dir, { recursive: true });
   const file = resolve(dir, [scene, device, cpuOnly ? 'cpu' : 'full', Date.now()].join('-'));
   writeFileSync(file + '.json', JSON.stringify({ ...result, rows }, null, 2));
-  if (!cpuOnly) await page.screenshot({ path: file + '.png' });
+  if (!cpuOnly) await page.screenshot({ path: file + '.png', timeout: 180_000 });
   console.log(JSON.stringify({ ...result, file: file + '.json' }, null, 2));
 }
 

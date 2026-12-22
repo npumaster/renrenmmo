@@ -111,6 +111,13 @@ export class PreviewStudio {
     const high = this.quality.detailedSurfaces();
     this.reflections.surfaces.setHigh(high);
     renderer.setPixelRatio(this.quality.pixelRatio(devicePixelRatio));
+    const shadowSize = this.quality.ultra ? 2048 : 1024;
+    const shadow = this.key.shadow;
+    if (shadow.mapSize.x !== shadowSize) {
+      shadow.map?.dispose();
+      shadow.map = null;
+      shadow.mapSize.set(shadowSize, shadowSize);
+    }
     renderer.shadowMap.enabled = this.key.castShadow = high;
     if (high && this.reflections.texture) {
       const room = new RoomEnvironment();

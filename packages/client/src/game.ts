@@ -16,7 +16,7 @@ import type { PartyErrorReason } from '@mmo/shared';
 import { StrikeSounds } from './interactionFeedback';
 import { InteractionView } from './interactionView';
 import * as THREE from 'three';
-import { CSS2DRenderer } from 'three/addons/renderers/CSS2DRenderer.js';
+import { LabelRenderer } from './labelRenderer';
 import {
   ANCIENT_DRAGON, MINING_MS, CONTRIBUTION_ELIGIBLE_RATIO, AOI_CELL_SIZE, APPEARANCE_CHANGE_COOLDOWN_MS, bagTotals, carriedItems, attackProfile, isPistol, STAFF_RANGE,
   CLIENT_SHOP_RANGE, CLIENT_WAREHOUSE_RANGE, dragonLegendaryPercent,
@@ -90,6 +90,7 @@ import type { Net } from './net';
 import { pickDropLabel, pickEntity, screenPickCandidate } from './picking';
 import type { PickCandidate } from './picking';
 import { RenderQuality } from './renderQuality';
+import type { RenderProfile } from './renderProfile';
 import { foregroundPlayers, installPlayerModels } from './crowd';
 import type { CrowdMember } from './crowd';
 import type { QualityMode, SpaceAction } from './settings';
@@ -212,7 +213,7 @@ export class Game {
   private readonly renderer: THREE.WebGLRenderer;
   private readonly viewport = new THREE.Vector2();
   private readonly portraits: CharacterPortraits;
-  private readonly labels: CSS2DRenderer;
+  private readonly labels: LabelRenderer;
   private readonly world: WorldScene;
   private readonly soundtrack: ValleyAudio;
   private readonly strikeSounds = new StrikeSounds();
@@ -342,6 +343,7 @@ export class Game {
     preparedMap?: GameMap,
     atlases?: MapAtlases,
     terrainData?: TerrainLayerData,
+    private readonly profile?: RenderProfile,
   ) {
     // 用服务器下发的种子生成和服务端完全相同的地图。
     const map = preparedMap ?? generateMap(seed);
@@ -357,7 +359,9 @@ export class Game {
       (x, z) => isWalkable(map, x, z) && !villageAt(this.villages, Math.floor(x) + .5, Math.floor(z) + .5),
     );
     this.renderer = createGameRenderer(false);
+    profile?.mark('setup');
     this.world = new WorldScene(map, landscape, this.renderer, nature, terrainData);
+    profile?.mark('world');
     this.soundtrack = new ValleyAudio(map,this.villages,this.dragonPoint);
     this.world.footprints.onStep = (x, z, boots, landing) => {
       this.footfall = { cue: stepCue(map, x, z, boots), landing };
@@ -426,6 +430,7 @@ export class Game {
       this.cancelKeyboard(); this.relics.interrupt(); this.interactions.closeForge(); this.quest?.interrupt();
       this.headingToWarehouse = null;
     };
+    profile?.mark('actors');
     this.quality.setMode(qualityMode);
     this.applyQuality();
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -441,7 +446,7 @@ export class Game {
     );
 
     // 名字、血条和伤害数字用 DOM 元素叠在画面上，文字清晰，也不用自己画字。
-    this.labels = new CSS2DRenderer();
+    this.labels = new LabelRenderer();
     this.labels.domElement.className = 'label-layer';
     container.appendChild(this.labels.domElement);
 
@@ -553,6 +558,7 @@ export class Game {
     window.addEventListener('blur', this.onBlur);
     document.addEventListener('visibilitychange', this.onVisibilityChange);
     this.resize();
+    profile?.attach(container);
     this.renderer.setAnimationLoop(this.frame);
   }
 
@@ -1044,6 +1050,7 @@ export class Game {
     this.cancelKeyboard();
     this.autoAttack.reset();
     this.renderer.setAnimationLoop(null);
+    this.profile?.dispose();
     window.removeEventListener('resize', this.resize);
     window.removeEventListener('keydown', this.onTabKeyDown, true);
     window.removeEventListener('keydown', this.onKeyDown);
@@ -1851,7 +1858,11 @@ export class Game {
   };
 
   private readonly onVisibilityChange = (): void => {
-    if (document.visibilityState === 'hidden') this.onBlur();
+    this.profile?.reset();
+    if (document.visibilityState === 'hidden') {
+      this.quality.update(performance.now(), false);
+      this.onBlur();
+    }
   };
 
   private readonly onLandscapeTouchChange = (): void => {
@@ -2776,7 +2787,8 @@ export class Game {
 
   setQuality(mode: QualityMode): void {
     const wasReduced = this.quality.lowDetail;
-    if (this.quality.setMode(mode)) this.applyQuality(wasReduced);
+    const wasUltra = this.quality.ultra;
+    if (this.quality.setMode(mode)) this.applyQuality(wasReduced, wasUltra);
   }
 
   private applyResolution(): void {
@@ -2785,12 +2797,12 @@ export class Game {
     if (this.renderer.getPixelRatio() !== ratio) this.renderer.setPixelRatio(ratio);
   }
 
-  private applyQuality(wasReduced?: boolean): void {
+  private applyQuality(wasReduced?: boolean, wasUltra = false): void {
     this.applyResolution();
     const reduced = this.quality.lowDetail;
-    if (wasReduced !== reduced) {
+    if (wasReduced !== reduced || wasUltra !== this.quality.ultra) {
       this.nextCrowdAt = 0;
-      this.world.setReducedDetail(reduced);
+      this.world.setReducedDetail(reduced, this.quality.ultra);
       this.selfView?.setReducedDetail(reduced);
       for (const remote of this.remotes.values()) remote.view.setReducedDetail(reduced);
     }
@@ -2815,7 +2827,10 @@ export class Game {
     this.lastFrameAt = now;
 
     const wasReduced = this.quality.lowDetail;
-    if (this.quality.update(now, document.visibilityState === 'visible')) this.applyQuality(wasReduced);
+    if (this.quality.update(now, document.visibilityState === 'visible')) {
+      if (wasReduced === this.quality.lowDetail) this.applyResolution();
+      else this.applyQuality(wasReduced);
+    }
 
     if (this.threatExpiresAt && now >= this.threatExpiresAt) this.resetThreat();
     this.input.update(now);
@@ -2866,7 +2881,7 @@ export class Game {
         id, distance2: (r.x - this.local.x) ** 2 + (r.z - this.local.z) ** 2, foreground: r.view.inForeground,
         pinned: id === this.selectedId || (id === this.attackerId && now < this.attackerUntil),
       });
-      this.foregroundIds = foregroundPlayers(people, this.quality.lowDetail);
+      this.foregroundIds = foregroundPlayers(people, this.quality.lowDetail, this.quality.ultra);
     }
     installPlayerModels(this.remotes, this.foregroundIds, this.quality.lowDetail);
     let monsters = 0;
@@ -2943,7 +2958,9 @@ export class Game {
     this.hud.setAppearanceAvailability(appearance.available, appearance.note);
 
     this.mageEffects.update(this.net.serverNow(), this.rig.camera, this.selfId, this.selectedId, this.quality.lowDetail, now);
+    const beforeRender = this.profile ? performance.now() : 0;
     renderWorld(this.renderer, this.labels, this.world.scene, this.rig.camera);
+    this.profile?.rendered(beforeRender, this.renderer);
     this.portraits.queue.update();
 
     this.hud.frame(now, {
@@ -2957,5 +2974,6 @@ export class Game {
       corrections: this.local.corrections,
       serverNow: this.net.serverNow(),
     });
+    this.profile?.finish(now, this.renderer, this.quality, this.remotes.size, this.drops.size);
   };
 }

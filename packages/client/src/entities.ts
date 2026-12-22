@@ -25,6 +25,7 @@ import { BASE_BODY_LAYERS, npcOutfitRef, wornModelRef } from './equipmentModels'
 import type { BodyLayer } from './equipmentModels';
 import { bestSetGlow, SetGlow } from './setVisuals';
 import { tintOutfitMaterial } from './outfitMaterials';
+import { batchOutfit, outfitPart, type OutfitPart } from './outfitBatch';
 import { loadModelSource } from './modelSources';
 import { ModelSubscriptions } from './modelSubscriptions';
 import { bindPlayerBody } from './bodyBatch';
@@ -71,7 +72,7 @@ interface WornSource {
   covers: readonly BodyLayer[];
 }
 
-interface WornLayer { parts: THREE.Object3D[]; covers: readonly BodyLayer[] }
+interface WornLayer { parts: THREE.Object3D[]; covers: readonly BodyLayer[]; batch?: OutfitPart[] }
 
 /** 创建一个角色的显示对象需要的信息。 */
 export interface EntityViewInfo {
@@ -541,6 +542,8 @@ export class EntityView {
   private bindPose: THREE.Object3D | null = null;
   private readonly worn = new Map<EquipSlot, WornLayer>();
   private npcOutfit: WornLayer | null = null;
+  private outfitDirty = false;
+  private restoreOutfit?: () => void;
   private readonly equipmentRequests: Partial<Record<EquipSlot, number>> = {};
   private readonly stopEquipmentLoads: Partial<Record<EquipSlot, (() => void) | undefined>> = {};
   private readonly pendingEquipment = new Map<EquipSlot, () => void>();
@@ -1435,6 +1438,7 @@ export class EntityView {
     if (!bindings) return null;
     // loadModel 已更新静态服装源的世界矩阵。绑定时显式提供原绑定矩阵，无需重算整个人物。
     const group = new THREE.Group();
+    const batch: OutfitPart[] = [];
     group.name = item ? `item_${item}` : 'npc_outfit';
     for (const binding of bindings) {
       const { original } = binding;
@@ -1464,13 +1468,28 @@ export class EntityView {
       mesh.receiveShadow = true;
       mesh.boundingSphere = CULLING_SPHERE;
       group.add(mesh);
+      const part = outfitPart(mesh, original.material, item);
+      if (part) batch.push(part);
     }
     target.add(group);
-    return { parts: [group], covers: source.covers };
+    if (batch.length) this.outfitDirty = true;
+    return { parts: [group], covers: source.covers, batch };
+  }
+
+  private unbatchOutfit(): void {
+    // 远景可能临时换过索引。先还原合批几何体，再拆到各部件，最后才可释放装备。
+    this.clearPlayerLod();
+    this.restoreOutfit?.();
+    this.restoreOutfit = undefined;
   }
 
   private removeWorn(slot: EquipSlot): void {
-    for (const part of this.worn.get(slot)?.parts ?? []) {
+    const layer = this.worn.get(slot);
+    if (layer?.batch?.length) {
+      this.unbatchOutfit();
+      this.outfitDirty = true;
+    }
+    for (const part of layer?.parts ?? []) {
       disposeSkeletons(part);
       part.traverse(child => {
         const mesh = child as THREE.Mesh;
@@ -1852,6 +1871,14 @@ export class EntityView {
   }
 
   update(dt: number, screenUp = THREE.Object3D.DEFAULT_UP, frameTime = performance.now()): void {
+    if (this.outfitDirty) {
+      // 同一帧内多个部位到达只拼一次，固定槽位顺序使不同到达顺序的玩家共用缓存。
+      this.unbatchOutfit();
+      const parts = EQUIP_SLOTS.flatMap(slot => this.worn.get(slot)?.batch ?? []);
+      if (this.npcOutfit?.batch) parts.push(...this.npcOutfit.batch);
+      this.restoreOutfit = batchOutfit(parts);
+      this.outfitDirty = false;
+    }
     this.enchantEffect?.update(dt);
     if (this.magePose && (this.dead || performance.now() >= this.mageDeadline || this.combatPose)) {
       this.magePose = null; this.refreshAction();
@@ -1973,7 +2000,8 @@ export class EntityView {
   }
 
   private clearOutfit(): void {
-    this.clearPlayerLod();
+    this.unbatchOutfit();
+    this.outfitDirty = false;
     this.contacts = undefined;
     this.relicBag?.removeFromParent();
     for (const slot of EQUIP_SLOTS) {

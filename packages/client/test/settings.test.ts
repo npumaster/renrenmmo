@@ -124,4 +124,14 @@ describe('本机游戏设置', () => {
     local.setItem('mmo25d.settings', '{"autoRetaliate":"false"}');
     expect(loadSettings(local).autoAttack).toBe(true);
   });
+
+  it('场景画质接受新增的超清档，非法值回退到自动', () => {
+    const local = storage();
+    local.setItem('mmo25d.settings.quality', '"ultra"');
+    expect(loadSettings(local).quality).toBe('ultra');
+    saveSettings({ quality: 'ultra' }, local);
+    expect(loadSettings(local).quality).toBe('ultra');
+    local.setItem('mmo25d.settings.quality', '"extreme"');
+    expect(loadSettings(local).quality).toBe('auto');
+  });
 });

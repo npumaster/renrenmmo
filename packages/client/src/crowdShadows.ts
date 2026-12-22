@@ -1,5 +1,6 @@
 import { MAX_VISIBLE_PLAYERS } from '@mmo/shared';
 import { CapsuleGeometry, DynamicDrawUsage, InstancedMesh, Matrix4, MeshBasicMaterial, type Object3D } from 'three';
+import { updateInstances } from './instanceUpdates';
 
 // 地图主相机只看第 0 层。独立的投影几何体只给日月阴影相机使用。
 export const PLAYER_SHADOW_LAYER = 2;
@@ -19,6 +20,8 @@ export function setSimpleShadow(root: Object3D, simple: boolean): void {
 export class CrowdShadows {
   readonly mesh = new InstancedMesh(new CapsuleGeometry(.17, .66, 2, 6), new MeshBasicMaterial(), MAX_VISIBLE_PLAYERS);
   private readonly matrix = new Matrix4();
+  private first = MAX_VISIBLE_PLAYERS;
+  private end = 0;
 
   constructor() {
     this.mesh.layers.set(PLAYER_SHADOW_LAYER);
@@ -30,18 +33,28 @@ export class CrowdShadows {
     this.mesh.visible = false;
   }
 
-  begin(): void { this.mesh.count = 0; }
+  begin(): void {
+    this.mesh.count = this.end = 0;
+    this.first = MAX_VISIBLE_PLAYERS;
+  }
 
   add(root: Object3D, height: number): void {
     if (!root.visible || this.mesh.count >= MAX_VISIBLE_PLAYERS) return;
     const { x, y, z } = root.position;
-    this.matrix.makeScale(height, height, height).setPosition(x, y + height / 2, z);
-    this.mesh.setMatrixAt(this.mesh.count++, this.matrix);
+    const index = this.mesh.count++, offset = index * 16, data = this.mesh.instanceMatrix.array;
+    // 胶囊体只有统一缩放和平移。按实际写入的 Float32 精度比较，站定时不再上传。
+    const center = y + height / 2;
+    if (data[offset] === Math.fround(height) && data[offset + 12] === Math.fround(x) &&
+        data[offset + 13] === Math.fround(center) && data[offset + 14] === Math.fround(z)) return;
+    this.matrix.makeScale(height, height, height).setPosition(x, center, z);
+    this.mesh.setMatrixAt(index, this.matrix);
+    this.first = Math.min(this.first, index);
+    this.end = index + 1;
   }
 
   finish(): void {
     this.mesh.visible = this.mesh.count > 0;
-    if (this.mesh.visible) this.mesh.instanceMatrix.needsUpdate = true;
+    updateInstances(this.mesh.instanceMatrix, this.first, this.end);
   }
 
   dispose(): void {

@@ -104,6 +104,25 @@ input, select { font-weight: 400; }
   pointer-events: none;
 }
 
+.render-profile {
+  position: fixed;
+  top: max(6px, env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 1000;
+  max-width: 94vw;
+  width: max-content;
+  padding: 5px 8px;
+  border-radius: 4px;
+  background: #071219d9;
+  color: #d5f7df;
+  font: 11px/1.35 var(--font-hud);
+  font-variant-numeric: tabular-nums;
+  white-space: pre-wrap;
+  pointer-events: none;
+  user-select: none;
+}
+
 .name-label {
   font-weight: 500;
   font-family: var(--font-hud);
@@ -2177,6 +2196,7 @@ button.bag-cell { cursor: pointer; }
 .menu-pref fieldset { position: relative; margin: 0; padding: 8px 0; min-width: 0; border: 0; }
 .menu-pref fieldset legend { float: left; display: flex; align-items: center; height: 32px; font-size: 14px; }
 .menu-segments { display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px; width: 66%; margin-left: auto; }
+.menu-segments.quality-modes { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .menu-segments.space-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .menu-segments.control-modes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .menu-hint { width: 100%; margin: 5px 0 0; color: #aaa58f; font-size: 11px; line-height: 1.45; }
@@ -2297,6 +2317,7 @@ button.bag-cell { cursor: pointer; }
   .password-reveal { min-height: 44px; }
   .menu-pref fieldset legend { height: 44px; }
   .menu-segments { min-width: 138px; grid-template-columns: repeat(3, minmax(44px, 1fr)); }
+  .menu-segments.quality-modes { min-width: 184px; grid-template-columns: repeat(4, minmax(44px, 1fr)); }
   .menu-segments.space-actions { grid-template-columns: repeat(2, minmax(44px, 1fr)); }
   .menu-about-links > div { min-height: 44px; }
 }

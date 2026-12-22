@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { updateInstances } from './instanceUpdates';
 import { Terrain } from '@mmo/shared';
 import type { GameMap, Point } from '@mmo/shared';
 import { sole } from './assets/landscape/ground.generated';
@@ -121,8 +122,9 @@ export class Footprints {
   readonly mesh;
   private readonly stamp = new THREE.InstancedBufferAttribute(new Float32Array(HIGH.count*3), 3);
   private readonly slots = Array.from({ length: HIGH.count }, () => ({
-    birth: 0, duration: 0, strength: 0, local: false, side: 1, boots: false, matrix: new THREE.Matrix4(),
+    birth: 0, duration: 0, strength: 0, local: false, side: 1, boots: false, matrix: new THREE.Matrix4(), dirty: false,
   }));
+  private readonly painted: typeof this.slots = [];
   private readonly scratch = new THREE.Vector3();
   private readonly nearby: Walker[] = [];
   private budget = HIGH;
@@ -180,6 +182,7 @@ export class Footprints {
       for (let i = 1; i < this.budget.count; i++) if (this.slots[i].birth < slot.birth) slot = this.slots[i];
     }
     if (!slot) return;
+    slot.dirty = true;
     slot.local = this.local;
     slot.birth = this.now;
     slot.duration = surface.ms;
@@ -211,22 +214,38 @@ export class Footprints {
       this.nearby[i] = actor;
     }
     for (const actor of this.nearby) actor.sampleFeet(now, this.emit);
-    let count = 0;
+    let count = 0, firstMatrix = HIGH.count, endMatrix = 0, firstStamp = HIGH.count, endStamp = 0;
     for (let i = 0; i < this.budget.count; i++) {
       const slot = this.slots[i];
       if (!slot.duration || now >= slot.birth + slot.duration) continue;
       const fade = THREE.MathUtils.smoothstep((now - slot.birth) / slot.duration, .32, 1);
-      this.stamp.setXYZ(count, slot.side, Number(slot.boots), slot.strength * (1 - fade));
-      this.mesh.setMatrixAt(count++, slot.matrix);
+      // 过期、换档重排和原位覆盖都可能改变实例下标。仅淡出时无需重传矩阵。
+      const moved = slot.dirty || this.painted[count] !== slot;
+      if (moved) {
+        slot.dirty = false;
+        this.painted[count] = slot;
+        this.mesh.setMatrixAt(count, slot.matrix);
+        firstMatrix = Math.min(firstMatrix, count);
+        endMatrix = count + 1;
+      }
+      const opacity = Math.fround(slot.strength * (1 - fade));
+      if (moved || this.stamp.getZ(count) !== opacity) {
+        this.stamp.setXYZ(count, slot.side, Number(slot.boots), opacity);
+        firstStamp = Math.min(firstStamp, count);
+        endStamp = count + 1;
+      }
+      count++;
     }
     this.mesh.visible = count > 0;
     this.mesh.count = count;
-    if (count) this.stamp.needsUpdate = this.mesh.instanceMatrix.needsUpdate = true;
+    this.painted.length = count;
+    updateInstances(this.stamp, firstStamp, endStamp);
+    updateInstances(this.mesh.instanceMatrix, firstMatrix, endMatrix);
   }
 
   clear(): void {
     for (const slot of this.slots) slot.duration = 0;
-    this.nearby.length = this.mesh.count = 0;
+    this.painted.length = this.nearby.length = this.mesh.count = 0;
     this.mesh.visible = false;
   }
 

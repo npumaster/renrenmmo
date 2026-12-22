@@ -1,4 +1,5 @@
 import { windMaterial } from './ecology';
+import { updateInstances } from './instanceUpdates';
 import { fadeOccluder } from './relief';
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
@@ -315,6 +316,8 @@ class InstanceClip {
   private readonly visible: Int32Array;
 
   constructor(mesh: THREE.InstancedMesh) {
+    mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    mesh.instanceColor?.setUsage(THREE.DynamicDrawUsage);
     this.transforms = new Float32Array(mesh.instanceMatrix.array);
     if (mesh.instanceColor) this.colors = new Float32Array(mesh.instanceColor.array);
     this.visible = new Int32Array(mesh.count);
@@ -328,20 +331,21 @@ class InstanceClip {
   }
 
   select(frustum: THREE.Frustum, mesh: THREE.InstancedMesh, sun?: LightSlope) {
-    let count=0, changed=false;
+    let count = 0, first = this.bounds.length, end = 0;
     for (let i=0;i<this.bounds.length;i++) {
       if (!inView(frustum, this.bounds[i], sun)) continue;
       if (this.visible[count] !== i) {
         this.visible[count] = i;
         mesh.instanceMatrix.array.set(this.transforms.subarray(16*i,16*i+16),16*count);
         if (this.colors) mesh.instanceColor!.array.set(this.colors.subarray(3*i,3*i+3),3*count);
-        changed = true;
+        first = Math.min(first, count);
+        end = count + 1;
       }
       count++;
     }
-    if (changed) {
-      mesh.instanceMatrix.needsUpdate = true;
-      if (this.colors) mesh.instanceColor!.needsUpdate = true;
+    if (first < end) {
+      updateInstances(mesh.instanceMatrix, first, end);
+      if (mesh.instanceColor) updateInstances(mesh.instanceColor, first, end);
     }
     mesh.count = count;
     return count > 0;

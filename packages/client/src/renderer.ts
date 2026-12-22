@@ -1,9 +1,9 @@
 import { WebGLRenderer, type Camera, type Scene } from 'three';
-import type { CSS2DRenderer } from 'three/addons/renderers/CSS2DRenderer.js';
+import type { LabelRenderer } from './labelRenderer';
 import { GameScene } from './worldLabels';
 
 /** WebGL 已更新本帧的世界矩阵，标签直接使用同一份结果，避免再走一遍全场骨架。 */
-export function renderWorld(renderer: Pick<WebGLRenderer, 'render'>, labels: Pick<CSS2DRenderer, 'render'>,
+export function renderWorld(renderer: Pick<WebGLRenderer, 'render'>, labels: Pick<LabelRenderer, 'render'>,
   scene: Scene, camera: Camera): void {
   const world = scene instanceof GameScene && scene.matrixWorldAutoUpdate ? scene : undefined;
   const previous = world?.labelVersion;
