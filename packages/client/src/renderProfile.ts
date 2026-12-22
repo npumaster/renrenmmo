@@ -1,7 +1,7 @@
 import { isWebGPU, type GameRenderer } from './renderer';
 import type { RenderQuality } from './renderQuality';
 
-type Phase = 'enter' | 'join' | 'connected' | 'welcome' | 'assets' | 'map' | 'init' | 'setup' | 'world' | 'actors' | 'ready';
+type Phase = 'enter' | 'join' | 'connected' | 'welcome' | 'assets' | 'map' | 'preload' | 'init' | 'setup' | 'world' | 'actors' | 'ready';
 
 /** 仅由 ?profile=1 或 ?profile 创建。每次入场独立计时。 */
 export class RenderProfile {
@@ -34,10 +34,11 @@ export class RenderProfile {
   attach(container: HTMLElement): void {
     this.mark('ready');
     const elapsed = (from: Phase, to: Phase) => Math.round(this.times[to]! - this.times[from]!);
+    const preload = this.times.preload === undefined ? '' : `  preload ${elapsed('preload', 'init')}`;
     const nav = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
     this.boot = [
       `boot ms  dcl ${Math.round(nav?.domContentLoadedEventEnd ?? 0)}  ui ${elapsed('enter', 'join')}  connect ${elapsed('join', 'connected')}`,
-      `load ms  assets ${elapsed('welcome', 'assets')}  map ${elapsed('welcome', 'map')}  init ${elapsed('init', 'ready')}`,
+      `load ms  assets ${elapsed('welcome', 'assets')}  map ${elapsed('welcome', 'map')}${preload}  init ${elapsed('init', 'ready')}`,
       `init ms  setup ${elapsed('init', 'setup')}  world ${elapsed('setup', 'world')}  actors ${elapsed('world', 'actors')}  hud ${elapsed('actors', 'ready')}`,
     ].join('\n');
     this.element.textContent = this.boot;

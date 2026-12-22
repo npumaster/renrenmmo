@@ -245,6 +245,11 @@ async function loadModel(loader: GLTFLoader, file: string): Promise<CharacterMod
   return { scene: gltf.scene, animations: gltf.animations, height };
 }
 
+/** 预下载和入场共用等级换形的资源名。 */
+export function creatureModel(kind: MonsterKind, level?: number): string {
+  return creatureLook(kind, level).model ?? kind;
+}
+
 /** 体型和发型独立缓存。一个发型可以在多个体型上共用几何体和贴图。 */
 export class CharacterAssets {
   private readonly loader = new GLTFLoader();
@@ -324,11 +329,15 @@ export class CharacterAssets {
 
   cachedCreature(kind: MonsterKind, level?: number): CharacterModel | null {
     // 只接受所需形态的缓存；同物种的低阶模型已入场时，高阶模型仍要独立加载。
-    return this.ready.get(`monster_${creatureLook(kind, level).model ?? kind}.glb`) ?? null;
+    return this.ready.get(`monster_${creatureModel(kind, level)}.glb`) ?? null;
+  }
+
+  loadCreature(kind: MonsterKind, level: number): Promise<CharacterModel | null> {
+    return this.loadFile(`monster_${creatureModel(kind, level)}.glb`);
   }
 
   watchCreature(kind: MonsterKind, level: number, show: (model: CharacterModel) => void): () => void {
-    const asset = creatureLook(kind, level).model ?? kind;
+    const asset = creatureModel(kind, level);
     let stopBase: (() => void) | undefined;
     const stopExact = this.watchFile(`monster_${asset}.glb`, model => {
       if (model) {

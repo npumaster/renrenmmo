@@ -96,6 +96,7 @@ import type { CrowdMember } from './crowd';
 import type { QualityMode, SpaceAction } from './settings';
 import type { MouseSlot } from './mouseSkills';
 import { WorldScene } from './scene';
+import type { SceneModels } from './entryModels';
 import { distanceVolume, HEARING_DISTANCE, inventoryFeedbackDelta, inventorySound } from './sound';
 import type { SoundGroup, SoundPlayer } from './sound';
 import { ValleyAudio, meleeCue, stepCue, rangedImpactCue, SPELL_CUES, region } from './valleyAudio';
@@ -344,6 +345,7 @@ export class Game {
     atlases?: MapAtlases,
     terrainData?: TerrainLayerData,
     private readonly profile?: RenderProfile,
+    private readonly sceneModels?: SceneModels,
   ) {
     // 用服务器下发的种子生成和服务端完全相同的地图。
     const map = preparedMap ?? generateMap(seed);
@@ -360,7 +362,7 @@ export class Game {
     );
     this.renderer.domElement.dataset.renderer = isWebGPU(this.renderer) ? 'webgpu' : 'webgl';
     profile?.mark('setup');
-    this.world = new WorldScene(map, landscape, this.renderer, nature, terrainData);
+    this.world = new WorldScene(map, landscape, this.renderer, nature, terrainData, sceneModels);
     profile?.mark('world');
     this.soundtrack = new ValleyAudio(map,this.villages,this.dragonPoint);
     this.world.footprints.onStep = (x, z, boots, landing) => {
@@ -412,7 +414,7 @@ export class Game {
       this.playAt(sound, object.x, object.z, atForge || sound === 'chestUnlock', undefined,
         sound==='treeFall' ? .45 : 0);
       if (atForge) { this.selfView?.turnTo(object.x, object.z); this.selfView?.interact(); }
-    }, nature);
+    }, nature, sceneModels);
     this.relics = new RelicView(map, this.world.scene, hud, this.interactions, pathfinder, m => net.send(m),
       (x,z) => this.requestMove(x,z), () => this.clearTarget(true, 'stop'), () => {
         this.headingToShop = null; this.headingToWarehouse = null; this.quest?.interrupt(); this.interactions.close();
@@ -562,7 +564,8 @@ export class Game {
     window.addEventListener('blur', this.onBlur);
     document.addEventListener('visibilitychange', this.onVisibilityChange);
     this.resize();
-    profile?.attach(container);
+    // 场景容器位于 HUD 下方。调试面板独立挂载，避免窄屏上的读数被头像和小地图盖住。
+    profile?.attach(document.body);
     this.renderer.setAnimationLoop(this.frame);
   }
 
@@ -1156,7 +1159,7 @@ export class Game {
             this.assets, this.itemAssets, this.world.reflections,
             (message) => this.net.send(message),
             this.pathfinder, (x, z) => { this.relics.interrupt(); return this.requestMove(x, z); }, () => this.selfView?.interact(),
-            () => this.relics.level);
+            () => this.relics.level, this.sceneModels);
           this.quest.mountActivity(this.relics.journal);
           this.quest.dialog.militaryButton.onclick = () => { this.quest?.dialog.close(); this.relics.onSupply?.(); };
           this.quest.dialog.meritButton.onclick = () => { this.quest?.dialog.close(); this.relics.mentor('exchange'); };

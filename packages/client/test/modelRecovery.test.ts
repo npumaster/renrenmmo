@@ -87,6 +87,19 @@ it('游侠背物资时暂时隐藏箭袋，交付或丢下物资后恢复同一�
   expect(quiver.parent).toBeNull();
 });
 
+it('怪物进场复用仍在下载和已解析的预载模型，换色不重复请求', async () => {
+  load.mockImplementation(async (_, file) => source(file));
+  const assets = new CharacterAssets();
+  const pending = assets.loadCreature('wolf', 1);
+  const first = spawn(assets, 'wolf', 2);
+  await pending;
+  await vi.advanceTimersByTimeAsync(0);
+  const second = spawn(assets, 'wolf', 3);
+  for (const view of [first, second]) expect(view.root.getObjectByName(wolf)).toBeDefined();
+  expect(load.mock.calls.map(([, file]) => file)).toEqual([wolf]);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 it('灰脊狼首次加载失败，同一视野内的新旧实体共享下一次请求并一起恢复', async () => {
   load.mockRejectedValueOnce(new Error('503')).mockResolvedValue(source(wolf));
   const assets = new CharacterAssets(), first = spawn(assets, 'wolf', 2);

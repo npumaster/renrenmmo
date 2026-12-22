@@ -84,7 +84,8 @@ it.skipIf(!chromiumPath)('新建成功进入场景才提示，键盘选择和确
     await page.routeWebSocket('**/ws', (ws: { send(data: string): void; onMessage(fn: (data: string) => void): void }) => {
       ws.onMessage(data => {
         const msg = JSON.parse(data);
-        if (msg.t === 'join') ws.send(JSON.stringify({ t: 'createCharacter' }));
+        if (msg.t === 'ping') ws.send(JSON.stringify({ t: 'pong', c: msg.c, s: msg.c }));
+        else if (msg.t === 'join') ws.send(JSON.stringify({ t: 'createCharacter' }));
         else if (msg.t === 'chooseCharacter') {
           if (!retry) {
             retry = true;

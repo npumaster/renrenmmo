@@ -10,7 +10,7 @@ import * as THREE from 'three';
 import { clone as cloneSkeleton } from 'three/addons/utils/SkeletonUtils.js';
 import { buildPropBatches, disposePropBatch } from './propBatches';
 import type { Decoration } from './propBatches';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { PROP_PACKS, queueRemainingProps, takeSceneModel, type SceneModels } from './entryModels';
 import { WorldLabel } from './worldLabels';
 import { HarvestFx } from './harvestFx';
 import { assembleVein, exposedSeam, seamPoint, silverOre, veinBed, veinGem, veinStyle } from './isleOre';
@@ -152,6 +152,7 @@ export class InteractionView {
     private readonly local: Pick<LocalPlayer, 'atWorkStance' | 'atInteractionStance'>,
     private readonly cue: (sound: Cue, object: WorldObject) => void = () => {},
     private nature: NatureAssets | null = null,
+    private readonly sceneModels?: SceneModels,
   ) {
     this.fragments = new HarvestFx(scene);
     this.effects = new CampEffects(scene, map.sites?.objects ?? [], undefined, map.obstacles.filter(o => o.kind === 'house'));
@@ -239,7 +240,7 @@ export class InteractionView {
     const targets = this.targets.filter(({ object: o }) => o.mine &&
       (crystal ? o.mine === 'rich' : MINES[o.mine].item === name));
     if (!targets.length) return;
-    const { scene } = await new GLTFLoader().loadAsync(`${import.meta.env.BASE_URL}models/item_${name}.glb`);
+    const { scene } = await takeSceneModel(`item_${name}.glb`, this.sceneModels);
     this.resources.push(scene);
     if (this.disposed) { this.releaseResources(); return; }
     if (refined) silverOre(scene);
@@ -284,9 +285,8 @@ export class InteractionView {
   private async loadForest():Promise<void> {
     const sites=this.targets.filter(t=>t.object.kind==='hearth' || t.object.kind==='timber');
     if (!sites.length || this.loaded.has('forest')) return;
-    const loader=new GLTFLoader();
     const load=async (file:string, prefix='item_')=>{
-      const {scene}=await loader.loadAsync(`${import.meta.env.BASE_URL}models/${prefix}${file}.glb`);
+      const {scene}=await takeSceneModel(`${prefix}${file}.glb`, this.sceneModels);
       this.resources.push(scene);
       if (this.disposed) this.releaseResources();
       return scene;
@@ -340,9 +340,16 @@ export class InteractionView {
   private async loadProps(): Promise<void> {
     let changed = false;
     try {
-      for (const pack of ['core', 'market', 'smith', 'camp']) {
+      if (this.sceneModels) queueRemainingProps(this.sceneModels);
+      for (const pack of PROP_PACKS) {
         if (this.loaded.has(pack)) continue;
-        const gltf = await new GLTFLoader().loadAsync(`${import.meta.env.BASE_URL}models/props/${pack}.glb`);
+        const file = `props/${pack}.glb`;
+        // 已解析的包可能同时就绪，避免在一个微任务队列里连续装配整个村庄。
+        if (changed && this.sceneModels?.has(file)) {
+          await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+          if (this.disposed) return;
+        }
+        const gltf = await takeSceneModel(file, this.sceneModels);
         this.resources.push(gltf.scene);
         if (this.disposed) {
           this.releaseResources();

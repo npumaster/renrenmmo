@@ -14,6 +14,7 @@ import { veinBed } from './isleOre';
 import { riverDetails, type RiverDetail } from './isleSurface';
 import { createTerrain } from './terrain';
 import { VillageBuildings } from './villageBuildings';
+import type { SceneModels } from './entryModels';
 import type { SurfaceDetails } from './surfaceDetails';
 import type { LandscapeTextures, TerrainLayerData } from './terrain';
 import type { NatureAssets } from './natureAssets';
@@ -49,10 +50,10 @@ function pick<T>(palette: readonly T[], random: () => number): T {
 }
 
 export function createLandscape(map: GameMap, textures: LandscapeTextures, nature: NatureAssets | null = null,
-  prepared?: TerrainLayerData, surfaces?: SurfaceDetails) {
+  prepared?: TerrainLayerData, surfaces?: SurfaceDetails, models?: SceneModels) {
   const group = new THREE.Group();
   const scenery = new Scenery(nature);
-  const buildings = new VillageBuildings(map.obstacles, surfaces);
+  const buildings = new VillageBuildings(map.obstacles, surfaces, models);
   group.add(buildings.group);
   // 标准地图的两处新手区也走分块，只有独立小图整张常驻。
   const outerObstacles = new Map<string, Obstacle[]>();

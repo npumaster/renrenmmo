@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { takeSceneModel, type SceneModels } from './entryModels';
 import { WorldLabel } from './worldLabels';
 import {
   ANCIENT_DRAGON, BOUNTY_OFFICER_NAME, bountyOfficerPosition, CLIENT_QUEST_INTERACTION_RANGE, CLIENT_WEEKLY_RANGE,
@@ -152,6 +152,7 @@ export class QuestView {
     private readonly move: (x: number, z: number) => boolean,
     interact: () => void,
     private readonly level: () => number,
+    models?: SceneModels,
   ) {
     this.navigation = new QuestNavigation(pathfinder, map);
     this.mentorPoint = mentorPosition(map.size, faction);
@@ -206,7 +207,7 @@ export class QuestView {
       if (site.clue === 'water') void load('bottle', .3, .5);
     }
 
-    void new GLTFLoader().loadAsync(`${import.meta.env.BASE_URL}models/quest_contract_stand.glb`).then((gltf) => {
+    void takeSceneModel('quest_contract_stand.glb', models).then((gltf) => {
       if (this.disposed) return;
       gltf.scene.traverse((child) => {
         const mesh = child as THREE.Mesh;

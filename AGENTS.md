@@ -384,6 +384,7 @@ pnpm capacity --count 1000 --suite   # 独立测试服常规验收 Tick P95/P99 
 ## 浏览器渲染
 
 - 登录和继续游戏页空闲时不加载 Three.js。登录或注册通过表单校验后，并行请求认证和 `gameEntry.ts`。已有会话在点击「进入世界」时加载。收到 `welcome` 后按服务器种子准备地图并加载场景资源。用 `MMO_AUTH_TEST_CHROMIUM` 运行 `authBootstrap.test.ts` 和 `controlIntro.test.ts` 核对入场。性能面板通过 `?profile=1` 开启，采样要排除后台时间并在头像绘制前读取场景统计。
+- 触屏首次手动进场只在本村受保护时等待预下载。等地图和必需资源就绪后才开始，最多并行三项，等待预算 2500 毫秒。保留入场消息顺序，复用角色和物品缓存，场景模型只移交一次。自动重连不等待，旧连接不能继续更新进度。用 `entryModels.test.ts` 和 `reconnectBrowser.test.ts` 核对。
 - 主场景默认 WebGL 2。只有明确指定 `?renderer=webgpu` 并收到 `welcome` 后才能加载 `webgpu/start.ts`。保持 WebGPU 导入在独立分包。初始化前监听设备失效，创建场景前检查画布，失败时释放设备并使用原生 WebGL 2 入口。运行中丢失设备时移除该参数并保留重新进入所需的会话。
 - WebGPU 的节点材质在 `webgpu/materials.ts`，地表、河流、岩石、石墙、风摆和军装通过 `packages/client/webgpuShaders.ts` 在构建时从原着色片段转换。升级 Three.js 或变更材质时要核对两条路径、阴影、近裁剪、头像读回及切档，命令见 [WebGPU 实验](docs/CLIENT_RENDERING.md#webgpu-实验)。已被 WebGPU 扩为 32 位的蒙皮索引也要能与新到的服装合批。
 - `renderWorld` 先渲染主场景，再用同帧矩阵投影标签。两步之间不要改动相机、对象位置、显隐或骨骼。主场景新标签使用 `worldLabels.ts` 的 `WorldLabel`，随 `GameScene` 的整场矩阵更新收集。投影列表只借用引用，不能重新挂载标签。`GameScene` 会直接隐藏被排除的标签，`LabelRenderer` 必须按实际 DOM 显隐恢复，即使投影位置和排序没有变化。用 `worldLabels.test.ts` 核对遮挡顺序、父级显隐和离场。

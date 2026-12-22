@@ -22,6 +22,7 @@ import type { CharacterEditor } from './characterEditor';
 import { ControlIntro } from './controlIntro';
 import type { Game } from './game';
 import type { createInterface } from './gameEntry';
+import type { SceneModels } from './entryModels';
 import type { Net } from './net';
 import { newEntryId, Reconnect } from './reconnect';
 import { SoundPlayer } from './sound';
@@ -65,6 +66,7 @@ let session: AuthSuccess | null = loadSession();
 let creator: CharacterEditor | null = null;
 let connection: Net | null = null;
 let game: Game | null = null;
+let enteredWorld = false;
 let entryId: string | undefined;
 let sessionChanged = false;
 let pageAway = false;
@@ -314,6 +316,17 @@ async function enterWorld(automatic = false): Promise<void> {
         failStartup(error, 'WebGPU 已中断，请点「重新进入」使用 WebGL 2。');
       };
       try {
+        let models: SceneModels | undefined;
+        const view = !automatic && !enteredWorld && matchMedia('(pointer: coarse)').matches && available()
+          ? entry.protectedEntryView(prepared.map.size, msg.selfId, buffered) : undefined;
+        if (view) {
+          profile?.mark('preload');
+          models = await entry.prepareEntryModels(characters, assets.items, view,
+            () => connection === net && available(),
+            (done, total) => auth.setMessage(`正在预下载场景资源… ${done}/${total}`));
+          if (connection !== net) return;
+          auth.setMessage('正在加载场景…');
+        }
         profile?.mark('init');
         stage = await entry.worldRenderer(location.search, deviceLost);
         if (connection !== net) {
@@ -321,7 +334,7 @@ async function enterWorld(automatic = false): Promise<void> {
           return;
         }
         game = new assets.Game(app, net, hud, sound, characters, assets.items, assets.landscape, assets.nature,
-          msg.selfId, msg.seed, settings.quality, stage.renderer, prepared.map, prepared.atlases, prepared.terrainData, profile);
+          msg.selfId, msg.seed, settings.quality, stage.renderer, prepared.map, prepared.atlases, prepared.terrainData, profile, models);
         game.setAutoAttack(settings.autoAttack);
         game.setCombatFeedback(settings.combatFeedback);
         game.setSpaceAction(settings.spaceAction);
@@ -330,6 +343,7 @@ async function enterWorld(automatic = false): Promise<void> {
         for (const entry of buffered) game.handleMessage(entry);
         buffered.length = 0;
         net.send({ t: 'syncReady' });
+        enteredWorld = true;
         reconnect.ready();
         auth.hide();
         controlIntro.showIfPending(name);

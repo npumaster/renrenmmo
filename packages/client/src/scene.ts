@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { SceneModels } from './entryModels';
 import { merchantPosition, warehousePosition, SAFE_ZONE_RADIUS, villagePositions, valleySky, VALLEY_NOON_MS } from '@mmo/shared';
 import type { GameMap, Point } from '@mmo/shared';
 import { isWebGPU, type GameRenderer } from './renderer';
@@ -34,7 +35,7 @@ export class WorldScene {
   private readonly fog = new THREE.Fog(0, FOG_NEAR, FOG_FAR);
 
   constructor(map: GameMap, textures: LandscapeTextures, renderer: GameRenderer, nature: NatureAssets | null = null,
-    prepared?: TerrainLayerData) {
+    prepared?: TerrainLayerData, models?: SceneModels) {
     this.webgpu = isWebGPU(renderer);
     // WebGPU 的 rgba16float 支持渲染与过滤，直接保留日照环境反射。
     this.reflections = isWebGPU(renderer)
@@ -60,7 +61,7 @@ export class WorldScene {
     sun.shadow.radius = 1.65;
     scene.add(sun, sun.target, this.crowdShadows.mesh);
 
-    this.landscape = createLandscape(map, textures, nature, prepared, this.reflections.surfaces);
+    this.landscape = createLandscape(map, textures, nature, prepared, this.reflections.surfaces, models);
     clipShadowFrustum(sun.shadow.getFrustum(), this.landscape.frustum, this.light.slope);
     this.footprints = new Footprints(map, this.landscape.layers, this.landscape.reserved, textures.soles);
     scene.add(this.landscape.group, createSurroundings(map.size), this.footprints.mesh);

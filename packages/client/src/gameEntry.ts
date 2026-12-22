@@ -11,6 +11,7 @@ export { prepareMap } from './prepareMap';
 export { WebGLContextError, disposeRenderer, isWebGPU } from './renderer';
 export { worldRenderer } from './worldRenderer';
 export { RenderProfile } from './renderProfile';
+export { prepareEntryModels, protectedEntryView } from './entryModels';
 
 /** 登录提交时可以先取代码。确认进入后再绑定页面，选角和场景共用角色缓存。 */
 export function createInterface() {

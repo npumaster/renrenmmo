@@ -5,7 +5,7 @@ import { RenderQuality } from '../src/renderQuality';
 
 afterEach(() => vi.unstubAllGlobals());
 
-function fixture() {
+function fixture(preload = 0) {
   let now = 50;
   const element = { textContent: '', setAttribute: vi.fn(), remove: vi.fn() };
   const container = { appendChild: vi.fn() };
@@ -22,6 +22,10 @@ function fixture() {
   now = 5080;
   profile.connected();
   for (const phase of ['welcome', 'map', 'assets', 'init', 'setup', 'world', 'actors'] as const) {
+    if (phase === 'init' && preload) {
+      profile.mark('preload');
+      now += preload;
+    }
     profile.mark(phase);
     now += 10;
   }
@@ -56,6 +60,10 @@ it('入场立即显示各阶段，跳过选角等待，按半秒窗口统计场�
   expect(element.textContent).toContain(boot);
   profile.dispose();
   expect(element.remove).toHaveBeenCalledOnce();
+});
+
+it('单列预下载等待，不重复计入地图和场景初始化', () => {
+  expect(fixture(210).element.textContent).toContain('assets 20  map 10  preload 210  init 40');
 });
 
 it('保留前台慢帧，后台无动画回调也能在重新显示时排除等待时间', () => {

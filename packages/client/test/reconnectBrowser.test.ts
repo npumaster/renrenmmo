@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
-import { CLOSE_REPLACED } from '@mmo/shared';
+import { CLOSE_REPLACED, MAP_SIZE, villagePosition } from '@mmo/shared';
 
 interface Socket {
   onMessage(callback: (data: string) => void): void;
@@ -11,7 +11,7 @@ interface Socket {
 
 const executablePath = process.env.MMO_AUTH_TEST_CHROMIUM;
 
-it.skipIf(!executablePath)('同一页面离线等待、恢复入场，顶号后不再重试', async () => {
+it.skipIf(!executablePath)('触屏本村首次预下载，离线重连时不再等待，顶号后不再重试', async () => {
   const { chromium } = createRequire(new URL('../../../tools/models/package.json', import.meta.url))('playwright-core');
   const { createServer } = await import('vite');
   const server = await createServer({
@@ -24,6 +24,7 @@ it.skipIf(!executablePath)('同一页面离线等待、恢复入场，顶号后�
     await server.listen();
     const page = await browser.newPage({ viewport: { width: 568, height: 320 }, isMobile: true, hasTouch: true });
     const errors: string[] = [], joins: { entryId: string; reconnect?: true }[] = [], sockets: Socket[] = [];
+    const { x, z } = villagePosition(MAP_SIZE, 'stonewatch');
     let ready = 0, documents = 0;
     page.on('pageerror', (error: Error) => errors.push(error.message));
     page.on('request', (req: { isNavigationRequest(): boolean }) => { if (req.isNavigationRequest()) documents++; });
@@ -41,7 +42,7 @@ it.skipIf(!executablePath)('同一页面离线等待、恢复入场，顶号后�
           ws.send(JSON.stringify({ t: 'welcome', selfId, seed: 20261127, serverTime: 1, dayPhaseMs: 0,
             mapVersion: msg.mapVersion, protocolVersion: msg.protocolVersion }));
           ws.send(JSON.stringify({ t: 'enter', entities: [
-            { id: selfId, name: '旅人', kind: 'player', state: 0, hp: 100, maxHp: 100, x: 90, z: 360, level: 1,
+            { id: selfId, name: '旅人', kind: 'player', state: 0, hp: 100, maxHp: 100, x, z, level: 1,
               appearance: { model: 'male', body: 'superhero', hair: 'simple-parted' }, faction: 'stonewatch', classId: 'adventurer' },
           ] }));
         }
@@ -49,9 +50,10 @@ it.skipIf(!executablePath)('同一页面离线等待、恢复入场，顶号后�
         if (msg.t === 'syncReady') ready++;
       });
     });
-    await page.goto(server.resolvedUrls!.local[0]);
+    await page.goto(server.resolvedUrls!.local[0] + '?profile=1');
     await page.locator('#primary-button:enabled').click();
     await expect.poll(() => ready, { timeout: 60000 }).toBe(1);
+    expect(await page.locator('#profile-overlay').textContent()).toContain('preload ');
     await page.context().setOffline(true);
     await sockets[0].close({ code: 1001 });
     await page.locator('#overlay[data-view=reconnect]').waitFor();
@@ -63,6 +65,7 @@ it.skipIf(!executablePath)('同一页面离线等待、恢复入场，顶号后�
     await cancel.click({ trial: true });
     await page.context().setOffline(false);
     await expect.poll(() => ready, { timeout: 60000 }).toBe(2);
+    expect(await page.locator('#profile-overlay').textContent()).not.toContain('preload ');
     expect(joins[0].entryId).toMatch(/^[0-9a-f]{32}$/);
     expect(joins[0].reconnect).toBeUndefined();
     expect(joins[1]).toEqual({ entryId: joins[0].entryId, reconnect: true });

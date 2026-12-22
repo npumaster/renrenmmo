@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { WindowLights } from './valleyLight';
 import type { SurfaceDetails } from './surfaceDetails';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { takeSceneModel, type SceneModels } from './entryModels';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { houseDoorCells, houseRoom } from '@mmo/shared';
 import type { CellRect, HouseObstacle, HouseSide, Obstacle, Point } from '@mmo/shared';
@@ -59,11 +60,11 @@ export class VillageBuildings {
   };
   private readonly floorMaterial = new THREE.MeshStandardMaterial({ color: 0x745d47, roughness: .95 });
 
-  constructor(obstacles: readonly Obstacle[], private readonly surfaces?: SurfaceDetails) {
+  constructor(obstacles: readonly Obstacle[], private readonly surfaces?: SurfaceDetails, models?: SceneModels) {
     this.houses = obstacles.filter((obstacle): obstacle is HouseObstacle => obstacle.kind === 'house')
       .map(obstacle => this.createPlaceholder(obstacle));
     if (!this.houses.length) return;
-    void new GLTFLoader().loadAsync(`${import.meta.env.BASE_URL}models/village/exteriors.glb`).then(gltf => {
+    void takeSceneModel('village/exteriors.glb', models).then(gltf => {
       if (!this.disposed) this.surfaces?.prepareScenery(gltf.scene);
       for (const house of this.houses) {
         const model = gltf.scene.getObjectByName(house.obstacle.houseId);
