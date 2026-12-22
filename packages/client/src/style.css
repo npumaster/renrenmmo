@@ -249,11 +249,14 @@ input, select { font-weight: 400; }
   --firearm-offset: 8px;
   --hud-gap: 19px;
   --hud-top: max(var(--hud-gap), env(safe-area-inset-top));
-  --below-units: calc(var(--hud-top) + var(--unit-frames-height, 91px) * var(--hud-scale) + 8px);
+  /* ResizeObserver 记录头像栏变换前的尺寸，避让和触摸区域共用实际缩放比例。 */
+  --unit-scale: calc(var(--hud-scale) * 2 / 3);
+  --below-units: calc(var(--hud-top) + var(--unit-frames-height, 91px) * var(--unit-scale) + 8px);
   --hud-left: max(var(--hud-gap), env(safe-area-inset-left));
   --hud-right: max(var(--hud-gap), env(safe-area-inset-right));
   --hud-bottom: max(var(--hud-gap), env(safe-area-inset-bottom));
   --map-size: 160px;
+  --map-period-offset: 10px;
   --quest-width: 190px;
   --panel-top: 94px;
   --panel-bottom: 93px;
@@ -290,7 +293,7 @@ input, select { font-weight: 400; }
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   align-items: center;
-  gap: 9px;
+  gap: 2px 9px;
   width: 248px;
   min-height: 71px;
   padding: 5px 12px 5px 4px;
@@ -309,11 +312,12 @@ input, select { font-weight: 400; }
 }
 
 .unit-portrait {
+  --portrait-size: 59px;
   position: relative;
   display: grid;
   place-items: center;
-  width: 59px;
-  height: 59px;
+  width: var(--portrait-size);
+  height: var(--portrait-size);
   border: 2px solid #ad8751;
   border-radius: 50%;
   background: radial-gradient(circle at 55% 24%, #456554, #1b2b22 67%, #0c130f);
@@ -335,13 +339,13 @@ input, select { font-weight: 400; }
   font-weight: 700;
   font-family: var(--font-display);
   position: relative; width: 100%; margin-top: 4px;
-  font-size: 12px; line-height: 14px; text-align: center;
+  font-size: 13px; line-height: 14px; text-align: center;
 }
 .unit-identity .rank-emblem {
   position: absolute; right: -3px; bottom: calc(100% + 2px); width: 21px; height: 24px;
 }
 @media (max-width: 690px), (orientation: landscape) and (max-height: 520px) {
-  .unit-identity .own-rank { font-weight: 700; font-family: var(--font-display); font-size: 11px; line-height: 13px; }
+  .unit-identity .own-rank { line-height: 13px; }
   .unit-identity .rank-emblem { width: 17px; height: 19px; }
 }
 
@@ -378,26 +382,30 @@ input, select { font-weight: 400; }
 }
 
 .target-avatar-action {
-  position: absolute; inset: -2px; z-index: 1; padding: 0; border: 0; border-radius: inherit;
+  --avatar-hit-padding: 0px;
+  position: absolute; inset: calc(-2px - var(--avatar-hit-padding)); z-index: 1; padding: 0; border: 0; border-radius: inherit;
   background: transparent; color: #ffe0a4; cursor: pointer; pointer-events: auto;
 }
 .target-avatar-action::after {
-  content: '⋯'; position: absolute; right: -3px; bottom: -2px; display: grid; place-items: center;
+  content: '⋯'; position: absolute; display: grid; place-items: center;
+  right: calc(var(--avatar-hit-padding) - 3px); bottom: calc(var(--avatar-hit-padding) - 2px);
   width: 18px; height: 14px; border: 1px solid #ad8751; border-radius: 3px;
   background: #252b21; font: bold 14px/1 var(--font-ui);
 }
 .target-avatar-action:hover, .target-avatar-action:focus-visible, .target-avatar-action[aria-expanded='true'] {
-  outline: 2px solid #e4c17c; outline-offset: 2px;
+  outline: 2px solid #e4c17c; outline-offset: calc(2px - var(--avatar-hit-padding));
 }
 
 .unit-details {
   display: grid;
+  container-type: inline-size;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  row-gap: 5px;
-  column-gap: 6px;
+  gap: 3px;
   min-width: 0;
 }
+
+.unit-target .unit-details { row-gap: 4px; }
 
 .unit-name {
   overflow: hidden;
@@ -416,7 +424,7 @@ input, select { font-weight: 400; }
 .target-faction {
   grid-row: 3;
   color: #ffc2a9;
-  font: 600 12px/1.2 var(--font-ui);
+  font: 600 min(12px, 11cqi)/1.2 var(--font-ui);
   white-space: nowrap;
 }
 .unit-target.friendly { --health-light: #8ac964; --health-mid: #4b8b43; --health-deep: #315f31; }
@@ -424,7 +432,7 @@ input, select { font-weight: 400; }
   grid-column: 1 / -1;
   grid-row: 3;
   color: #e7c887;
-  font: 600 11px/1.35 var(--font-ui);
+  font: 600 min(12px, 14cqi)/15px var(--font-ui);
   word-break: keep-all;
 }
 .target-attacker {
@@ -432,15 +440,15 @@ input, select { font-weight: 400; }
   grid-row: 4;
   overflow: hidden;
   color: #f0d9a8;
-  font: 600 11px/1.35 var(--font-ui);
+  font: 600 12px/15px var(--font-ui);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .target-threat {
+  container-type: inline-size;
   position: relative;
   grid-column: 1 / -1;
-  grid-row: 5;
-  height: 14px;
+  height: 16px;
   padding: 1px;
   border: 1px solid #121712;
   border-radius: 2px;
@@ -462,9 +470,10 @@ input, select { font-weight: 400; }
   position: absolute;
   inset: 0;
   color: #fffbea;
-  font-size: 10px;
+  font-size: min(12px, 9cqi);
   font-weight: 700;
-  line-height: 12px;
+  line-height: 14px;
+  white-space: nowrap;
   text-align: center;
   text-shadow: 0 1px 2px #000, 0 0 3px #000;
 }
@@ -505,7 +514,8 @@ input, select { font-weight: 400; }
   position: absolute;
   inset: 0;
   color: #fffbea;
-  font-size: 12px;
+  font-size: min(14px, 12cqi);
+  white-space: nowrap;
   font-weight: 700;
   line-height: 18px;
   text-align: center;
@@ -515,7 +525,7 @@ input, select { font-weight: 400; }
 .unit-xp {
   position: relative;
   grid-column: 1 / -1;
-  height: 12px;
+  height: 13px;
   border: 1px solid #15130f;
   background: #251d2d;
   box-shadow: 0 0 0 1px #655270;
@@ -523,9 +533,10 @@ input, select { font-weight: 400; }
 }
 .unit-xp-fill { display: block; height: 100%; background: linear-gradient(90deg, #5d3b88, #b77de1); }
 .unit-xp-value {
-  position: absolute; inset: -1px 0; padding-right: 2px; text-align: right; color: #dec7f2; font-size: 11px; line-height: 12px;
+  position: absolute; inset: -1px 0; padding-right: 2px; text-align: right; color: #dec7f2;
   text-shadow: 0 1px 2px #000;
 }
+.unit-xp-value, .mage-mana-text { font-size: min(12px, 11cqi); line-height: 13px; white-space: nowrap; }
 
 .hud-gold {
   font-family: var(--font-hud);
@@ -544,12 +555,10 @@ input, select { font-weight: 400; }
 
 @media (min-width: 691px) and (min-height: 521px) {
   .hud-units { gap: 14px; }
-  .unit-frame { width: 224px; min-height: 64px; gap: 7px; padding: 4px 10px 4px 3px; border-width: 6px; border-image-width: 7px; }
+  .unit-frame { width: 224px; min-height: 64px; column-gap: 7px; padding: 4px 10px 4px 3px; border-width: 6px; border-image-width: 7px; }
   .unit-target { width: 196px; margin-top: 7px; }
-  .unit-portrait { width: 52px; height: 52px; }
-  .unit-details { row-gap: 4px; }
-  .unit-name { font-size: 15px; }
-  .unit-xp-value { font-size: 12px; }
+  .unit-portrait { --portrait-size: 52px; }
+  .unit-name { font-size: 16px; line-height: 17px; }
   .unit-health { height: 18px; }
   .unit-health-value { line-height: 16px; }
   .hud-gold .item-icon { width: 13px; height: 13px; }
@@ -559,6 +568,7 @@ input, select { font-weight: 400; }
   .hud-units { gap: 12px; }
   .unit-frame { width: 210px; }
   .unit-target { width: 182px; }
+  .unit-name { font-size: 14px; }
 }
 
 /* 小地图作为全图入口，触摸和鼠标都可直接点按。 */
@@ -607,7 +617,7 @@ input, select { font-weight: 400; }
   --orb: #ffda77;
   position: absolute;
   z-index: 1;
-  bottom: -10px;
+  bottom: calc(-1 * var(--map-period-offset));
   left: 50%;
   transform: translateX(-50%);
   display: flex;
@@ -938,7 +948,8 @@ input, select { font-weight: 400; }
 }
 
 .boss-status {
-  --boss-width: min(360px, calc(100vw - 180px));
+  /* 头像栏变矮后，居中的首领栏可能与小地图同高。 */
+  --boss-width: min(360px, 100vw - 2 * (var(--hud-right) + var(--map-size) * var(--hud-scale) + 8px));
   position: absolute; top: max(10px, env(safe-area-inset-top)); left: 50%; z-index: 3;
   display: grid; justify-items: center; min-width: var(--boss-width); padding: 5px 16px;
   border: 1px solid #9b6351; border-radius: 3px; color: #e7c0ad; pointer-events: none;
@@ -962,7 +973,7 @@ input, select { font-weight: 400; }
 @media (min-width: 1120px), (min-width: 800px) and (max-height: 520px) {
   #hud:has(.unit-target:not([hidden])) .boss-status {
     top: var(--hud-top);
-    left: max(50%, calc(var(--hud-left) + var(--unit-frames-width, 434px) * var(--hud-scale) + 8px + var(--boss-width) / 2));
+    left: max(50%, calc(var(--hud-left) + var(--unit-frames-width, 434px) * var(--unit-scale) + 8px + var(--boss-width) / 2));
   }
 }
 .skill-error-text {
@@ -1634,13 +1645,12 @@ button.bag-cell { cursor: pointer; }
     width: min(216px, calc(100vw - var(--hud-left) - var(--hud-right) - var(--map-size) - 10px));
   }
 
-  .unit-frame { gap: 6px; width: 100%; min-height: 54px; padding: 3px 6px 4px 2px; border-width: 5px; border-image-width: 6px; }
+  .unit-frame { column-gap: 6px; width: 100%; min-height: 54px; padding: 3px 6px 4px 2px; border-width: 5px; border-image-width: 6px; }
   .unit-target { width: min(100%, 180px); margin: 0; }
-  .unit-portrait { width: 40px; height: 40px; }
-  .unit-details { row-gap: 4px; }
-  .unit-name { font-size: 13px; }
+  .unit-portrait { --portrait-size: 40px; }
+  .unit-name { font-size: 14px; line-height: 15px; }
   .unit-health { height: 16px; }
-  .unit-health-value { font-size: 11px; line-height: 14px; }
+  .unit-health-value { line-height: 14px; }
   .hud-gold { font-size: 11px; }
   .hud-gold .item-icon { width: 13px; height: 13px; }
   .minimap { padding: 6px; }
@@ -1702,13 +1712,12 @@ button.bag-cell { cursor: pointer; }
 @media (orientation: landscape) and (max-height: 520px) {
   #hud { --hud-gap: 11px; --map-size: 101px; --player-width: min(186px, 33vw); --quest-width: 145px; --panel-top: 62px; --panel-bottom: 72px; }
   .hud-units { flex-direction: row; gap: 8px; width: auto; }
-  .unit-frame { width: var(--player-width); min-height: 50px; gap: 5px; padding: 3px 6px 3px 3px; border-width: 5px; border-image-width: 6px; }
+  .unit-frame { width: var(--player-width); min-height: 50px; column-gap: 5px; padding: 3px 6px 3px 3px; border-width: 5px; border-image-width: 6px; }
   .unit-target { width: min(164px, 28vw); margin: 0; }
-  .unit-details { row-gap: 4px; }
-  .unit-name { font-size: 13px; }
-  .unit-portrait { width: 39px; height: 39px; }
+  .unit-name { font-size: 14px; line-height: 15px; }
+  .unit-portrait { --portrait-size: 39px; }
   .unit-health { height: 16px; }
-  .unit-health-value { font-size: 11px; line-height: 14px; }
+  .unit-health-value { line-height: 14px; }
   .hud-gold { font-size: 11px; }
   .hud-gold .item-icon { width: 13px; height: 13px; }
   .hud-bottom { grid-template: 'chat dock' auto 'stats dock' auto / minmax(0, 1fr) auto; column-gap: 8px; }
@@ -2118,7 +2127,7 @@ button.bag-cell { cursor: pointer; }
 
 /* 只缩放常驻 HUD，菜单和行囊始终按屏幕可用空间排版。 */
 #hud { --hud-scale: 1; }
-.hud-units { transform: scale(var(--hud-scale)); transform-origin: top left; }
+.hud-units { transform: scale(var(--unit-scale)); transform-origin: top left; }
 .minimap { transform: scale(var(--hud-scale)); transform-origin: top right; }
 .hud-dock {
   width: max-content; max-width: min(980px, 100%);
@@ -2315,8 +2324,8 @@ button.bag-cell { cursor: pointer; }
   .game-menu .menu-action, .story-dialog button, .discard-dialog button,
   .forge-panel :is(.forge-submit, .forge-secondary, .forge-back, .forge-candidate) { min-width: 44px; }
   .target-avatar-action {
-    inset: auto; top: 50%; left: 50%; transform: translate(-50%, -50%);
-    width: max(100%, calc(44px / var(--hud-scale))); height: max(100%, calc(44px / var(--hud-scale)));
+    /* 向四周补足 44px 触摸范围，高亮圈和菜单标记仍贴着头像。 */
+    --avatar-hit-padding: max(0px, (44px / var(--unit-scale) - var(--portrait-size)) / 2);
   }
   .target-context-action { min-height: 44px; }
   .game-menu :is(.panel-close, .menu-action, .menu-tabs button, .menu-toggle, input[type=range], .menu-segments label) { min-height: 44px; }
@@ -2618,11 +2627,11 @@ button.chat-name { text-decoration: underline; text-decoration-color: #fae2b878;
   /* 矮屏放大 HUD 后，时段牌下沿也要避开弹匣。 */
   .minimap-period {
     --map-room: calc((100dvh - var(--hud-top) - var(--above-dock)) / var(--hud-scale));
-    bottom: clamp(-10px, var(--map-size) - var(--map-room), 4px);
+    bottom: clamp(-1 * var(--map-period-offset), var(--map-size) - var(--map-room), 4px);
   }
   /* 先按头像和地图之间的实际空位定宽，横移时不改变换行和高度。 */
   .world-interaction {
-    --between-frames: calc(100vw - var(--hud-left) - var(--hud-right) - (var(--player-width) + var(--map-size)) * var(--hud-scale) - 16px);
+    --between-frames: calc(100vw - var(--hud-left) - var(--hud-right) - var(--player-width) * var(--unit-scale) - var(--map-size) * var(--hud-scale) - 16px);
     --interaction-width: clamp(90px, var(--between-frames), 248px);
     z-index: 0; /* 缩放后的首帧仍让时段牌接收点击。 */
   }
@@ -3776,6 +3785,12 @@ button.chat-name { text-decoration: underline; text-decoration-color: #fae2b878;
   font: 12px/1.4 var(--font-ui); box-shadow: 0 6px 20px #0008; pointer-events: auto;
 }
 .duel-status[hidden] { display: none; }
+@media (max-width: 690px) and (orientation: portrait) {
+  /* 取消选中后头像区变矮，待处理的单挑邀请还要让开小地图和时段牌。 */
+  .duel-status {
+    top: max(var(--below-units), var(--hud-top) + (var(--map-size) + var(--map-period-offset)) * var(--hud-scale) + 8px);
+  }
+}
 #hud:has(.boss-status:not([hidden])) .duel-status { margin-top: 66px; }
 /* 单挑提示随对手名和反馈换行。背包占剩余空间，滚动时也不能进入提示所在行。 */
 #hud:has(.armory:not([hidden])):has(.duel-status:not([hidden])) {
@@ -3829,9 +3844,9 @@ button.chat-name { text-decoration: underline; text-decoration-color: #fae2b878;
 }
 
 /* 法师：沿用金边深绿面板，用紧凑蓝条区分法力。 */
-.mage-mana { position:relative; grid-column:1 / -1; grid-row:3; height:13px; border:1px solid #8b805c; background:#111e32; overflow:hidden; }
+.mage-mana { position:relative; grid-column:1 / -1; grid-row:3; height:15px; border:1px solid #8b805c; background:#111e32; overflow:hidden; }
 .mage-mana > span:first-child { position:absolute; inset:0 auto 0 0; background:linear-gradient(#548fc7,#244d88); transition:width .15s; }
-.mage-mana-text { position:relative; display:block; text-align:center; font-size:12px; line-height:12px; color:#e5f3ff; }
+.mage-mana-text { position:relative; display:block; text-align:center; color:#e5f3ff; }
 .mage-cast { pointer-events:auto; position:absolute; left:50%; bottom:calc(100% + var(--firearm-offset) + var(--firearm-row-height) + 2 * var(--firearm-padding) + 10px); transform:translateX(-50%); width:min(280px,100%); height:32px; display:flex; align-items:center; justify-content:space-between; border:1px solid #b49a61; background:#171c29; overflow:hidden; box-shadow:0 2px 10px #0008; }
 .mage-cast > span:first-child { position:absolute; inset:0 auto 0 0; background:linear-gradient(90deg,#3b3974,#7d5fa1); }
 .mage-cast-text { position:relative; padding:0 10px; font-size:12px; color:#ede0ff; }
@@ -4384,7 +4399,7 @@ button.chat-name { text-decoration: underline; text-decoration-color: #fae2b878;
 .rank-label { font-weight: 700; font-family: var(--font-display); display: inline-flex; gap: 3px; align-items: center; margin-right: 6px; color: #f8d597; font-size: .86em; vertical-align: middle; }
 .rank-label .rank-emblem { width: 16px; height: 18px; }
 .rank-title { color: #ffdfa0; padding-right: 3px; }
-.target-honor { grid-column: 1 / -1; grid-row: 4; color: #f3d396; font: 700 11px/1.4 var(--font-display); }
+.target-honor { grid-column: 1 / -1; grid-row: 4; color: #f3d396; font: 700 12px/15px var(--font-display); }
 .armory .military-open { min-width: 52px; padding: 4px 8px; color: #f6d593; }
 .game-panel.military-panel { width: min(496px, calc(100vw - 20px)); padding: 14px; font: 14px/1.55 var(--font-ui); font-variant-numeric: tabular-nums; }
 .military-panel .panel-header { flex: none; margin: 0 0 10px; }
@@ -4575,7 +4590,10 @@ button.chat-name { text-decoration: underline; text-decoration-color: #fae2b878;
 .attribute-confirm .attribute-actions { gap: 32px; }
 .attribute-accept:disabled { filter: grayscale(.65); opacity: .5; }
 @media (pointer: coarse) {
-  .attribute-shortcut::after { position: absolute; inset: -8px; content: ''; }
+  .attribute-shortcut::after {
+    content: ''; position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+    width: calc(40px / var(--unit-scale)); height: calc(40px / var(--unit-scale));
+  }
   .attribute-actions button, .attribute-row .armory-action { min-height: 44px; min-width: 44px; }
   .attribute-row .armory-action { touch-action: manipulation; }
 }
@@ -4624,7 +4642,6 @@ button.chat-name { text-decoration: underline; text-decoration-color: #fae2b878;
   :root { --control-font-size: 12px; }
   .panel-title, .armory .panel-title, .game-menu .panel-title, .pack-header h3, .forge-title, .discard-dialog h3, .attribute-confirm-title,
   #reshape-title, #menu-confirm h3, #menu-password h3, .menu-about-card h3 { font-size: 18px; }
-  .mage-mana-text { font-size: 11px; }
   /* 掉落和采集名称按显示区域点选，缩小文字时保留行高。 */
   .drop-label, .landmark-sign { font-size: 10px; }
   .detail-title, .bag-name, .forge-recipe-name, .military-item span, .uniform-item-name { font-size: 13px; }
@@ -4734,8 +4751,8 @@ button.chat-name { text-decoration: underline; text-decoration-color: #fae2b878;
   }
   .hud-units { max-width: calc((var(--touch-width) - 8px) / var(--hud-scale) - var(--map-size)); }
   .hud-units .unit-frame { min-width: 0; }
-  .target-faction { font-size: 10px; overflow: hidden; text-overflow: ellipsis; }
-  .target-faction .faction-crest { width: 11px; margin-right: 2px; }
+  .target-faction { font-size: min(11px, 11cqi); overflow: hidden; text-overflow: ellipsis; }
+  .target-faction .faction-crest { width: 1em; margin-right: 2px; }
   .minimap-period { --map-room: calc((100dvh - var(--hud-top) - var(--hud-bottom) - 174px) / var(--hud-scale)); }
   .hud-bottom:has(.touch-actions):not(.chat-keyboard) {
     display: block;

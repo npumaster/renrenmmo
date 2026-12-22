@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { totalXpForLevel } from '@mmo/shared';
 import type { Hud } from '../src/hud';
 import { DEFAULT_SETTINGS, type GameSettings } from '../src/settings';
 import { setupHud } from './hudFixture';
@@ -20,6 +21,69 @@ describe.skipIf(!chromiumPath)('快捷栏与聊天布局', () => {
     });
     return view;
   }
+
+  it.each([[1366, 768, false], [720, 560, false], [390, 844, true], [844, 390, true], [320, 568, true], [480, 320, true]] as const)(
+    '本人和目标栏按 HUD 的三分之二显示，保留头像点击区和首领提示间距，%i×%i', async (width, height, mobile) => {
+      const { page, handle } = await fixture.open(width, height, mobile);
+      try {
+        await handle.evaluate((hud: Hud, xp: number) => {
+          hud.enterPlayer({ name: '旅人', classId: 'mage', level: 29 }, 'male');
+          hud.setRank(undefined);
+          hud.setProgression(29, xp);
+          hud.setMana(188.55, 287);
+          hud.chat.start('旅人', () => true);
+          const map = Reflect.get(hud, 'minimap') as import('../src/minimap').Minimap;
+          map.update(1, 0, 0, 0, 52 * 60000);
+        }, totalXpForLevel(30) - 1);
+        for (const hudScale of [85, 100, 115] as const) {
+          const result = await handle.evaluate(async (hud: Hud, settings: GameSettings) => {
+            hud.setSettings(settings);
+            hud.hideTarget();
+            hud.showTarget('灰脊狼', 84, 84, { kind: 'monster', monsterKind: 'wolf' }, true);
+            const el = (s: string) => document.querySelector<HTMLElement>(s)!;
+            const rect = (s: string) => el(s).getBoundingClientRect();
+            await document.fonts.ready;
+            const ratios = ['.unit-player', '.unit-target', '.unit-player .unit-portrait', '.unit-target .unit-portrait']
+              .flatMap(s => [rect(s).width / el(s).offsetWidth, rect(s).height / el(s).offsetHeight]);
+            const mapScale = rect('.minimap').width / el('.minimap').offsetWidth;
+            hud.setThreat({ level: 'critical', percent: 100, text: '仇恨 100% · 达到门槛' });
+            hud.setBossStatus('南三桥', '距狂暴 1:10', true);
+            for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);
+            const units = rect('.hud-units'), boss = rect('.boss-status');
+            const gap = Math.max(boss.top - units.bottom, boss.left - units.right);
+            const mapGap = rect('.minimap').left - boss.right;
+            const fits = ['.unit-xp-value', '.mage-mana-text', '.target-threat-value', '.target-auto-attack']
+              .every(s => el(s).scrollWidth <= el(s).clientWidth && el(s).scrollHeight < 1.5 * el(s).clientHeight)
+              && rect('.target-threat').top >= rect('.unit-target .unit-portrait').bottom;
+            hud.setBossStatus(null);
+            hud.hideTarget();
+            hud.showTarget('同伴', 98, 100, { kind: 'player', id: 2, portrait: 'female', faction: 'stonewatch', hostile: false });
+            const button = el('.target-avatar-action'), box = button.getBoundingClientRect();
+            const clickable = [box.left + 2, box.right - 2].every(x =>
+              button.contains(document.elementFromPoint(x, box.top + box.height / 2)));
+            button.click();
+            const style = getComputedStyle(button);
+            const ring = (parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset)) * box.width / button.offsetWidth;
+            const menuClear = button.getAttribute('aria-expanded') === 'true' && box.right + ring <= rect('.unit-target .unit-health').left;
+            hud.hideTarget();
+            hud.duel.receive({ phase: 'pending', incoming: false, duelId: 1, opponentId: 2, opponentName: '星辰守护者', until: 30000 });
+            hud.duel.frame(0);
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            const duel = rect('.duel-status'), map = rect('.minimap');
+            const duelClear = duel.right <= map.left || duel.top >= Math.max(map.bottom, rect('.minimap-period').bottom);
+            hud.duel.reset();
+            return { ratios, mapScale, fits, gap, mapGap, clickable, menuClear, duelClear, hitSize: Math.min(box.width, box.height) };
+          }, { ...DEFAULT_SETTINGS, hudScale });
+          for (const ratio of result.ratios) expect(ratio).toBeCloseTo(hudScale / 100 * 2 / 3, 2);
+          expect(result.mapScale).toBeCloseTo(hudScale / 100, 2);
+          expect(result.gap).toBeGreaterThanOrEqual(7.9);
+          expect(result.mapGap).toBeGreaterThanOrEqual(7.9);
+          if (width < height) expect(result.gap).toBeCloseTo(8, 1);
+          expect(result).toMatchObject({ fits: true, clickable: true, menuClear: true, duelClear: true });
+          if (mobile) expect(result.hitSize).toBeGreaterThanOrEqual(43.95);
+        }
+      } finally { await page.close(); }
+    }, 20_000);
 
   it('首领栏连续收到相同显隐状态时不重复触发布局，倒计时仍能更新', async () => {
     const { page, handle } = await open(false);

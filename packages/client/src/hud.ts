@@ -292,7 +292,8 @@ export class Hud {
     this.threatBar.setAttribute('aria-valuemax', '100');
     this.threatFill.className = 'target-threat-fill';
     this.threatBar.append(this.threatFill, this.threatValue);
-    this.target.details.append(this.targetFaction, this.targetHonor, this.targetAutoAttack, this.targetAttacker, this.threatBar);
+    this.target.details.append(this.targetFaction, this.targetHonor, this.targetAutoAttack, this.targetAttacker);
+    this.target.element.append(this.threatBar);
     this.target.element.hidden = true;
     const frames = document.createElement('div');
     frames.className = 'hud-units';
