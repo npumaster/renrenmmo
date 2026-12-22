@@ -4,7 +4,9 @@
 
 ## 项目是什么
 
-《人人大陆》是一款奇幻冒险3D网页MMO原型，采用 pnpm workspaces 单仓库，全部用 TypeScript 编写。
+《人人大陆·裂隙余烬》（《人人大陆1》）是人人Codex 平台的开源产品，主要用于技术交流和品牌推广，注重故事情节和技术实现。设计任务时关注[主线故事](STORY.md)的连贯性，介绍技术方案时说明实现思路和验证方法。
+
+这款奇幻冒险 3D 网页 MMO 原型采用 pnpm workspaces 单仓库，全部用 TypeScript 编写。
 
 - `packages/shared`：客户端和服务器共用的协议、常量和游戏规则。
 - `packages/server`：权威游戏服务器（Node.js + `ws`），PostgreSQL 存账号和角色，Redis 存会话。

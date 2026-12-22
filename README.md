@@ -1,6 +1,8 @@
 # renrenmmo
 
-**《人人大陆·裂隙余烬》** 也称为 **《人人大陆1》**，是由 [人人Codex 平台](https://renrencodex.com/) 开发的奇幻冒险 3D 网页 MMO。本项目主要用于开源技术交流，欢迎开发者结合源码讨论[浏览器 3D 渲染](docs/CLIENT_RENDERING.md)和[多人同步与断线重连](docs/NETWORK_BATCHING.md)的实现。
+**《人人大陆·裂隙余烬》** 也称为 **《人人大陆1》**，是由 [人人Codex 平台](https://renrencodex.com/) 开发的开源产品，主要用于技术交流和品牌推广。
+
+这款奇幻冒险 3D 网页 MMO 注重**故事情节和技术实现**。玩家从石溪村或晨渡村出发，逐步揭开[河谷封印的秘密](STORY.md)（含剧透）。开发者可以结合源码讨论[浏览器 3D 渲染](docs/CLIENT_RENDERING.md)和[多人同步与断线重连](docs/NETWORK_BATCHING.md)的实现。
 
 项目公开源码，使用与再分发须遵守[源码许可与署名](#源码许可与署名)。人人Codex 为智能体提供独立、全天候运行的 Linux 电脑，支持任务断线不中断，并可从 Web、Windows、macOS、Linux 与移动端随时接续。
 
