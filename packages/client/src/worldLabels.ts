@@ -1,7 +1,7 @@
 import { Scene, type Object3D } from 'three';
 import { CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
 
-/** WebGL 遍历场景时顺带记下标签，顺序和原场景的深度优先遍历一致。 */
+/** 渲染器遍历场景时顺带记下标签，顺序和原场景的深度优先遍历一致。 */
 export class GameScene extends Scene {
   readonly labels = new Scene();
   labelVersion = 0;

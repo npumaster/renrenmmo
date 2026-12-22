@@ -110,3 +110,26 @@ describe('蒙皮服装合批', () => {
     expect(outfitPart(b, source)).toBeUndefined();
   });
 });
+
+it('WebGPU 已上传的关节索引可以与新换上的紧凑索引合批，拆分后原件不变', () => {
+  const source = new THREE.MeshStandardMaterial();
+  const pieces = [Uint32Array, Uint8Array, Uint16Array].map(ArrayType => {
+    const geometry = new THREE.PlaneGeometry();
+    geometry.setAttribute('skinIndex', new THREE.BufferAttribute(new ArrayType(16).fill(1), 4));
+    geometry.setAttribute('skinWeight', new THREE.Float32BufferAttribute(new Float32Array(16).fill(.25), 4));
+    const mesh = new THREE.SkinnedMesh(geometry, source.clone());
+    mesh.bind(new THREE.Skeleton([new THREE.Bone(), new THREE.Bone()]));
+    return outfitPart(mesh, source)!;
+  });
+  const first = pieces[0].mesh;
+  const original = first.geometry;
+  const restore = batchOutfit(pieces);
+  expect(restore).toBeTypeOf('function');
+  expect([0, 4, 8].map(i => first.geometry.attributes.skinIndex.getX(i))).toEqual([1, 3, 5]);
+  restore!();
+  expect(first.geometry).toBe(original);
+  expect(original.attributes.skinIndex.array).toBeInstanceOf(Uint32Array);
+  original.attributes.skinIndex.setX(0, 65537);
+  expect(batchOutfit(pieces)).toBeUndefined();
+  expect(first.geometry).toBe(original);
+});

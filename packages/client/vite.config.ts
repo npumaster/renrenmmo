@@ -1,3 +1,4 @@
+import { webgpuShaders } from './webgpuShaders.ts';
 import { defineConfig } from 'vite';
 import { readFileSync } from 'node:fs';
 import { readCombatPack } from './combatPack.ts';
@@ -8,7 +9,7 @@ const combat = readCombatPack();
 
 export default defineConfig({
   define: { 'import.meta.env.HAS_COMBAT_PACK': JSON.stringify(combat.size > 0) },
-  plugins: [projectLicense(), {
+  plugins: [webgpuShaders(), projectLicense(), {
     name: 'renrenmmo-login-release',
     transformIndexHtml(html) {
       return renderLoginRelease(html, readFileSync(new URL('../../docs/RELEASE_NOTES.md', import.meta.url), 'utf8'));
@@ -45,7 +46,7 @@ export default defineConfig({
     target: 'es2022',
     // 选角、游戏和预览共用引擎。独立缓存，登录表单不依赖这个分包。
     rolldownOptions: {
-      output: { codeSplitting: { groups: [{ name: 'three', test: /[\\/]three[\\/]build[\\/]/ }] } },
+      output: { codeSplitting: { groups: [{ name: 'three', test: /[\\/]three[\\/]build[\\/]three\.(?:module|core)\.js$/ }] } },
     },
     // three.js 压缩后就有 600 多 KB，把提示阈值调到它之上。
     chunkSizeWarningLimit: 800,

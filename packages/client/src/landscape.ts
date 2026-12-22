@@ -177,7 +177,7 @@ export function createLandscape(map: GameMap, textures: LandscapeTextures, natur
       surface.time.value = seconds;
       // 此时跟随镜头已移动，渲染器尚未更新本帧的视图矩阵。
       camera.updateMatrixWorld();
-      frustum.setFromProjectionMatrix(viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+      frustum.setFromProjectionMatrix(viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse), camera.coordinateSystem);
       light?.reflect(surface);
       // 采集物件和地形共用这一帧的视锥，避免视野外的木料反复进入阴影通道。
       if (sites) for (const [model,bounds] of sites) model.visible = inView(frustum, bounds, light?.slope);

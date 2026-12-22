@@ -1,4 +1,4 @@
-import { Matrix4, Vector3, type Camera, type Object3D, type Scene, type WebGLRenderer } from 'three';
+import { Matrix4, Vector3, WebGPUCoordinateSystem, type Camera, type Object3D, type Scene, type WebGLRenderer } from 'three';
 import { CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
 
 // 留出名字、气泡和装备标签越过屏幕边缘的余量，避免每帧读取 DOM 尺寸。
@@ -61,7 +61,7 @@ export class LabelRenderer {
       const p = this.point.setFromMatrixPosition(node.matrixWorld).applyMatrix4(this.viewProjection);
       const tx = p.x * (this.width / 2) + this.width / 2;
       const ty = -p.y * (this.height / 2) + this.height / 2;
-      const shown = visible && node.layers.test(camera.layers) && p.z >= -1 && p.z <= 1 &&
+      const shown = visible && node.layers.test(camera.layers) && p.z >= (camera.coordinateSystem === WebGPUCoordinateSystem ? 0 : -1) && p.z <= 1 &&
         tx >= -MARGIN && tx <= this.width + MARGIN && ty >= -MARGIN && ty <= this.height + MARGIN;
       // GameScene.collect 会直接隐藏没进列表的标签，重新入画要核对实际内联样式。
       const display = shown ? '' : 'none';

@@ -237,6 +237,24 @@ describe('地图分区与渲染预算', () => {
     tracks.dispose();
   });
 
+  it.each([THREE.WebGLCoordinateSystem, THREE.WebGPUCoordinateSystem] as const)(
+    '近裁剪面以外的角色不占远端足印名额，坐标系 %i', system => {
+      const map = emptyMap(32);
+      const tracks = new Footprints(map, terrainLayers(map).layers, new Set(), new THREE.Texture());
+      const camera = new THREE.OrthographicCamera(-2, 2, 2, -2, 1, 10);
+      camera.coordinateSystem = system;
+      camera.updateProjectionMatrix();
+      const self = { root: new THREE.Group(), sampleFeet: vi.fn() };
+      const actor = { root: new THREE.Group(), sampleFeet: vi.fn() };
+      actor.root.position.z = -.5;
+      tracks.update(0, camera, self, [actor]);
+      expect(actor.sampleFeet).not.toHaveBeenCalled();
+      actor.root.position.z = -1.5;
+      tracks.update(20, camera, self, [actor]);
+      expect(actor.sampleFeet).toHaveBeenCalledOnce();
+      tracks.dispose();
+    });
+
   it('近处优先，切档和时间跳变后及时回收，缺图时静默停用', () => {
     const map = emptyMap(64);
     const data = terrainLayers(map);

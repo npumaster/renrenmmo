@@ -9,12 +9,15 @@ const { chromium } = createRequire(new URL('./models/package.json', import.meta.
 const { preview } = createRequire(new URL('../packages/client/package.json', import.meta.url))('vite');
 const root = fileURLToPath(new URL('../packages/client/', import.meta.url));
 const { values } = parseArgs({ options: {
+  renderer: { type: 'string', default: 'webgl' },
   scene: { type: 'string', default: 'battle' }, device: { type: 'string', default: 'landscape' },
   frames: { type: 'string' }, dist: { type: 'string' }, 'cpu-only': { type: 'boolean' }, 'system-gpu': { type: 'boolean' },
   gpu: { type: 'boolean' }, quality: { type: 'string', default: 'low' },
 } });
-const { scene, device, quality } = values;
+const { scene, device, quality, renderer: backend } = values;
+if (!['webgl', 'webgpu'].includes(backend)) throw new Error('--renderer 只支持 webgl 或 webgpu。');
 const cpuOnly = !!values['cpu-only'], frames = Number(values.frames ?? (cpuOnly ? 180 : 24));
+if (cpuOnly && backend === 'webgpu') throw new Error('--cpu-only 只能拦截 WebGL 2 绘制。');
 if (cpuOnly && values.gpu) throw new Error('--gpu 需要完整绘制，不能与 --cpu-only 一起使用。');
 const sizes = { desktop: [1280, 720], landscape: [844, 390], portrait: [390, 844] };
 if (!Object.hasOwn(sizes, device) || !['solo', 'crowd', 'battle', 'mixed', 'spread'].includes(scene) ||
@@ -27,7 +30,7 @@ const executablePath = process.env.MMO_AUTH_TEST_CHROMIUM;
 if (!executablePath) throw new Error('请设置 MMO_AUTH_TEST_CHROMIUM 为本机 Chromium 可执行文件路径。');
 
 // 代码由 Playwright 送入页面执行，不能引用脚本中的变量。
-function install({ scene, frames, cpuOnly, gpu, quality }) {
+function install({ scene, frames, cpuOnly, gpu, quality, backend }) {
   localStorage.setItem('mmo25d.session', JSON.stringify({ name: '旅人', token: 'test' }));
   localStorage.setItem('mmo25d.settings', JSON.stringify({ quality, muted: true, autoAttack: false }));
   if (cpuOnly) {
@@ -36,6 +39,11 @@ function install({ scene, frames, cpuOnly, gpu, quality }) {
     }
   }
   window.measureGame = game => {
+    const webgpu = game.renderer.backend?.isWebGPUBackend === true;
+    if (webgpu !== (backend === 'webgpu')) {
+      window.profile = { error: '实际渲染后端与请求不符，拒绝将回退的绘制数据计入报告。' };
+      return;
+    }
     const count = scene === 'solo' ? 0 : 96;
     const mixed = scene === 'mixed' || scene === 'spread';
     const spacing = scene === 'spread' ? 5.4 : 1.55;
@@ -51,16 +59,47 @@ function install({ scene, frames, cpuOnly, gpu, quality }) {
         faction: i % 2 ? 'stonewatch' : 'tidebound', classId: 'adventurer',
         appearance: { model: 'male', body: 'superhero', hair: 'simple-parted' } };
     });
-    const gl = game.renderer.getContext();
-    const info = gl.getExtension('WEBGL_debug_renderer_info');
-    const renderer = gl.getParameter(info?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER);
+    const gl = webgpu ? null : game.renderer.getContext();
+    const info = gl?.getExtension('WEBGL_debug_renderer_info');
+    const device = game.renderer.backend?.device, adapter = device?.adapterInfo;
+    const renderer = webgpu ? [adapter?.vendor, adapter?.architecture, adapter?.description].filter(Boolean).join(' ') || 'WebGPU'
+      : gl.getParameter(info?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER);
     const rows = [], frame = game.frame;
     let row = {}, lastStart = performance.now(), tick = 0, index = 0, readyAt = 0;
     const sampling = () => readyAt > 0 && index >= readyAt + 8;
     // 只在本地实绘回归中打开计时器。关联发出查询的帧，异步取回，避免等待 GPU。
-    const timer = gpu && gl.getExtension('EXT_disjoint_timer_query_webgl2');
+    const timer = gpu && gl?.getExtension('EXT_disjoint_timer_query_webgl2');
     const pending = [];
-    let timing = !gpu ? 'off' : timer ? 'ok' : 'unsupported';
+    const timestamps = gpu && device?.features.has('timestamp-query');
+    let timing = !gpu ? 'off' : timer || timestamps ? 'ok' : 'unsupported';
+    // r187 以帧号和通道编号标识查询。按批异步读回，不能把上一帧的结果算在当前帧上。
+    const passes = [];
+    let reading;
+    if (timestamps) {
+      const inspector = game.renderer.inspector, begin = inspector.beginRender;
+      inspector.beginRender = function (uid, ...args) {
+        if (sampling()) passes.push({ uid, sample: row });
+        return begin.call(this, uid, ...args);
+      };
+    }
+    function readPasses() {
+      if (!passes.length || reading || timing !== 'ok') return;
+      const batch = passes.splice(0);
+      const { backend } = game.renderer;
+      reading = game.renderer.resolveTimestampsAsync('render').then(() => {
+        for (const { uid, sample } of batch) {
+          if (!backend.hasTimestampQuery(uid)) { timing = 'invalid'; break; }
+          sample.gpu = (sample.gpu ?? 0) + backend.getTimestamp(uid);
+        }
+      }).catch(() => { timing = 'invalid'; }).finally(() => { reading = undefined; });
+    }
+    async function finishWebGPU() {
+      await reading;
+      readPasses();
+      await reading;
+      await device.queue.onSubmittedWorkDone();
+      finish(0);
+    }
     function startTimer() {
       if (timing !== 'ok' || !sampling()) return false;
       const query = gl.createQuery();
@@ -101,10 +140,18 @@ function install({ scene, frames, cpuOnly, gpu, quality }) {
     function measure(object, method, field) {
       const original = object[method];
       object[method] = function (...args) {
+        const shadow = webgpu && field === 'webgpu' && args[1] === game.world.light.sun.shadow.camera;
         const timed = field === 'webgl' && args[0] === game.world.scene && startTimer();
+        const info = game.renderer.info.render;
+        const draws = info.drawCalls, triangles = info.triangles;
         const start = performance.now();
         const result = original.apply(this, args);
-        row[field] = (row[field] ?? 0) + performance.now() - start;
+        if (shadow) {
+          // 阴影由 WebGPU 主场景内部递归调用 render，已计入外层的提交耗时。
+          row.shadow = performance.now() - start;
+          row.shadowDraws = info.drawCalls - draws;
+          row.shadowTriangles = info.triangles - triangles;
+        } else row[field] = (row[field] ?? 0) + performance.now() - start;
         if (timed) gl.endQuery(timer.TIME_ELAPSED_EXT);
         if (field === 'shadow') {
           // WebGLRenderer 在进入阴影通道前重置 info，主画面绘制会接着累加。
@@ -116,8 +163,8 @@ function install({ scene, frames, cpuOnly, gpu, quality }) {
     }
     measure(game.world.scene, 'updateMatrixWorld', 'matrices');
     measure(game.world, 'update', 'landscape');
-    measure(game.renderer, 'render', 'webgl');
-    measure(game.renderer.shadowMap, 'render', 'shadow');
+    measure(game.renderer, 'render', backend);
+    if (!webgpu) measure(game.renderer.shadowMap, 'render', 'shadow');
     measure(game.labels, 'render', 'labels');
     measure(game.hud, 'frame', 'hud');
     game.frame = () => {
@@ -143,11 +190,13 @@ function install({ scene, frames, cpuOnly, gpu, quality }) {
         }
       }
       const start = performance.now();
-      row = { interval: start - lastStart };
+      row = { interval: start - lastStart, shadow: 0, shadowDraws: 0, shadowTriangles: 0 };
+      if (timestamps && sampling()) game.renderer.backend.trackTimestamp = true;
       lastStart = start;
       frame();
       row.cpu = performance.now() - start;
-      row.draws = game.renderer.info.render.calls;
+      row.draws = game.renderer.info.render.drawCalls ?? game.renderer.info.render.calls;
+      if (performance.memory) row.heapMiB = performance.memory.usedJSHeapSize / 1048576;
       row.triangles = game.renderer.info.render.triangles;
       row.mainDraws = row.draws - row.shadowDraws;
       row.mainTriangles = row.triangles - row.shadowTriangles;
@@ -161,9 +210,14 @@ function install({ scene, frames, cpuOnly, gpu, quality }) {
       if (!readyAt && index >= 12 && game.remotes.size === count &&
         !waiting && [...game.remotes.values()].every(({ view }) => view.mixer && view.worn.size === view.equipmentCount)) readyAt = index;
       if (sampling()) rows.push(row);
+      if (timestamps && passes.length >= 96) readPasses();
       if (rows.length === frames) {
         game.renderer.setAnimationLoop(null);
         // 停止帧循环后不再有下一帧自动提交。只在采样完成后显式提交剩余查询。
+        if (webgpu) {
+          void finishWebGPU().catch(error => { window.profile = { error: error.message }; });
+          return;
+        }
         if (pending.length) gl.flush();
         finish(performance.now() + 90_000);
       }
@@ -178,12 +232,12 @@ async function run(browser, origin) {
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   page.on('console', msg => {
-    if (msg.type() === 'error' && /WebGLProgram|Shader Error/i.test(msg.text())) errors.push(msg.text());
+    if (msg.type() === 'error') errors.push(msg.text());
   });
   page.on('response', response => {
     if (response.status() >= 400) errors.push(response.status() + ' ' + new URL(response.url()).pathname);
   });
-  await page.addInitScript(install, { scene, frames, cpuOnly, gpu: !!values.gpu, quality });
+  await page.addInitScript(install, { scene, frames, cpuOnly, gpu: !!values.gpu, quality, backend });
   await page.route('**/assets/game-*.js', async route => {
     const response = await route.fetch(), code = await response.text();
     const loop = 'this.renderer.setAnimationLoop(this.frame)';
@@ -201,10 +255,12 @@ async function run(browser, origin) {
         faction: 'stonewatch', classId: 'adventurer' }] });
     } else if (msg.t === 'ping') send({ t: 'pong', c: msg.c, s: msg.c });
   }));
-  await page.goto(origin, { waitUntil: 'load' });
+  await page.goto(backend === 'webgpu' ? origin + '/?renderer=webgpu' : origin, { waitUntil: 'load' });
   await page.locator('#primary-button:enabled').click();
-  await page.waitForFunction(() => window.profile, undefined, { timeout: 120000 + frames * 5000, polling: 500 });
-  const { rows, renderer, timing } = await page.evaluate(() => window.profile);
+  await page.waitForFunction(() => window.profile || document.body.innerText.includes('WebGPU 已中断'), undefined, { timeout: 120000 + frames * 5000, polling: 500 });
+  const report = await page.evaluate(() => window.profile);
+  if (!report || report.error) throw new Error(report?.error || '渲染中断');
+  const { rows, renderer, timing } = report;
   if (errors.length) throw new Error(errors.slice(0, 5).join('\n'));
   const stats = {};
   for (const key of Object.keys(rows[0])) {
@@ -212,10 +268,15 @@ async function run(browser, origin) {
     const p = fraction => +sorted[Math.ceil(fraction * sorted.length) - 1].toFixed(2);
     stats[key] = { p50: p(.5), p95: p(.95) };
   }
-  const result = { scene, device, quality, width, height, cpuOnly, frames, renderer, timing, stats };
+  const pacing = cpuOnly ? {} : {
+    fps: +(1000 * rows.length / rows.reduce((sum, r) => sum + r.interval, 0)).toFixed(2),
+    over50ms: rows.filter(r => r.interval > 50).length,
+  };
+  const result = { scene, device, quality, width, height, cpuOnly, frames, backend, renderer, timing,
+    ...pacing, stats };
   const dir = fileURLToPath(new URL('../test/render-profile/', import.meta.url));
   mkdirSync(dir, { recursive: true });
-  const file = resolve(dir, [scene, device, cpuOnly ? 'cpu' : 'full', Date.now()].join('-'));
+  const file = resolve(dir, [scene, device, backend, cpuOnly ? 'cpu' : 'full', Date.now()].join('-'));
   writeFileSync(file + '.json', JSON.stringify({ ...result, rows }, null, 2));
   if (!cpuOnly) await page.screenshot({ path: file + '.png', timeout: 180_000 });
   console.log(JSON.stringify({ ...result, file: file + '.json' }, null, 2));
@@ -226,7 +287,10 @@ const server = await preview({ root, configFile: false, build: { outDir: values.
 try {
   const args = ['--no-proxy-server'];
   if (process.getuid?.() === 0) args.push('--no-sandbox');
-  if (!values['system-gpu']) args.push('--use-angle=swiftshader', '--enable-unsafe-swiftshader');
+  if (!values['system-gpu']) {
+    args.push('--use-angle=swiftshader', '--enable-unsafe-swiftshader');
+    if (backend === 'webgpu') args.push('--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-vulkan=swiftshader');
+  }
   const browser = await chromium.launch({ executablePath, args });
   try {
     await run(browser, 'http://127.0.0.1:' + server.httpServer.address().port);

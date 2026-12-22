@@ -200,12 +200,13 @@ export class Footprints {
     if (!this.atlas) return;
     this.local = false;
     const origin = self.root.position;
+    const near = camera.coordinateSystem === THREE.WebGPUCoordinateSystem ? 0 : -1;
     this.nearby.length = 0;
     if (this.budget.others) for (const actor of candidates) {
       const pos = actor.root.position, d = origin.distanceToSquared(pos);
       if (d > 16*16 || !actor.root.visible) continue;
       const p = this.scratch.copy(pos).project(camera);
-      if (Math.abs(p.x) > 1 || Math.abs(p.y) > 1 || Math.abs(p.z) > 1) continue;
+      if (Math.abs(p.x) > 1 || Math.abs(p.y) > 1 || p.z < near || p.z > 1) continue;
       let i = this.nearby.length;
       while (i && origin.distanceToSquared(this.nearby[i-1].root.position) > d) i--;
       if (i >= this.budget.others) continue;

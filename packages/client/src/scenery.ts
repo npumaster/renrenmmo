@@ -4,7 +4,8 @@ import { fadeOccluder } from './relief';
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { awningMesh, canopyValance, gableMesh, roofShell } from './architectureMesh';
-import { rockMaterial, rockMesh, rockSurface } from './rockMeshes';
+import { rockMesh, rockSurface } from './rockMeshes';
+import { masonryMaterial, rockMaterial } from './stoneMaterials';
 import type { RockShape } from './rockMeshes';
 import { paintBark, paintFoliage, paintPlaster, paintRoofTiles } from './scenePaint';
 import { barkTrunk, broadleafCrown, pineBough } from './treeMeshes';
@@ -429,34 +430,6 @@ function bloomGeometry(): THREE.BufferGeometry {
   mesh.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
   mesh.computeVertexNormals();
   return mesh;
-}
-
-function masonryMaterial(dust: THREE.Texture): THREE.MeshStandardMaterial {
-  const material = new THREE.MeshStandardMaterial({ roughness: 0.98 });
-  material.customProgramCacheKey = () => 'weathered-masonry';
-  material.onBeforeCompile = (shader) => {
-    shader.uniforms.uStoneGrain = { value: dust };
-    shader.vertexShader = shader.vertexShader.replace('#include <common>', `#include <common>
-      varying vec3 vBlock;
-      varying float vBlockTop;`)
-      .replace('#include <begin_vertex>', `#include <begin_vertex>
-        vBlock = (instanceMatrix * vec4(position, 1.0)).xyz;
-        vBlockTop = max(0.0, normal.y);
-      `);
-    shader.fragmentShader = shader.fragmentShader.replace('#include <common>', `#include <common>
-      varying vec3 vBlock;
-      varying float vBlockTop;
-      uniform sampler2D uStoneGrain;`)
-      .replace('#include <map_fragment>', `
-        vec2 grainUV = mix(vec2(vBlock.x + vBlock.z * 0.79, vBlock.y * 1.18), vBlock.xz, vBlockTop);
-        float grit = texture2D(uStoneGrain, grainUV * 0.74).r;
-        float weather = mix(0.72, 1.23, smoothstep(0.25, 0.46, grit));
-        float damp = 1.0 - smoothstep(0.15, 1.36, vBlock.y);
-        float moss = smoothstep(0.36, 0.445, grit) * (0.10 + vBlockTop * 0.63 + damp * 0.19);
-        diffuseColor.rgb = mix(diffuseColor.rgb * weather, vec3(0.131, 0.174, 0.079), moss);
-      `);
-  };
-  return material;
 }
 
 function contactTexture(): THREE.DataTexture {

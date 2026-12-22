@@ -251,22 +251,41 @@ async function enterWorld(): Promise<void> {
     void Promise.all([
       entry.worldAssets(characters).then(value => { profile?.mark('assets'); return value; }),
       entry.prepareMap(msg.seed).then(value => { profile?.mark('map'); return value; }),
-    ]).then(([assets, prepared]) => {
+    ]).then(async ([assets, prepared]) => {
       if (connection !== net) return;
+      let stage: Awaited<ReturnType<typeof entry.worldRenderer>> | undefined;
+      const deviceLost = (error: unknown) => {
+        if (connection !== net || startupFailed) return;
+        // 丢失设备后不在正在战斗的场景内重建对象，保留会话，重新进入时沿用默认后端。
+        const url = new URL(location.href);
+        url.searchParams.delete('renderer');
+        history.replaceState(history.state, '', url);
+        failStartup(error, 'WebGPU 已中断，请点「重新进入」使用 WebGL 2。');
+      };
       try {
         profile?.mark('init');
+        stage = await entry.worldRenderer(location.search, deviceLost);
+        if (connection !== net || startupFailed) {
+          entry.disposeRenderer(stage.renderer);
+          return;
+        }
         game = new assets.Game(app, net, hud, sound, characters, assets.items, assets.landscape, assets.nature,
-          msg.selfId, msg.seed, settings.quality, prepared.map, prepared.atlases, prepared.terrainData, profile);
+          msg.selfId, msg.seed, settings.quality, stage.renderer, prepared.map, prepared.atlases, prepared.terrainData, profile);
         game.setAutoAttack(settings.autoAttack);
         game.setCombatFeedback(settings.combatFeedback);
         game.setSpaceAction(settings.spaceAction);
         game.setControlMode(settings.controlMode);
+        if (stage.fallback) hud.setBanner('WebGPU 暂不可用，已使用 WebGL 2。');
         for (const entry of buffered) game.handleMessage(entry);
         buffered.length = 0;
         net.send({ t: 'syncReady' });
         auth.hide();
         controlIntro.showIfPending(name);
       } catch (err) {
+        if (stage && !game) {
+          entry.disposeRenderer(stage.renderer);
+          if (entry.isWebGPU(stage.renderer)) return deviceLost(err);
+        }
         failStartup(err, err instanceof entry.WebGLContextError ? err.message : '游戏场景初始化失败，请重新进入。');
       }
     }, (err: unknown) => failStartup(err, '场景文件加载失败，请检查网络后点「重新进入」加载最新版本。'));

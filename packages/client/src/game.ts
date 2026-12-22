@@ -71,7 +71,7 @@ import { BossTelegraphs, FloatingTexts, TargetRing } from './effects';
 import { HitSparks } from './meleeEffects';
 import { FirearmEffects } from './firearmEffects';
 import { SkillEffects } from './skillEffects';
-import { createGameRenderer, renderWorld } from './renderer';
+import { disposeRenderer, isWebGPU, renderWorld, type GameRenderer } from './renderer';
 import { CharacterPortraits } from './portraits';
 import { monsterPortraitRequest } from './portraitQueue';
 import { EntityView } from './entities';
@@ -210,7 +210,6 @@ function isTextInput(target: EventTarget | null): boolean {
 /** 客户端主体：把网络消息变成场景里的角色，并驱动每一帧的更新和渲染。 */
 export class Game {
   private readonly duelSession = new DuelSession();
-  private readonly renderer: THREE.WebGLRenderer;
   private readonly viewport = new THREE.Vector2();
   private readonly portraits: CharacterPortraits;
   private readonly labels: LabelRenderer;
@@ -340,6 +339,7 @@ export class Game {
     private readonly selfId: number,
     seed: number,
     qualityMode: QualityMode,
+    private readonly renderer: GameRenderer,
     preparedMap?: GameMap,
     atlases?: MapAtlases,
     terrainData?: TerrainLayerData,
@@ -358,7 +358,7 @@ export class Game {
       // 与服务器一样按格子中心判定安全区。
       (x, z) => isWalkable(map, x, z) && !villageAt(this.villages, Math.floor(x) + .5, Math.floor(z) + .5),
     );
-    this.renderer = createGameRenderer(false);
+    this.renderer.domElement.dataset.renderer = isWebGPU(this.renderer) ? 'webgpu' : 'webgl';
     profile?.mark('setup');
     this.world = new WorldScene(map, landscape, this.renderer, nature, terrainData);
     profile?.mark('world');
@@ -460,6 +460,10 @@ export class Game {
     // 只在进场时读取样式中的默认距离，转屏或回正不能覆盖玩家选好的缩放。
     const cameraDistance = parseFloat(getComputedStyle(container).getPropertyValue('--camera-default-distance'));
     this.rig = new CameraRig(canvas, 1, cameraDistance);
+    if (isWebGPU(this.renderer)) {
+      this.rig.camera.coordinateSystem = THREE.WebGPUCoordinateSystem;
+      this.rig.camera.updateProjectionMatrix();
+    }
     this.rig.snapTo(map.size / 2, map.size / 2);
     this.input = new Input(
       canvas,
@@ -1118,8 +1122,7 @@ export class Game {
     this.world.dispose();
     this.labels.domElement.remove();
     this.renderer.domElement.remove();
-    this.renderer.dispose();
-    this.renderer.forceContextLoss();
+    disposeRenderer(this.renderer);
   }
 
   private onEnter(info: EntityInfo): void {
@@ -2181,7 +2184,7 @@ export class Game {
       v.set(x, footY, z).project(camera);
       const foot = { x: v.x, y: v.y, z: v.z };
       v.set(x, footY + h, z).project(camera);
-      const candidate = screenPickCandidate(id, foot, { x: v.x, y: v.y, z: v.z }, width, height, MIN_PICK_RADIUS);
+      const candidate = screenPickCandidate(id, foot, { x: v.x, y: v.y, z: v.z }, width, height, MIN_PICK_RADIUS, camera.coordinateSystem);
       if (candidate) candidates.push(candidate);
     };
     for (const [id, remote] of this.remotes) {
@@ -2959,7 +2962,14 @@ export class Game {
 
     this.mageEffects.update(this.net.serverNow(), this.rig.camera, this.selfId, this.selectedId, this.quality.lowDetail, now);
     const beforeRender = this.profile ? performance.now() : 0;
-    renderWorld(this.renderer, this.labels, this.world.scene, this.rig.camera);
+    try {
+      renderWorld(this.renderer, this.labels, this.world.scene, this.rig.camera);
+    } catch (error) {
+      // 延迟编译的新材质也可能在提交前同步失败，此时设备不会触发异步错误事件。
+      if (!isWebGPU(this.renderer)) throw error;
+      this.renderer.onError(String(error));
+      return;
+    }
     this.profile?.rendered(beforeRender, this.renderer);
     this.portraits.queue.update();
 

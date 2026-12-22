@@ -65,6 +65,7 @@ describe('远端角色深度绘制', () => {
         const shadow = caster();
         expect(shadow.skeleton).toBe(skin.skeleton);
         expect(shadow.castShadow).toBe(true);
+        expect(shadow.material.map).toBeNull();
         expect(shadow.layers.isEnabled(0)).toBe(false);
         expect(visible.every(m => m.visible && !m.castShadow)).toBe(true);
         const merged = shadow.geometry, index = merged.index!.array;

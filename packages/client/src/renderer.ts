@@ -1,8 +1,25 @@
 import { WebGLRenderer, type Camera, type Scene } from 'three';
+import type { Renderer } from 'three/webgpu';
 import type { LabelRenderer } from './labelRenderer';
 import { GameScene } from './worldLabels';
 
-/** WebGL 已更新本帧的世界矩阵，标签直接使用同一份结果，避免再走一遍全场骨架。 */
+export type GameRenderer = WebGLRenderer | Renderer;
+
+export function isWebGPU(renderer: GameRenderer): renderer is Renderer {
+  return 'backend' in renderer;
+}
+
+export function disposeRenderer(renderer: GameRenderer): void {
+  if (isWebGPU(renderer)) {
+    renderer.onDeviceLost = renderer.onError = () => {};
+    void renderer.dispose().catch(error => console.warn('释放 WebGPU 资源失败', error));
+  } else {
+    renderer.dispose();
+    renderer.forceContextLoss();
+  }
+}
+
+/** 场景渲染已更新本帧的世界矩阵，标签直接使用同一份结果，避免再走一遍全场骨架。 */
 export function renderWorld(renderer: Pick<WebGLRenderer, 'render'>, labels: Pick<LabelRenderer, 'render'>,
   scene: Scene, camera: Camera): void {
   const world = scene instanceof GameScene && scene.matrixWorldAutoUpdate ? scene : undefined;

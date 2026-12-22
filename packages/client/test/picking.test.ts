@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { OrthographicCamera, Vector3 } from 'three';
+import { OrthographicCamera, Vector3, WebGPUCoordinateSystem } from 'three';
 import { Game } from '../src/game';
 import { pickDropLabel, pickEntity, screenPickCandidate } from '../src/picking';
 
@@ -121,4 +121,12 @@ describe('pickEntity', () => {
     ];
     expect(pickEntity(candidates, 110, 100)).toBe(2);
   });
+});
+
+it('WebGPU 的头脚不能越过零深度近裁剪面，WebGL 保留负深度', () => {
+  const foot = { x: 0, y: 0, z: -.01 }, head = { x: 0, y: .1, z: .5 };
+  expect(screenPickCandidate(1, foot, head, 800, 600, 22)).not.toBeNull();
+  expect(screenPickCandidate(1, foot, head, 800, 600, 22, WebGPUCoordinateSystem)).toBeNull();
+  expect(screenPickCandidate(1, head, foot, 800, 600, 22, WebGPUCoordinateSystem)).toBeNull();
+  expect(screenPickCandidate(1, { ...foot, z: 0 }, head, 800, 600, 22, WebGPUCoordinateSystem)).not.toBeNull();
 });

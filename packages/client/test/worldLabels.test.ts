@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { Group, Object3D, OrthographicCamera, Scene } from 'three';
+import { Group, Object3D, OrthographicCamera, Scene, WebGPUCoordinateSystem } from 'three';
 import { CSS2DRenderer } from 'three/addons/renderers/CSS2DRenderer.js';
 import { LabelRenderer } from '../src/labelRenderer';
 import { renderWorld } from '../src/renderer';
@@ -178,4 +178,18 @@ describe('场景标签投影', () => {
     expect(a.element.style.transform).toContain('480px');
     expect(scene.matrixWorldAutoUpdate).toBe(false);
   });
+});
+
+it('WebGPU 相机裁去镜头和近裁剪面之间的标签，回到视野后恢复', () => {
+  const { scene, camera, draw } = fixture();
+  camera.coordinateSystem = WebGPUCoordinateSystem;
+  camera.updateProjectionMatrix();
+  const target = label();
+  scene.add(target);
+  target.position.z = camera.position.z - camera.near / 2;
+  draw();
+  expect(target.element.style.display).toBe('none');
+  target.position.z = camera.position.z - 1;
+  draw();
+  expect(target.element.style.display).toBe('');
 });

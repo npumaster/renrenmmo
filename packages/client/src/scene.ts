@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { merchantPosition, warehousePosition, SAFE_ZONE_RADIUS, villagePositions, valleySky, VALLEY_NOON_MS } from '@mmo/shared';
 import type { GameMap, Point } from '@mmo/shared';
+import { isWebGPU, type GameRenderer } from './renderer';
 import { GameScene } from './worldLabels';
 import { Footprints } from './footprints';
 import { CrowdShadows, PLAYER_SHADOW_LAYER } from './crowdShadows';
@@ -27,13 +28,18 @@ export class WorldScene {
   private reduced = false;
   private high = true;
   private readonly light = new ValleyLight();
+  private readonly webgpu: boolean;
   private lastPhase = -Infinity;
   private readonly landscape: ReturnType<typeof createLandscape>;
   private readonly fog = new THREE.Fog(0, FOG_NEAR, FOG_FAR);
 
-  constructor(map: GameMap, textures: LandscapeTextures, renderer: THREE.WebGLRenderer, nature: NatureAssets | null = null,
+  constructor(map: GameMap, textures: LandscapeTextures, renderer: GameRenderer, nature: NatureAssets | null = null,
     prepared?: TerrainLayerData) {
-    this.reflections = new WorldReflections(renderer.extensions, renderer.capabilities.getMaxAnisotropy());
+    this.webgpu = isWebGPU(renderer);
+    // WebGPU 的 rgba16float 支持渲染与过滤，直接保留日照环境反射。
+    this.reflections = isWebGPU(renderer)
+      ? new WorldReflections('webgpu', renderer.getMaxAnisotropy())
+      : new WorldReflections(renderer.extensions, renderer.capabilities.getMaxAnisotropy());
     const scene = this.scene;
     scene.background = this.light.horizon;
     scene.fog = this.fog;
@@ -103,8 +109,11 @@ export class WorldScene {
     const shadow = this.light.sun.shadow;
     const size = reduced ? 1024 : ultra ? 4096 : 2048;
     if (shadow.mapSize.x === size) return;
-    shadow.map?.dispose();
-    shadow.map = null;
+    // WebGPU 的 ShadowNode 持有并自行缩放阴影贴图。
+    if (!this.webgpu) {
+      shadow.map?.dispose();
+      shadow.map = null;
+    }
     shadow.mapSize.set(size, size);
   }
 

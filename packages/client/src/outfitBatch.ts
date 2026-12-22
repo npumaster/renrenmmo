@@ -1,4 +1,4 @@
-import { BufferAttribute, Matrix4, MeshStandardMaterial, Skeleton, type BufferGeometry, type Material, type SkinnedMesh } from 'three';
+import { BufferAttribute, Matrix4, MeshStandardMaterial, Skeleton, BufferGeometry, type Material, type SkinnedMesh } from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { ItemId } from '@mmo/shared';
 
@@ -17,11 +17,13 @@ export function outfitPart(mesh: SkinnedMesh, source: Material | Material[], ite
       geometry.drawRange.count < geometry.index.count || Object.keys(geometry.morphAttributes).length) return;
   const { position, skinIndex: index, skinWeight } = geometry.attributes;
   if (position?.itemSize !== 3 || skinWeight?.itemSize !== 4 || !index || index.normalized || index.itemSize !== 4 ||
-      !(index.array instanceof Uint8Array || index.array instanceof Uint16Array)) return;
+      !(index.array instanceof Uint8Array || index.array instanceof Uint16Array || index.array instanceof Uint32Array)) return;
   const layout: string[] = [];
   for (const name of Object.keys(geometry.attributes).sort()) {
     const a = geometry.attributes[name];
     if (a.count !== position.count) return;
+    // WebGPU 会把已上传的关节索引扩为 32 位。新到的同款衣物仍可与之合批。
+    if (name === 'skinIndex') continue;
     layout.push([name, a.itemSize, a.array.constructor.name, a.normalized, 'gpuType' in a ? a.gpuType : ''].join(':'));
   }
   const tint = material.userData.militaryTier ? item : material.color.toArray().join(',');
@@ -32,26 +34,33 @@ export function outfitPart(mesh: SkinnedMesh, source: Material | Material[], ite
 function combine(meshes: SkinnedMesh[]): BufferGeometry | null {
   const joints = meshes.reduce((n, mesh) => n + mesh.skeleton.bones.length, 0);
   if (joints > 65536) return null;
-  const geometry = mergeGeometries(meshes.map(mesh => mesh.geometry));
+  // 关节编号需按各个骨骼表偏移，单独拼接可以混用原始及上传后的整数格式。
+  const parts = meshes.map(({ geometry }) => {
+    const part = new BufferGeometry();
+    part.index = geometry.index;
+    part.attributes = { ...geometry.attributes };
+    part.deleteAttribute('skinIndex');
+    return part;
+  });
+  const geometry = mergeGeometries(parts);
   if (!geometry) return null;
-  const indices = geometry.attributes.skinIndex;
-  // mergeGeometries 已复制属性。只在一字节容不下合并后的关节编号时另分配缓冲。
-  const data = joints > 256 && indices.array instanceof Uint8Array ? new Uint16Array(indices.array.length) : indices.array;
+  const ArrayType = joints > 256 ? Uint16Array : Uint8Array;
+  const data = new ArrayType(geometry.attributes.position.count * 4);
   let start = 0, offset = 0;
   for (const mesh of meshes) {
-    const end = start + mesh.geometry.attributes.skinIndex.count * 4;
+    const indices = mesh.geometry.attributes.skinIndex;
     const count = mesh.skeleton.bones.length;
-    for (let i = start; i < end; i++) {
-      if (indices.array[i] >= count) {
+    for (let i = 0; i < indices.count; i++) for (let c = 0; c < 4; c++) {
+      const joint = indices.getComponent(i, c);
+      if (joint >= count) {
         geometry.dispose();
         return null;
       }
-      data[i] = indices.array[i] + offset;
+      data[start++] = joint + offset;
     }
-    start = end;
     offset += count;
   }
-  if (data !== indices.array) geometry.setAttribute('skinIndex', new BufferAttribute(data, 4));
+  geometry.setAttribute('skinIndex', new BufferAttribute(data, 4));
   return geometry;
 }
 

@@ -32,9 +32,11 @@ function skyPixels(): Uint16Array<ArrayBuffer> {
   return data;
 }
 
+type ReflectionSupport = 'webgpu' | Pick<THREE.WebGLRenderer['extensions'], 'has'>;
+
 /** Three.js 预过滤反射时需要能写入半精度浮点缓冲区，这并非所有 WebGL 2 设备都有。 */
-function createDaylightReflection(extensions: Pick<THREE.WebGLRenderer['extensions'], 'has'>): THREE.DataTexture | null {
-  if (!extensions.has('EXT_color_buffer_float') && !extensions.has('EXT_color_buffer_half_float')) return null;
+function createDaylightReflection(extensions: ReflectionSupport): THREE.DataTexture | null {
+  if (extensions !== 'webgpu' && !extensions.has('EXT_color_buffer_float') && !extensions.has('EXT_color_buffer_half_float')) return null;
   pixels ??= skyPixels();
   const texture = new THREE.DataTexture(pixels, WIDTH, HEIGHT, THREE.RGBAFormat, THREE.HalfFloatType);
   texture.mapping = THREE.EquirectangularReflectionMapping;
@@ -59,7 +61,7 @@ export class WorldReflections {
     this.reactive.delete(target);
   };
 
-  constructor(extensions: Pick<THREE.WebGLRenderer['extensions'], 'has'>, anisotropy = 1,
+  constructor(extensions: ReflectionSupport, anisotropy = 1,
     private readonly studio = false) {
     this.texture = createDaylightReflection(extensions);
     this.surfaces = new SurfaceDetails(anisotropy);

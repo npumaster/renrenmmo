@@ -36,7 +36,7 @@ function fixture() {
     now = start + 8;
     profile.finish(start, renderer, quality, 6, 2);
   }
-  return { profile, container, element, frame };
+  return { profile, container, element, frame, renderer };
 }
 
 it('入场立即显示各阶段，跳过选角等待，按半秒窗口统计场景并在退出时移除', () => {
@@ -67,4 +67,13 @@ it('保留前台慢帧，后台无动画回调也能在重新显示时排除等�
   frame(60000);
   for (let at = 60010; at <= 60500; at += 10) frame(at);
   expect(element.textContent).toContain('fps 100.0  frame 10.0ms');
+});
+
+it('WebGPU 面板使用本帧 drawCalls，忽略累计 render 次数', () => {
+  const { renderer, frame, element } = fixture();
+  Object.assign(renderer, { backend: {} });
+  Object.assign(renderer.info.render, { drawCalls: 41 });
+  for (let at = 6000; at <= 6500; at += 20) frame(at);
+  expect(element.textContent).toContain('calls 41  tris 888');
+  expect(element.textContent).toContain('WebGPU');
 });

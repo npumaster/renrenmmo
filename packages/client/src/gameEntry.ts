@@ -8,7 +8,8 @@ import { loadLandscapeTextures } from './terrain';
 
 export { Net } from './net';
 export { prepareMap } from './prepareMap';
-export { WebGLContextError } from './renderer';
+export { WebGLContextError, disposeRenderer, isWebGPU } from './renderer';
+export { worldRenderer } from './worldRenderer';
 export { RenderProfile } from './renderProfile';
 
 /** 登录提交时可以先取代码。确认进入后再绑定页面，选角和场景共用角色缓存。 */

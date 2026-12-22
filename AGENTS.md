@@ -380,7 +380,9 @@ pnpm capacity --count 1000 --suite   # 独立测试服常规验收 Tick P95/P99 
 ## 浏览器渲染
 
 - 登录和继续游戏页空闲时不加载 Three.js。登录或注册通过表单校验后，并行请求认证和 `gameEntry.ts`。已有会话在点击「进入世界」时加载。收到 `welcome` 后按服务器种子准备地图并加载场景资源。用 `MMO_AUTH_TEST_CHROMIUM` 运行 `authBootstrap.test.ts` 和 `controlIntro.test.ts` 核对入场。性能面板通过 `?profile=1` 开启，采样要排除后台时间并在头像绘制前读取场景统计。
-- `renderWorld` 先渲染 WebGL 场景，再用同帧矩阵投影标签。两步之间不要改动相机、对象位置、显隐或骨骼。主场景新标签使用 `worldLabels.ts` 的 `WorldLabel`，随 `GameScene` 的整场矩阵更新收集。投影列表只借用引用，不能重新挂载标签。`GameScene` 会直接隐藏被排除的标签，`LabelRenderer` 必须按实际 DOM 显隐恢复，即使投影位置和排序没有变化。用 `worldLabels.test.ts` 核对遮挡顺序、父级显隐和离场。
+- 主场景默认 WebGL 2。只有明确指定 `?renderer=webgpu` 并收到 `welcome` 后才能加载 `webgpu/start.ts`。保持 WebGPU 导入在独立分包。初始化前监听设备失效，创建场景前检查画布，失败时释放设备并使用原生 WebGL 2 入口。运行中丢失设备时移除该参数并保留重新进入所需的会话。
+- WebGPU 的节点材质在 `webgpu/materials.ts`，地表、河流、岩石、石墙、风摆和军装通过 `packages/client/webgpuShaders.ts` 在构建时从原着色片段转换。升级 Three.js 或变更材质时要核对两条路径、阴影、近裁剪、头像读回及切档，命令见 [WebGPU 实验](docs/CLIENT_RENDERING.md#webgpu-实验)。已被 WebGPU 扩为 32 位的蒙皮索引也要能与新到的服装合批。
+- `renderWorld` 先渲染主场景，再用同帧矩阵投影标签。两步之间不要改动相机、对象位置、显隐或骨骼。主场景新标签使用 `worldLabels.ts` 的 `WorldLabel`，随 `GameScene` 的整场矩阵更新收集。投影列表只借用引用，不能重新挂载标签。`GameScene` 会直接隐藏被排除的标签，`LabelRenderer` 必须按实际 DOM 显隐恢复，即使投影位置和排序没有变化。用 `worldLabels.test.ts` 核对遮挡顺序、父级显隐和离场。
 - 其他玩家合批后，`skipBareBones` 只让绘制遍历跳过纯骨骼分支，保留混合器、世界矩阵和蒙皮更新。新挂件到达时要恢复到挂点的完整路径。禁止按骨骼的绘制可见性判断装备绑定或动画是否生效。镜头反馈使用 `Game.resize` 记录的逻辑尺寸，避免在 HUD 写入后逐帧读取画布布局。套装、首领和单挑状态条的显隐变更会触发布局观察器，不要重复写入相同的 `hidden`。
 - 玩家身体的渲染合批见 `bodyBatch.ts`。合批键使用实际完成绑定后需要遮盖的分区，接缝复用图鉴的 `seamIndices`。索引可以跨角色复用，骨骼纹理只在同一角色内共享。后台结果只能填充缓存，不能重新挂载已卸下的装备。改动后用 `bodyBatch.test.ts` 比对六种身体和各穿戴组合，性能测试见 [浏览器渲染与性能回归](docs/CLIENT_RENDERING.md)。
 - 人物 LOD 仅用于流畅档和自动降档下采用简化投影的远端玩家。按本帧相机和绘制缓冲高度判断，装配变化前恢复源索引。图鉴 `src/lib/playerLod*.ts` 维护减面规则，运行 `node tools/models/import-player-lod.mjs` 导入，加 `--check` 比对。用 `playerLod.test.ts`、`bodyBatch.test.ts`、`skinnedEquipment.test.ts` 和图鉴职业装备预览核对接缝、关节、画质切换和资源回收。

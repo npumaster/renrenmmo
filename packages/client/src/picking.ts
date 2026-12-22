@@ -1,3 +1,5 @@
+import { WebGLCoordinateSystem, WebGPUCoordinateSystem, type CoordinateSystem } from 'three';
+
 /** 一个可以被点选的目标在屏幕上的位置（像素）和点选半径。 */
 export interface PickCandidate {
   id: number;
@@ -38,7 +40,7 @@ export interface ProjectedPoint {
 
 /**
  * 把一个立在地面上的目标（脚和头顶的投影）换成屏幕上的点选圆。
- * 脚或头有一个落在镜头后面/太近（z 超出 [-1, 1]）时返回 null：
+ * 脚或头有一个越过裁剪面时返回 null。WebGL 深度范围为 [-1, 1]，WebGPU 为 [0, 1]。
  * 那种情况下透视除法会把屏幕坐标撑到几万像素，点选半径盖住整块画布，
  * 点空地也会被当成选中远处的怪物，角色就不朝点击的方向走了。
  */
@@ -49,8 +51,10 @@ export function screenPickCandidate(
   width: number,
   height: number,
   minRadius: number,
+  coordinateSystem: CoordinateSystem = WebGLCoordinateSystem,
 ): PickCandidate | null {
-  if (!inClip(foot) || !inClip(head)) return null;
+  const near = coordinateSystem === WebGPUCoordinateSystem ? 0 : -1;
+  if (!inClip(foot, near) || !inClip(head, near)) return null;
   const footX = (foot.x + 1) * 0.5 * width;
   const footY = (1 - foot.y) * 0.5 * height;
   const headX = (head.x + 1) * 0.5 * width;
@@ -64,8 +68,8 @@ export function screenPickCandidate(
   };
 }
 
-function inClip(p: ProjectedPoint): boolean {
-  return Number.isFinite(p.x + p.y + p.z) && p.z >= -1 && p.z <= 1;
+function inClip(p: ProjectedPoint, near: number): boolean {
+  return Number.isFinite(p.x + p.y + p.z) && p.z >= near && p.z <= 1;
 }
 
 /**

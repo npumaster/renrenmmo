@@ -1,10 +1,12 @@
-import { BufferGeometry, FrontSide, Matrix4, SkinnedMesh, type MeshStandardMaterial } from 'three';
+import { BufferGeometry, FrontSide, Matrix4, SkinnedMesh, MeshStandardMaterial } from 'three';
 import { deinterleaveGeometry, mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { PLAYER_SHADOW_LAYER } from './crowdShadows';
 
 type Part = SkinnedMesh<BufferGeometry, MeshStandardMaterial>;
 const attributes = ['position', 'skinIndex', 'skinWeight'];
 const identity = new Matrix4();
+// 只向日月阴影相机提交深度，不能继承皮肤的颜色贴图。这个网格没有 UV。
+const opaqueShadow = new MeshStandardMaterial();
 
 // 只处理标准身体的三个不透明网格。阴影相机共用它们的裁剪球、蒙皮和深度材质规则。
 function compatible(mesh: Part, skin: Part): boolean {
@@ -63,7 +65,7 @@ export function bindBodyShadow(skin: Part, meshes: Part[]) {
         caster.geometry = geometry;
         return;
       }
-      caster = new SkinnedMesh(geometry, skin.material);
+      caster = new SkinnedMesh(geometry, opaqueShadow);
       caster.layers.set(PLAYER_SHADOW_LAYER);
       caster.matrix.copy(skin.matrix);
       caster.matrixAutoUpdate = false;

@@ -1,4 +1,4 @@
-import type { WebGLRenderer } from 'three';
+import { isWebGPU, type GameRenderer } from './renderer';
 import type { RenderQuality } from './renderQuality';
 
 type Phase = 'enter' | 'join' | 'connected' | 'welcome' | 'assets' | 'map' | 'init' | 'setup' | 'world' | 'actors' | 'ready';
@@ -45,13 +45,15 @@ export class RenderProfile {
   }
 
   /** 头像绘制可能重置 renderer.info，紧跟场景和标签提交取样。这里测的是主线程时间。 */
-  rendered(before: number, renderer: WebGLRenderer): void {
+  rendered(before: number, renderer: GameRenderer): void {
     this.render += performance.now() - before;
-    this.calls += renderer.info.render.calls;
+    // WebGPU 的 calls 是累计 render() 次数，drawCalls 才是本帧绘制调用。
+    const info = renderer.info.render;
+    this.calls += 'drawCalls' in info ? info.drawCalls : info.calls;
     this.triangles += renderer.info.render.triangles;
   }
 
-  finish(start: number, renderer: WebGLRenderer, quality: RenderQuality, remotes: number, drops: number): void {
+  finish(start: number, renderer: GameRenderer, quality: RenderQuality, remotes: number, drops: number): void {
     if (this.since === undefined || document.hidden) {
       this.reset(document.hidden ? undefined : start);
       return;
@@ -67,7 +69,7 @@ export class RenderProfile {
       `fps ${(n * 1000 / span).toFixed(1)}  frame ${(span / n).toFixed(1)}ms  js ${((this.script - this.render) / n).toFixed(1)}ms  render ${(this.render / n).toFixed(1)}ms`,
       `calls ${Math.round(this.calls / n)}  tris ${Math.round(this.triangles / n)}  mem ${heap ? Math.round(heap.usedJSHeapSize / 1048576) + ' MiB' : '-'}`,
       `px ${renderer.getPixelRatio().toFixed(2)}  canvas ${canvas.width}x${canvas.height}  dpr ${devicePixelRatio}`,
-      `quality ${quality.selected} (${detail})  remotes ${remotes}  drops ${drops}`,
+      `quality ${quality.selected} (${detail})  remotes ${remotes}  drops ${drops}  ${isWebGPU(renderer) ? 'WebGPU' : 'WebGL2'}`,
       this.boot,
     ].join('\n');
     this.reset(start);
