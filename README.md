@@ -12,7 +12,7 @@
 
 ## 安卓 APP 下载
 
-[下载人人大陆安卓 APP 1.0（APK）](https://download.renrencodex.com/人人大陆1.0.apk)。在游戏登录页和介绍站首页，点击「下载 APK」或用手机扫描卡片上的二维码即可下载，无需先登录。APP 的 1.0 是安装包版本，游戏版本见登录页的版本说明。
+[下载人人大陆安卓 APP 1.0（APK）](https://download.renrencodex.com/renren-land.apk)。在游戏登录页和介绍站首页，点击「下载 APK」或用手机扫描卡片上的二维码即可下载，无需先登录。APP 的 1.0 是安装包版本，游戏版本见登录页的版本说明。
 
 登录页宽屏时在版本说明右侧显示下载卡片，窄屏时放在说明下方。小屏可上下滚动，进入角色创建后隐藏下载卡片。
 
@@ -379,11 +379,11 @@ v0.9.0 于 2026-12-04 完成本机回环短时回归，使用正常服务器入�
 
 登录页展示最近三个版本的版本号、北京时间和更新摘要。手机竖屏时登录框在上、版本说明在下，双栏时版本说明在登录框左侧。构建时按文档顺序从新到旧选取，同一版本号只展示最近一次更新。没有摘要的历史记录会跳过，不足三版时按实际数量展示。小屏放不下时可在说明内滚动，进入角色创建后隐藏说明。
 
-更换安卓安装包地址时，更新 `packages/client/index.html` 里的下载链接、文件名和版本文案。将链接的中文路径按 UTF-8 百分号编码，用下方命令生成本地二维码。介绍站 `renrenmmo-introduce` 的 `app/experience.tsx` 和 `public/assets/` 使用同一链接和同一张图片。核对扫码结果与点击下载的文件名，APK 自身由下载站提供。
+更换安卓安装包地址时，更新 `packages/client/index.html` 里的下载链接和文件名，并用同一地址生成本地二维码。安装包版本变化时同步更新版本文案。介绍站 `renrenmmo-introduce` 的 `app/experience.tsx` 和 `public/assets/` 使用同一链接和同一张图片。核对扫码结果与点击下载的文件名，APK 自身由下载站提供。
 
 ```bash
 pnpm dlx qrcode@1.5.4 -t png -e M -q 4 -s 10 -o packages/client/public/ui/android-1.0.png \
-  'https://download.renrencodex.com/%E4%BA%BA%E4%BA%BA%E5%A4%A7%E9%99%861.0.apk'
+  'https://download.renrencodex.com/renren-land.apk'
 ```
 
 新版本的二级标题下先单独写一行 `待发布`，再用 `> - ` 开头的纯文本写 1 至 3 条短句，每条尽量控制在 18 个字以内。详细内容另起段落。改完运行 `pnpm fonts:check`，缺字时按[字体说明](docs/TYPOGRAPHY.md)重建并比对。

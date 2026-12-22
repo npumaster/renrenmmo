@@ -13,8 +13,8 @@ it('安卓 APK 的二维码和下载按钮共用表单外的直接链接', () =>
   const link = html.match(/<a class="auth-download"[\s\S]*?<\/a>/g)!;
   expect(link).toHaveLength(1);
   expect(html.indexOf(link[0])).toBeLessThan(html.indexOf('<form id="auth-form"'));
-  expect(link[0]).toContain('href="https://download.renrencodex.com/人人大陆1.0.apk"');
-  expect(link[0]).toContain('download="人人大陆1.0.apk"');
+  expect(link[0]).toContain('href="https://download.renrencodex.com/renren-land.apk"');
+  expect(link[0]).toContain('download="renren-land.apk"');
   expect(link[0]).toContain('下载 APK');
   const src = link[0].match(/<img src="([^"]+)"/)![1];
   expect(src).toBe('/ui/android-1.0.png');
