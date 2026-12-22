@@ -1,5 +1,16 @@
 import { describe, expect, it, vi } from 'vitest';
-import { AccountEntries, EntryGate } from '../src/accountEntries';
+import { AccountEntries, canReplaceConnection, EntryGate } from '../src/accountEntries';
+
+it('手动可以顶号，自动重连不能抢回其他页面或旧客户端的连接', () => {
+  const old = { entryId: 'a'.repeat(32) }, newer = { entryId: 'b'.repeat(32) };
+  const retry = { ...old, reconnect: true as const };
+  expect(canReplaceConnection(newer, old)).toBe(true);
+  expect(canReplaceConnection({}, newer)).toBe(true);
+  expect(canReplaceConnection(retry, old)).toBe(true);
+  expect(canReplaceConnection(retry, newer)).toBe(false);
+  expect(canReplaceConnection(retry, {})).toBe(false);
+  expect(canReplaceConnection({ reconnect: true }, {})).toBe(false);
+});
 
 function pause() {
   let release!: () => void;

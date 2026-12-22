@@ -28,7 +28,7 @@ import {
   WS_PATH,
 } from '@mmo/shared';
 import type { CharacterProfile } from '@mmo/shared';
-import { AccountEntries, EntryGate } from './accountEntries';
+import { AccountEntries, canReplaceConnection, EntryGate, type EntryIntent } from './accountEntries';
 import { Auth } from './auth';
 import { listenAdminNotices } from './adminNotice';
 import type { Session } from './auth';
@@ -64,7 +64,7 @@ const LEAVE_FLUSH_DELAY_MS = 1000;
 const SHUTDOWN_FLUSH_TIMEOUT_MS = 5000;
 
 /** 一个 WebSocket 连接。进入世界之前 player 为空。 */
-interface Client {
+interface Client extends EntryIntent {
   readonly ws: Peer;
   conn: Connection;
   joining: boolean;
@@ -341,6 +341,10 @@ async function main(): Promise<void> {
     if (!canEnter(client, session)) return;
     const oldClient = existing.client;
     if (oldClient) {
+      if (!canReplaceConnection(client, oldClient)) {
+        client.ws.close(CLOSE_REPLACED, 'logged in elsewhere');
+        return;
+      }
       oldClient.player = null;
       oldClient.ws.close(CLOSE_REPLACED, 'logged in elsewhere');
     }
@@ -579,6 +583,8 @@ async function main(): Promise<void> {
             break;
           }
           if (msg.chatVersion === CHAT_VERSION) client.conn = { ...ws.conn, chatVersion: CHAT_VERSION };
+          client.entryId = msg.entryId;
+          client.reconnect = msg.reconnect;
           void enter(client, msg.token);
           break;
         case 'confirmProfession':

@@ -3162,7 +3162,7 @@ button.chat-name { text-decoration: underline; text-decoration-color: #fae2b878;
 #overlay:not(.creating) #secondary-button {
   border-color: #776847; color: #ddd2b8; background: #1b2822;
 }
-#auth-form[aria-busy='true'] #primary-button::before {
+#auth-form[aria-busy='true'] #primary-button::before, #overlay[data-view='reconnect'] #auth-title::before {
   content: ''; display: inline-block; width: 13px; height: 13px; margin-right: 9px; vertical-align: -2px;
   border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: auth-spin 900ms linear infinite;
 }
@@ -3391,8 +3391,15 @@ button.chat-name { text-decoration: underline; text-decoration-color: #fae2b878;
   #login-fields .auth-reveal { min-width: 48px; padding: 0 4px; }
   #overlay:not(.creating) #controls-guide summary { padding-block: 8px; }
 }
+/* 临时断线只显示进度和取消操作，避免让玩家误以为需要重新登录。 */
+#overlay[data-view='reconnect']:not([hidden]) { display: flex; }
+#overlay[data-view='reconnect'] .login-shell { display: block; width: min(100%, 354px); margin: auto; animation: none; }
+#overlay[data-view='reconnect'] :is(.auth-brand, .auth-credit, .auth-kicker, #login-sound) { display: none; }
+#overlay[data-view='reconnect'] #auth-form { width: 100%; margin: 0; }
+#overlay[data-view='reconnect'] #auth-heading { display: grid; }
 @media (prefers-reduced-motion: reduce) {
-  #overlay:not(.creating) .login-shell, #auth-form[aria-busy='true'] #primary-button::before { animation: none; }
+  #overlay:not(.creating) .login-shell, #auth-form[aria-busy='true'] #primary-button::before,
+  #overlay[data-view='reconnect'] #auth-title::before { animation: none; }
   #overlay:not(.creating) :is(#auth-modes button, .auth-actions button, .auth-reveal, #auth-reload) { transition: none; }
 }
 

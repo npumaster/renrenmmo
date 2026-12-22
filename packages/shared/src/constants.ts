@@ -355,3 +355,5 @@ export const CLOSE_PASSWORD_CHANGED = 4004;
 export const CLOSE_PASSWORD_UNCERTAIN = 4005;
 /** 管理员禁用了账号，当前连接需要退出。 */
 export const CLOSE_ACCOUNT_DISABLED = 4006;
+/** 客户端入场或心跳探测超时，握手已完成时向服务端报告。 */
+export const CLOSE_CLIENT_TIMEOUT = 4007;

@@ -72,6 +72,21 @@ describe('protocol', () => {
     }
   });
 
+  it('自动重连要求合法的入场编号，保留老客户端的手动进入', () => {
+    const join = { t: 'join', token: 'token', mapVersion: MAP_LAYOUT_VERSION } as const;
+    const entryId = '0123456789abcdef'.repeat(2);
+    for (const msg of [join, { ...join, entryId }, { ...join, entryId, reconnect: true as const }]) {
+      expect(decodeClientMsg(encode(msg))).toEqual(msg);
+    }
+    for (const entryId of [undefined, null, 123, '', 'a'.repeat(31), 'a'.repeat(33), 'z'.repeat(32), ['a'.repeat(32)]]) {
+      expect(decodeClientMsg(JSON.stringify({ ...join, entryId, reconnect: true }))).toBeNull();
+    }
+    for (const reconnect of [false, 0, 'true', {}, null]) {
+      expect(decodeClientMsg(JSON.stringify({ ...join, entryId, reconnect }))).toBeNull();
+    }
+    expect(decodeClientMsg(JSON.stringify({ ...join, entryId, mapVersion: undefined }))).toBeNull();
+  });
+
   it('合法的客户端消息能往返编解码', () => {
     const join = { t: 'join', token: 'abc123', mapVersion: MAP_LAYOUT_VERSION } as const;
     expect(decodeClientMsg(encode(join))).toEqual(join);

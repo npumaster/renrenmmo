@@ -1,40 +1,149 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { CLOSE_MAP_MISMATCH, encodeSnapshot, GAME_PROTOCOL_VERSION, MAP_LAYOUT_VERSION } from '@mmo/shared';
+import { CLOSE_CLIENT_TIMEOUT, CLOSE_MAP_MISMATCH, encodeSnapshot, GAME_PROTOCOL_VERSION, MAP_LAYOUT_VERSION } from '@mmo/shared';
 import { DayClock } from '../src/dayClock';
 import { Net } from '../src/net';
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
 
-it('协议升级拒绝旧欢迎包，不需要改变地图布局版本', () => {
-  expect(GAME_PROTOCOL_VERSION).toBe(50);
+function connected() {
+  vi.useFakeTimers();
   class Socket {
     static OPEN = 1;
     static current: Socket;
     readyState = 1;
+    onopen!: () => void;
     onmessage!: (event: { data: string }) => void;
+    onclose!: (event: { code: number }) => void;
     close = vi.fn();
-    send() {}
+    messages: { t: string; c?: number }[] = [];
     constructor() { Socket.current = this; }
+    send(data: string) { this.messages.push(JSON.parse(data)); }
+    receive(message: object) { this.onmessage({ data: JSON.stringify(message) }); }
   }
   vi.stubGlobal('WebSocket', Socket);
-  vi.stubGlobal('location', { protocol: 'http:', host: 'localhost' });
-  const net = new Net(), accepted = vi.fn(); net.onMessage = accepted; net.connect('测试');
-  const welcome = { t: 'welcome', selfId: 1, seed: 1, serverTime: 1, mapVersion: MAP_LAYOUT_VERSION };
-  Socket.current.onmessage({ data: JSON.stringify(welcome) });
-  expect(Socket.current.close).toHaveBeenCalledWith(CLOSE_MAP_MISMATCH, expect.any(String));
-  expect(accepted).not.toHaveBeenCalled();
-  Socket.current.onmessage({ data: JSON.stringify({ ...welcome, protocolVersion: GAME_PROTOCOL_VERSION - 1 }) });
-  expect(Socket.current.close).toHaveBeenCalledTimes(2);
-  expect(Socket.current.close).toHaveBeenCalledWith(CLOSE_MAP_MISMATCH, expect.any(String));
-  expect(accepted).not.toHaveBeenCalled();
-  for (const dayPhaseMs of [undefined, null, '0', -1, 3600000]) {
-    Socket.current.onmessage({ data: JSON.stringify({ ...welcome, protocolVersion: GAME_PROTOCOL_VERSION, dayPhaseMs }) });
+  vi.stubGlobal('location', { protocol: 'https:', host: 'localhost' });
+  const net = new Net(), onClose = vi.fn(), entryId = '0'.repeat(32);
+  net.onClose = onClose;
+  net.connect('测试', entryId, true);
+  const socket = Socket.current;
+  const open = () => {
+    socket.onopen();
+    socket.receive({ t: 'welcome', selfId: 1, seed: 1, serverTime: 1, dayPhaseMs: 0,
+      protocolVersion: GAME_PROTOCOL_VERSION, mapVersion: MAP_LAYOUT_VERSION });
+  };
+  return { net, socket, onClose, open, entryId };
+}
+
+it('断网时挂起连接探测，回前台后旧的 pong 不能掩盖失效连接', () => {
+  const { net, socket, onClose, open, entryId } = connected();
+  open();
+  expect(socket.messages[0]).toMatchObject({ t: 'join', entryId, reconnect: true, token: '测试' });
+  const c = socket.messages[1].c;
+  net.setForeground(false);
+  vi.advanceTimersByTime(90000);
+  expect(onClose).not.toHaveBeenCalled();
+  expect(socket.messages).toHaveLength(2);
+  net.setForeground(true);
+  net.setForeground(true);
+  socket.receive({ t: 'pong', c, s: 10 });
+  vi.advanceTimersByTime(5999);
+  expect(onClose).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(1);
+  expect(socket.close).toHaveBeenCalledExactlyOnceWith(CLOSE_CLIENT_TIMEOUT);
+  expect(onClose).toHaveBeenCalledExactlyOnceWith(CLOSE_CLIENT_TIMEOUT);
+  socket.onclose({ code: 1006 });
+  expect(onClose).toHaveBeenCalledOnce();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('唤醒时只保留一个探测计时器，正常回复后继续游戏，主动离开不触发重连', () => {
+  const { net, socket, onClose, open } = connected();
+  open();
+  net.setForeground(false);
+  vi.advanceTimersByTime(45000);
+  const before = socket.messages.length;
+  net.setForeground(true);
+  net.setForeground(true);
+  expect(socket.messages).toHaveLength(before + 1);
+  const ping = socket.messages.at(-1)!;
+  vi.advanceTimersByTime(30);
+  socket.receive({ t: 'pong', c: ping.c, s: 46000 });
+  vi.advanceTimersByTime(8000);
+  expect(net.rtt).toBe(30);
+  expect(onClose).not.toHaveBeenCalled();
+  net.close();
+  socket.onclose({ code: 1006 });
+  vi.advanceTimersByTime(60000);
+  expect(onClose).not.toHaveBeenCalled();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('前台失去应答会主动结束半开连接', () => {
+  const { onClose, open } = connected();
+  open();
+  vi.advanceTimersByTime(15000);
+  expect(onClose).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(2000);
+  expect(onClose).toHaveBeenCalledExactlyOnceWith(CLOSE_CLIENT_TIMEOUT);
+});
+
+it('连接握手或入场停滞会超时，等待玩家选角不受入场时限影响', () => {
+  const { socket, onClose } = connected();
+  vi.advanceTimersByTime(30000);
+  expect(onClose).toHaveBeenCalledExactlyOnceWith(CLOSE_CLIENT_TIMEOUT);
+  socket.onopen();
+  expect(socket.messages).toHaveLength(0);
+  const editor = connected();
+  editor.socket.onopen();
+  editor.socket.receive({ t: 'createCharacter' });
+  for (let i = 0; i < 40; i++) {
+    vi.advanceTimersByTime(1000);
+    editor.socket.receive({ t: 'pong', c: performance.now(), s: 1 });
   }
-  expect(accepted).not.toHaveBeenCalled();
-  expect(Socket.current.close).toHaveBeenCalledTimes(7);
-  Socket.current.onmessage({ data: JSON.stringify({ ...welcome, protocolVersion: GAME_PROTOCOL_VERSION, dayPhaseMs: 0 }) });
+  expect(editor.onClose).not.toHaveBeenCalled();
+  editor.net.close();
+});
+
+it('自动重连发现协议不符后，迟到的异常断线和欢迎包不能改变入场结果', () => {
+  const { net, socket, onClose } = connected();
+  net.onMessage = vi.fn();
+  const welcome = { t: 'welcome', selfId: 1, seed: 1, serverTime: 1, dayPhaseMs: 0,
+    mapVersion: MAP_LAYOUT_VERSION, protocolVersion: GAME_PROTOCOL_VERSION };
+  socket.onopen();
+  socket.receive({ ...welcome, protocolVersion: GAME_PROTOCOL_VERSION - 1 });
+  expect(socket.close).toHaveBeenCalledExactlyOnceWith(CLOSE_MAP_MISMATCH, expect.any(String));
+  expect(onClose).toHaveBeenCalledExactlyOnceWith(CLOSE_MAP_MISMATCH);
+  socket.receive(welcome);
+  socket.onclose({ code: 1006 });
+  vi.advanceTimersByTime(60000);
+  expect(onClose).toHaveBeenCalledExactlyOnceWith(CLOSE_MAP_MISMATCH);
+  expect(net.onMessage).not.toHaveBeenCalled();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('协议升级拒绝旧欢迎包，不需要改变地图布局版本', () => {
+  expect(GAME_PROTOCOL_VERSION).toBe(50);
+  const welcome = { t: 'welcome', selfId: 1, seed: 1, serverTime: 1, mapVersion: MAP_LAYOUT_VERSION,
+    protocolVersion: GAME_PROTOCOL_VERSION, dayPhaseMs: 0 };
+  for (const invalid of [{ protocolVersion: undefined }, { protocolVersion: GAME_PROTOCOL_VERSION - 1 },
+    { mapVersion: MAP_LAYOUT_VERSION - 1 }, ...[undefined, null, '0', -1, 3600000].map(dayPhaseMs => ({ dayPhaseMs }))]) {
+    const { net, socket, onClose } = connected();
+    net.onMessage = vi.fn();
+    socket.onopen();
+    socket.receive({ ...welcome, ...invalid });
+    expect(onClose).toHaveBeenCalledExactlyOnceWith(CLOSE_MAP_MISMATCH);
+    expect(net.onMessage).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  }
+  const { net, open } = connected();
+  net.onMessage = vi.fn();
+  open();
   expect(net.dayPhase()).toBeLessThan(500);
-  expect(accepted).toHaveBeenCalledTimes(1);
+  expect(net.onMessage).toHaveBeenCalledTimes(1);
+  net.close();
 });
 
 it('缺少首个基线时只请求一次关键帧，关键帧之后独立恢复增量', () => {
@@ -43,6 +152,7 @@ it('缺少首个基线时只请求一次关键帧，关键帧之后独立恢复�
     static current: Socket;
     readyState = 1;
     sent: string[] = [];
+    close = vi.fn();
     onmessage!: (event: { data: ArrayBuffer }) => void;
     constructor() { Socket.current = this; }
     send(data: string) { this.sent.push(JSON.parse(data).t); }
@@ -63,6 +173,7 @@ it('缺少首个基线时只请求一次关键帧，关键帧之后独立恢复�
   socket.frame(8, 7); socket.frame(9, 8); socket.frame(10, 0);
   expect(times).toEqual([400, 500, 1000]);
   expect(socket.sent).toEqual(['syncReady', 'syncReady']);
+  net.close();
 });
 
 it('怪物显示时钟只使用有效快照，空增量也能对时，重连后不沿用旧延迟', () => {
@@ -71,6 +182,7 @@ it('怪物显示时钟只使用有效快照，空增量也能对时，重连后�
     static current: Socket;
     readyState = 1;
     send = vi.fn();
+    close = vi.fn();
     onmessage!: (event: { data: ArrayBuffer }) => void;
     constructor() { Socket.current = this; }
     frame(seq: number, base: number, time: number) {
@@ -90,10 +202,11 @@ it('怪物显示时钟只使用有效快照，空增量也能对时，重连后�
     old.frame(3, 2, 1200);
     expect(net.monsterTime()).toBeLessThanOrEqual(1000);
     net.connect('重连');
+    expect(old.close).toHaveBeenCalledOnce();
     old.frame(4, 0, 1300);
     Socket.current.frame(1, 0, 1295);
     expect(net.monsterTime()).toBe(1150);
-  } finally { now.mockRestore(); }
+  } finally { net.close(); now.mockRestore(); }
 });
 
 it('跨整点的校时沿最近方向平滑修正，后台恢复和重新入场直接对齐', () => {
@@ -114,6 +227,7 @@ it('重连丢弃旧连接的校时样本、晚到的天色和断开事件', () =
     onmessage!: (event: { data: string }) => void;
     onclose!: (event: { code: number }) => void;
     constructor() { Socket.current = this; }
+    close = vi.fn();
     receive(value: object) { this.onmessage({ data: JSON.stringify(value) }); }
   }
   vi.stubGlobal('WebSocket', Socket);

@@ -1,3 +1,12 @@
+import type { ClientMsg } from '@mmo/shared';
+
+export type EntryIntent = Pick<Extract<ClientMsg, { t: 'join' }>, 'entryId' | 'reconnect'>;
+
+/** 已校验账号后再判断。旧设备断网时可能没收到顶号通知，不能自动抢回新连接。 */
+export function canReplaceConnection(next: EntryIntent, active: EntryIntent): boolean {
+  return !next.reconnect || (next.entryId !== undefined && next.entryId === active.entryId);
+}
+
 /** 大批登录时在连接池外等候，给存档和在线检查留出连接。名额直接交给队首。 */
 export class EntryGate {
   private active = 0;

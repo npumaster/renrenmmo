@@ -304,7 +304,9 @@ export type ClientMsg =
   | { t: 'runeSocket'; target: RuneTarget; rune: Affix }
   | { t: 'runeUnsocket'; target: RuneTarget; rune: Affix }
   /** token 是登录接口返回的会话令牌，服务端用它确定是哪个角色。 */
-  | { t: 'join'; token: string; mapVersion: number; chatVersion?: typeof CHAT_VERSION; protocolVersion?: number }
+  // entryId 只关联一次手动入场及其自动重连，不代替 token。旧客户端仍可手动入场。
+  | { t: 'join'; token: string; mapVersion: number; chatVersion?: typeof CHAT_VERSION; protocolVersion?: number;
+      entryId?: string; reconnect?: true }
   | { t: 'syncReady' }
   | ChatSend
   | { t: 'partySync' }
@@ -522,10 +524,14 @@ export function decodeClientMsg(raw: string): DecodedClientMsg | null {
     case 'join':
       if (typeof m.token !== 'string' || m.token.length === 0 || m.token.length > MAX_TOKEN_LENGTH) return null;
       if (m.protocolVersion !== undefined && (!Number.isSafeInteger(m.protocolVersion) || (m.protocolVersion as number) < 1)) return null;
+      if (m.entryId !== undefined && (typeof m.entryId !== 'string' || !/^[0-9a-f]{32}$/.test(m.entryId) || m.mapVersion === undefined)) return null;
+      if (m.reconnect !== undefined && (m.reconnect !== true || m.entryId === undefined)) return null;
       if (m.mapVersion === undefined) return { t: 'join', token: m.token };
       if (typeof m.mapVersion !== 'number' || !Number.isSafeInteger(m.mapVersion) || m.mapVersion < 1) return null;
       if (m.chatVersion !== undefined && !(typeof m.chatVersion === 'number' && Number.isSafeInteger(m.chatVersion) && m.chatVersion > 0)) return null;
       return { t: 'join', token: m.token, mapVersion: m.mapVersion,
+        ...(m.entryId !== undefined ? { entryId: m.entryId as string } : {}),
+        ...(m.reconnect === true ? { reconnect: true as const } : {}),
         ...(m.protocolVersion !== undefined ? { protocolVersion: m.protocolVersion as number } : {}),
         ...(m.chatVersion === CHAT_VERSION ? { chatVersion: CHAT_VERSION } : {}) };
     case 'cancelCast':

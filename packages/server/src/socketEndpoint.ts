@@ -4,6 +4,7 @@ import { decodeClientMsg, WS_PATH } from '@mmo/shared';
 import { createConnection, type WireStats } from './connection';
 import type { Connection } from './entity';
 import type { WorldProfile } from './metrics';
+import { DisconnectLog, serverCloseReason, SocketPolicy } from './socketPolicy';
 
 export interface Peer {
   readonly open: boolean;
@@ -25,36 +26,43 @@ export type SocketPeer = Peer & { conn: ReturnType<typeof createConnection> };
 export function socketEndpoint(server: Server, accept: (peer: SocketPeer) => Receiver,
   stats: WireStats, profile?: WorldProfile, limit = Infinity) {
   const wss = new WebSocketServer({ server, path: WS_PATH, maxPayload: 1024 });
-  const waiting = new WeakSet<WebSocket>();
+  const policies = new WeakMap<WebSocket, SocketPolicy>();
+  const log = new DisconnectLog();
+  const reports = setInterval(() => log.flush(), 5000);
+  wss.once('close', () => { clearInterval(reports); log.flush(); });
   wss.on('connection', (ws, { socket }) => {
-    ws.on('error', () => ws.terminate());
-    if (wss.clients.size > limit) { ws.terminate(); return; }
+    const policy = new SocketPolicy();
+    policies.set(ws, policy);
+    ws.on('error', () => { policy.cause ??= 'socket_error'; ws.terminate(); });
+    ws.on('close', code => log.record(code, policy.cause));
+    if (wss.clients.size > limit) { policy.cause = 'connection_limit'; ws.terminate(); return; }
     const receiver = accept({
       get open() { return ws.readyState === WebSocket.OPEN; },
-      conn: createConnection(ws, undefined, stats, true, socket, profile),
-      close(code, reason) { ws.close(code, reason); },
+      conn: createConnection(ws, undefined, stats, true, socket, profile, () => { policy.cause = 'slow_client'; }),
+      close(code, reason) {
+        policy.cause ??= serverCloseReason(code, reason);
+        ws.close(code, reason);
+      },
     });
-    let tokens = 40, last = performance.now();
-    ws.on('pong', () => waiting.delete(ws));
+    ws.on('pong', () => policy.alive());
     ws.on('close', () => receiver.closed());
     ws.on('message', (data, binary) => {
       if (ws.readyState !== WebSocket.OPEN) return;
       const now = performance.now();
-      tokens = Math.min(40, tokens + (now - last) * 30 / 1000);
-      last = now;
-      if (tokens < 1) { ws.close(1008, 'rate limit'); return; }
-      tokens--;
+      if (!policy.allow(now)) { policy.cause = 'rate_limit'; ws.close(1008, 'rate limit'); return; }
       if (binary) return;
       const at = profile?.decodeInput.start() ?? -1;
       const msg = decodeClientMsg(data.toString());
       profile?.decodeInput.finish(at);
+      if (msg?.t === 'ping') policy.alive();
       if (msg) receiver.message(msg, now);
     });
   });
   const heartbeat = setInterval(() => {
     for (const ws of wss.clients) {
-      if (waiting.has(ws)) { ws.terminate(); continue; }
-      waiting.add(ws);
+      if (ws.readyState !== WebSocket.OPEN) continue;
+      const policy = policies.get(ws)!;
+      if (!policy.shouldPing()) { policy.cause = 'heartbeat_timeout'; ws.terminate(); continue; }
       ws.ping();
     }
   }, 30000);
@@ -67,7 +75,10 @@ export function socketEndpoint(server: Server, accept: (peer: SocketPeer) => Rec
     },
     close() {
       clearInterval(heartbeat);
-      for (const ws of wss.clients) ws.close(1001, 'server shutting down');
+      for (const ws of wss.clients) {
+        policies.get(ws)!.cause ??= 'shutdown';
+        ws.close(1001, 'server shutting down');
+      }
       wss.close();
     },
   };

@@ -4,7 +4,7 @@ import type { ApiError, ApiErrorCode, AuthRequest, AuthSuccess, ChangePasswordRe
 export type AuthOutcome = ({ ok: true } & AuthSuccess) | { ok: false; message: string; error?: ApiErrorCode };
 export type PasswordOutcome = { ok: true } | { ok: false; message: string; error?: ApiErrorCode };
 
-const SESSION_KEY = 'mmo25d.session';
+export const SESSION_KEY = 'mmo25d.session';
 export const AUTH_TIMEOUT_MS = 20_000;
 
 // 接口和页面同源：开发时由 Vite 代理到游戏服务器，上线时由反向代理转发。

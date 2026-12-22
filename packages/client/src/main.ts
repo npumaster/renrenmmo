@@ -12,7 +12,7 @@ import {
   PASSWORD_CHANGE_UNCERTAIN_MESSAGE,
 } from '@mmo/shared';
 import type { AuthSuccess, ChangePasswordRequest, ServerMsg } from '@mmo/shared';
-import { changePassword, clearSession, loadSession, login, logout, register, saveSession } from './api';
+import { changePassword, clearSession, loadSession, login, logout, register, saveSession, SESSION_KEY } from './api';
 import type { PasswordOutcome } from './api';
 import { AuthScreen } from './authScreen';
 import type { AuthView } from './authScreen';
@@ -23,6 +23,7 @@ import { ControlIntro } from './controlIntro';
 import type { Game } from './game';
 import type { createInterface } from './gameEntry';
 import type { Net } from './net';
+import { newEntryId, Reconnect } from './reconnect';
 import { SoundPlayer } from './sound';
 import { loadSettings, saveSettings, SETTINGS_KEY } from './settings';
 import type { GameSettings } from './settings';
@@ -64,6 +65,27 @@ let session: AuthSuccess | null = loadSession();
 let creator: CharacterEditor | null = null;
 let connection: Net | null = null;
 let game: Game | null = null;
+let entryId: string | undefined;
+let sessionChanged = false;
+let pageAway = false;
+const available = () => !pageAway && !document.hidden && navigator.onLine;
+const reconnect = new Reconnect(available, () => { void enterWorld(true); });
+
+function retryMessage(): string {
+  return navigator.onLine ? `即将重试（${reconnect.progress}）…` : '等待网络恢复…';
+}
+
+function connectivityChanged(): void {
+  connection?.setForeground(available());
+  reconnect.availabilityChanged();
+  if (!connection && auth.view === 'reconnect') auth.setMessage(retryMessage());
+}
+
+window.addEventListener('online', connectivityChanged);
+window.addEventListener('offline', connectivityChanged);
+window.addEventListener('pagehide', () => { pageAway = true; connectivityChanged(); });
+window.addEventListener('pageshow', () => { pageAway = false; connectivityChanged(); });
+document.addEventListener('visibilitychange', connectivityChanged);
 
 function changeSettings(change: Partial<GameSettings>): void {
   applySettings({ ...settings, ...change });
@@ -84,11 +106,22 @@ function applySettings(next: GameSettings): void {
 
 window.addEventListener('storage', (event) => {
   const key = event.key;
+  if (session && (key === SESSION_KEY || key === null)) {
+    sessionChanged = loadSession()?.token !== session.token;
+    if (sessionChanged && auth.view === 'reconnect' && !overlay.hidden) {
+      cancelEntry();
+      show('ended', '登录状态已变化，请刷新页面后进入游戏。');
+    }
+  }
   if (key === null || key === SETTINGS_KEY || key.startsWith(SETTINGS_KEY + '.')) applySettings(loadSettings());
 });
 
 auth.onAuthenticate = (mode, input) => { void authenticate(mode, input); };
 auth.onEnter = enterWorld;
+auth.onCancelReconnect = () => {
+  cancelEntry();
+  show('resume');
+};
 auth.onSwitchAccount = switchAccount;
 auth.onReload = () => location.reload();
 auth.onCreate = () => {
@@ -126,9 +159,7 @@ function switchAccount(): void {
   if (token) logout(token);
 }
 
-function returnToLogin(text?: string, name = '', tone: 'info' | 'error' = 'error'): void {
-  authAttempt.reset();
-  forgetSession();
+function stopWorld(): void {
   const previous = connection;
   connection = null;
   previous?.close();
@@ -137,6 +168,18 @@ function returnToLogin(text?: string, name = '', tone: 'info' | 'error' = 'error
   game?.stop();
   game = null;
   ui?.menu.password.reset();
+}
+
+function cancelEntry(): void {
+  entryId = undefined;
+  reconnect.reset();
+  stopWorld();
+}
+
+function returnToLogin(text?: string, name = '', tone: 'info' | 'error' = 'error'): void {
+  authAttempt.reset();
+  forgetSession();
+  cancelEntry();
   auth.resetCredentials(name);
   show('login', text, tone);
   auth.focusCredentials();
@@ -155,21 +198,28 @@ async function authenticate(action: AuthMode, { username, password }: AuthInput)
   }
   auth.resetCredentials(username);
   session = { token: outcome.token, name: outcome.name };
+  sessionChanged = false;
   saveSession(session);
   enterWorld();
 }
 
-async function enterWorld(): Promise<void> {
-  if (!session) return;
+async function enterWorld(automatic = false): Promise<void> {
+  if (!session || connection) return;
+  if (!automatic) {
+    reconnect.reset();
+    entryId = newEntryId();
+  }
+  const id = entryId;
+  if (!id) return;
   const current = session;
   const { token, name } = current;
   const start = performance.now();
-  show('resume');
+  show(automatic ? 'reconnect' : 'resume');
   setBusy(true, '正在连接服务器…', true);
   let entry: typeof import('./gameEntry');
   try {
     entry = await import('./gameEntry');
-    if (session !== current) return;
+    if (session !== current || entryId !== id) return;
     if (!ui) {
       ui = entry.createInterface();
       const { hud, menu } = ui;
@@ -181,7 +231,7 @@ async function enterWorld(): Promise<void> {
       hud.setSettings(settings);
     }
   } catch (error) {
-    if (session !== current) return;
+    if (session !== current || entryId !== id) return;
     console.error('游戏界面加载失败', error);
     show('ended', '场景文件加载失败，请检查网络后点「重新进入」加载最新版本。');
     return;
@@ -191,7 +241,7 @@ async function enterWorld(): Promise<void> {
   const profile = flag === '1' || flag === '' ? new entry.RenderProfile(start) : undefined;
   const net = new entry.Net();
   connection = net;
-  let startupFailed = false;
+  let recoverable = automatic;
   let loading = false;
   let creating = false;
   const buffered: ServerMsg[] = [];
@@ -199,14 +249,14 @@ async function enterWorld(): Promise<void> {
   function failStartup(error: unknown, explanation: string): void {
     if (connection !== net) return;
     console.error(explanation, error);
-    startupFailed = true;
-    net.close();
+    cancelEntry();
     show('ended', explanation);
   }
 
   net.onMessage = (msg) => {
     if (connection !== net) return;
     if (msg.t === 'createCharacter') {
+      recoverable = false;
       profile?.connected();
       creating = !msg.reshape;
       void import('./characterEditor').then(({ CharacterEditor }) => {
@@ -241,11 +291,12 @@ async function enterWorld(): Promise<void> {
     }
     profile?.connected();
     profile?.mark('welcome');
+    recoverable = true;
     // 服务器确认新建成功后再登记，加载场景期间断线也能在下次入场继续确认。
     if (creating) controlIntro.markNew(name);
     if (msg.chatVersion === CHAT_VERSION) hud.chat.start(name, request => net.send(request));
     else hud.chat.reset();
-    show('resume');
+    show(automatic ? 'reconnect' : 'resume');
     loading = true;
     setBusy(true, '正在加载场景…', true);
     void Promise.all([
@@ -255,7 +306,7 @@ async function enterWorld(): Promise<void> {
       if (connection !== net) return;
       let stage: Awaited<ReturnType<typeof entry.worldRenderer>> | undefined;
       const deviceLost = (error: unknown) => {
-        if (connection !== net || startupFailed) return;
+        if (connection !== net) return;
         // 丢失设备后不在正在战斗的场景内重建对象，保留会话，重新进入时沿用默认后端。
         const url = new URL(location.href);
         url.searchParams.delete('renderer');
@@ -265,7 +316,7 @@ async function enterWorld(): Promise<void> {
       try {
         profile?.mark('init');
         stage = await entry.worldRenderer(location.search, deviceLost);
-        if (connection !== net || startupFailed) {
+        if (connection !== net) {
           entry.disposeRenderer(stage.renderer);
           return;
         }
@@ -279,6 +330,7 @@ async function enterWorld(): Promise<void> {
         for (const entry of buffered) game.handleMessage(entry);
         buffered.length = 0;
         net.send({ t: 'syncReady' });
+        reconnect.ready();
         auth.hide();
         controlIntro.showIfPending(name);
       } catch (err) {
@@ -294,13 +346,7 @@ async function enterWorld(): Promise<void> {
   net.onClose = (code) => {
     // 切换账号后旧连接可能才收到关闭事件，不能清掉新账号的会话或画面。
     if (connection !== net) return;
-    connection = null;
-    const entered = game !== null;
-    controlIntro.close();
-    hud.chat.reset();
-    game?.stop();
-    game = null;
-    if (startupFailed) return;
+    stopWorld();
     if (code === CLOSE_PASSWORD_CHANGED) {
       returnToLogin('密码已修改，请使用新密码重新登录。', name, 'info');
     } else if (code === CLOSE_PASSWORD_UNCERTAIN) {
@@ -313,8 +359,13 @@ async function enterWorld(): Promise<void> {
       show('ended', '这个账号在别处进入了游戏，这里的连接已断开。');
     } else if (code === CLOSE_MAP_MISMATCH) {
       show('ended', '游戏已更新，请刷新页面后进入游戏。');
-    } else if (entered) {
-      show('ended', '和服务器的连接断开了。');
+    } else if (sessionChanged) {
+      show('ended', '登录状态已变化，请刷新页面后进入游戏。');
+    } else if (recoverable && reconnect.schedule(code)) {
+      show('reconnect');
+      setBusy(true, retryMessage());
+    } else if (code === 1008) {
+      show('resume', '操作过于频繁，请稍后再试。');
     } else if (code === CLOSE_SERVER_FULL) {
       show('resume', '服务器人数已满，请稍后再试。');
     } else {
@@ -324,5 +375,6 @@ async function enterWorld(): Promise<void> {
 
   // 已有入场意图时并行下载主循环代码，地图种子和场景资源仍等 welcome。
   void import('./game').catch(() => { /* worldAssets 负责报告错误。 */ });
-  net.connect(token);
+  net.setForeground(available());
+  net.connect(token, id, automatic);
 }

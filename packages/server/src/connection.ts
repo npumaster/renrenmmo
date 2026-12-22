@@ -103,6 +103,7 @@ export function createConnection(
   batchControls = false,
   socket?: Pick<import('node:net').Socket, 'cork' | 'uncork'>,
   profile?: WorldProfile,
+  onSlowDisconnect?: () => void,
 ): Connection & { sendEncoded(data: Encoded): void } {
   const pending: string[] = [];
   let chatTail: ChatRun | undefined;
@@ -148,6 +149,7 @@ export function createConnection(
     if (ws.bufferedAmount + queued <= DISCONNECT_BYTES) return true;
     // 连可靠回执也无法排队时立即断开，让对端结束本次会话。
     if (stats) stats.slowDisconnects++;
+    onSlowDisconnect?.();
     ws.terminate();
     return false;
   }

@@ -3,16 +3,17 @@ import type { AuthOutcome } from './api';
 import { authProblems, capsLockActive } from './authState';
 import type { AuthField, AuthInput, AuthMode } from './authState';
 
-export type AuthView = AuthMode | 'resume' | 'creation' | 'ended';
+export type AuthView = AuthMode | 'resume' | 'reconnect' | 'creation' | 'ended';
 type NoticeTone = 'info' | 'error';
 const SLOW_ENTRY_MS = 30_000;
 const LABELS: Record<AuthView, string> = {
-  login: '登录游戏', register: '创建账号', resume: '进入世界', creation: '确认并进入', ended: '重新进入',
+  login: '登录游戏', register: '创建账号', resume: '进入世界', reconnect: '', creation: '确认并进入', ended: '重新进入',
 };
 const HEADINGS: Record<AuthView, [string, string]> = {
   login: ['欢迎归来', '登录账号，继续你的河谷冒险。'],
   register: ['开启新的冒险', '创建账号后，即可选择阵营与人物造型。'],
   resume: ['继续你的旅程', '行囊已备好，河谷正等待你的归来。'],
+  reconnect: ['正在重连', '连接恢复后将自动进入游戏。'],
   creation: ['', ''],
   ended: ['旅程暂歇', '处理下方提示后，再次踏入人人大陆。'],
 };
@@ -21,6 +22,7 @@ const HEADINGS: Record<AuthView, [string, string]> = {
 export class AuthScreen {
   onAuthenticate?: (mode: AuthMode, input: AuthInput) => void;
   onEnter?: () => void;
+  onCancelReconnect?: () => void;
   onCreate?: () => void;
   onSwitchAccount?: () => void;
   onReload?: () => void;
@@ -81,7 +83,7 @@ export class AuthScreen {
 
     this.form.addEventListener('submit', event => {
       event.preventDefault();
-      if (this.busy || this.composing || performance.now() - this.compositionEndedAt < 50) return;
+      if (this.busy || this.view === 'reconnect' || this.composing || performance.now() - this.compositionEndedAt < 50) return;
       if (this.view === 'resume') this.onEnter?.();
       else if (this.view === 'creation') this.onCreate?.();
       else if (this.view === 'ended') this.onReload?.();
@@ -122,7 +124,10 @@ export class AuthScreen {
       button.setAttribute('aria-pressed', String(visible));
       button.setAttribute('aria-label', `${visible ? '隐藏' : '显示'}${input === this.inputs.password ? '密码' : '确认密码'}`);
     });
-    this.secondary.addEventListener('click', () => { if (!this.busy) this.onSwitchAccount?.(); });
+    this.secondary.addEventListener('click', () => {
+      if (this.view === 'reconnect') this.onCancelReconnect?.();
+      else if (!this.busy) this.onSwitchAccount?.();
+    });
     this.reload.addEventListener('click', () => this.onReload?.());
   }
 
@@ -137,10 +142,12 @@ export class AuthScreen {
     this.inputs.password.autocomplete = view === 'register' ? 'new-password' : 'current-password';
     this.welcome.hidden = view !== 'resume';
     this.welcome.textContent = options.name ?? '';
-    this.heading.hidden = this.guide.hidden = view === 'creation';
+    this.heading.hidden = view === 'creation';
+    this.guide.hidden = view === 'creation' || view === 'reconnect';
+    this.primary.hidden = view === 'reconnect';
     this.guide.open = false;
     this.secondary.hidden = credentialView;
-    this.secondary.textContent = view === 'creation' ? '换个账号' : '切换账号';
+    this.secondary.textContent = view === 'reconnect' ? '取消重连' : view === 'creation' ? '换个账号' : '切换账号';
     const [title, description] = HEADINGS[view];
     this.title.textContent = title;
     this.description.textContent = description;
@@ -172,7 +179,8 @@ export class AuthScreen {
   setBusy(value: boolean, text?: string, allowReload = false): void {
     this.busy = value;
     this.form.setAttribute('aria-busy', String(value));
-    this.primary.disabled = this.secondary.disabled = value;
+    this.primary.disabled = value;
+    this.secondary.disabled = value && this.view !== 'reconnect';
     this.reload.disabled = !value || !allowReload;
     this.primary.textContent = value ? '请稍候…' : this.primaryLabel;
     for (const [field, input] of Object.entries(this.inputs)) input.disabled = value || (field === 'confirmPassword' && this.view !== 'register');
