@@ -1,11 +1,23 @@
-MIT + NO CLAUDE License (MITNC-1.0)
-SPDX-License-Identifier: LicenseRef-MITNC-1.0 AND LicenseRef-RenrenMMO-Attribution-1.0
+MITNC-1.0 with RenrenCodex Additional Terms
+SPDX-License-Identifier: LicenseRef-MITNC-1.0 AND LicenseRef-RenrenMMO-Attribution-1.0 AND LicenseRef-RenrenMMO-Commercial-1.0
 
 Copyright (c) 2026 人人Codex
 
-For RenrenMMO, the permissions below are also subject to the RenrenMMO
-Attribution Agreement (《人人大陆》附加署名协议) in ATTRIBUTION.md.
-Both sets of terms apply together. NOTICE contains the original credit.
+For RenrenMMO, the permissions in the MIT + NO CLAUDE License (MITNC-1.0)
+below are subject to both the Attribution Agreement (ATTRIBUTION.md)
+and the Commercial Operation Agreement (COMMERCIAL.md). All three apply
+together. When copying or distributing the Work or a substantial part,
+include all three texts and the original credit from NOTICE.
+
+For commercial game operation, the core game server must be deployed
+and run on the RenrenCodex platform unless the relevant rights holders
+expressly authorize an exception in writing in advance.
+COMMERCIAL.md governs the scope of this condition and takes precedence
+over the general grant below for commercial game operation. Neither
+agreement overrides the exclusions in Section 2.
+
+商业运营游戏须在人人Codex平台部署并运行核心服务端，事先另获书面授权的除外。
+主许可、附加署名协议（ATTRIBUTION.md）与商业运营附加协议（COMMERCIAL.md）同时适用。
 
 Permission is hereby granted, free of charge, to any person or entity —
 EXCEPT any Excluded Party defined below — obtaining a copy of this

@@ -2215,7 +2215,10 @@ button.bag-cell { cursor: pointer; }
 .menu-about-links > div + div { border-top: 1px solid #74694c66; }
 .menu-about-links dt { flex: none; color: #bdb99e; font-size: 13px; }
 .menu-about-links dd { margin-left: auto; }
-.menu-about-links a { display: flex; align-items: center; min-height: 40px; text-align: right; color: #f0d395; text-underline-offset: 3px; }
+.menu-about-links a {
+  display: flex; align-items: center; min-height: 40px; text-align: right; color: #f0d395; text-underline-offset: 3px;
+  word-break: keep-all; overflow-wrap: anywhere;
+}
 .menu-about-links a:hover { color: #ffe8b5; }
 .menu-about-note { margin: 10px 4px 0; color: #cfc5aa; font-size: 13px; line-height: 1.6; }
 
@@ -2335,6 +2338,9 @@ button.bag-cell { cursor: pointer; }
   #hud { --action-columns: 4; }
   .game-menu { padding-inline: 8px; }
   .menu-pref { padding-inline: 6px; }
+}
+
+@media (max-width: 400px) and (orientation: portrait) {
   .menu-about-links > div { padding-inline: 8px; gap: 8px; }
   .menu-about-links a { font-size: 14px; }
 }

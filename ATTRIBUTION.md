@@ -2,7 +2,7 @@
 
 版本 1.0 · LicenseRef-RenrenMMO-Attribution-1.0
 
-本协议是《人人大陆》（RenrenMMO）[MITNC-1.0 主许可](LICENSE) 的附加授权条件。两份协议同时适用。原作由人人Codex 开发，官网为 <https://renrencodex.com>。
+本协议是《人人大陆》（RenrenMMO）[MITNC-1.0 主许可](LICENSE) 的附加授权条件，与主许可和[商业运营附加协议](COMMERCIAL.md) 同时适用。原作由人人Codex 开发，官网为 <https://renrencodex.com>。
 
 ## 1. 保留原作署名
 
@@ -11,7 +11,7 @@
 - 版权声明 `Copyright (c) 2026 人人Codex`。
 - 主许可全文（含第 2 条排除条款）、本协议全文和 [NOTICE](NOTICE) 中的原作署名及官网地址。
 
-可以随附原文件，也可以将上述内容合并为接收者可读取的许可与署名文件。
+可以随附原文件，也可以将上述内容合并为接收者可读取的许可与署名文件。随附商业运营附加协议全文的要求见[该协议第 3 条](COMMERCIAL.md#3-适用范围与再分发)。
 
 ## 2. 向公众展示署名
 
