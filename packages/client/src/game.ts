@@ -2369,10 +2369,9 @@ export class Game {
     if (!this.manualTarget || this.targeting.targetId !== id) this.selectTarget(id, remote, false, 'movingAttack');
     const dx = remote.x - this.local.x, dz = remote.z - this.local.z;
     const distance = Math.hypot(dx, dz);
-    const problem = distance > profile.range + remote.combatRadius ? '目标超出攻击距离'
-      : !this.pathfinder.lineOfSight(this.local.x, this.local.z, remote.x, remote.z) ? '目标被障碍阻挡' : '';
-    if (problem) {
-      this.floating.spawn(this.local.x, 2.3, this.local.z, problem, 'loot-text');
+    if (distance > profile.range + remote.combatRadius) return false;
+    if (!this.pathfinder.lineOfSight(this.local.x, this.local.z, remote.x, remote.z)) {
+      this.floating.spawn(this.local.x, 2.3, this.local.z, '目标被障碍阻挡', 'loot-text');
       return false;
     }
     this.attackDirection = distance > 1e-6 ? { x: dx / distance, z: dz / distance } : undefined;

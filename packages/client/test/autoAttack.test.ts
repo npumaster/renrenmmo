@@ -585,7 +585,7 @@ describe('手机横屏普攻键', () => {
     expect(Reflect.get(s.game, 'selectedId')).toBe(7);
   });
 
-  it('远处点选后按普攻只停追击，不空射也不再追赶', () => {
+  it('远处点选后按普攻只停追击，不提示、不空射也不再追赶', () => {
     const s = gameSetup({});
     const spawn = vi.fn();
     Object.assign(s.game, { floating: { spawn } });
@@ -593,12 +593,27 @@ describe('手机横屏普攻键', () => {
     s.call('chaseTarget', 1000);
     expect(s.local.hasMovement).toBe(true);
     expect(s.call('startTouchAttack')).toBe(false);
-    expect(spawn).toHaveBeenLastCalledWith(s.local.x, 2.3, s.local.z, '目标超出攻击距离', 'loot-text');
+    expect(spawn).not.toHaveBeenCalled();
     expect(s.local.hasMovement).toBe(false);
     expect(s.messages.at(-1)).toMatchObject({ t: 'target', id: 7, manual: true });
     const count = s.messages.length;
     s.call('chaseTarget', 1500);
     expect(s.messages).toHaveLength(count);
+    expect(s.messages.some(m => m.t === 'attack')).toBe(false);
+  });
+
+  it('已选目标隔墙时，只有进入射程后按普攻才提示阻挡', () => {
+    const s = gameSetup();
+    const spawn = vi.fn();
+    Object.assign(s.game, { floating: { spawn } });
+    s.map.blocked[100 * s.map.size + 105] = 1;
+    s.remote.x = self.x + pistol.range + .1;
+    s.call('handleScenePick', 7);
+    expect(s.call('startTouchAttack')).toBe(false);
+    expect(spawn).not.toHaveBeenCalled();
+    s.remote.x = self.x + pistol.range;
+    expect(s.call('startTouchAttack')).toBe(false);
+    expect(spawn).toHaveBeenCalledWith(s.local.x, 2.3, s.local.z, '目标被障碍阻挡', 'loot-text');
     expect(s.messages.some(m => m.t === 'attack')).toBe(false);
   });
 
