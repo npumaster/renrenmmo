@@ -22,6 +22,12 @@ it('项目各包都指向带人人Codex 署名的根许可证', () => {
   }
 });
 
+it('游戏站点只对指定的 Anthropic 抓取标识声明全站禁抓', () => {
+  const agents = ['ClaudeBot', 'Claude-User', 'Claude-SearchBot', 'Claude-Web', 'anthropic-ai'];
+  const groups = read('packages/client/public/robots.txt').trim().replaceAll('\r\n', '\n').split(/\n{2,}/);
+  expect(groups.sort()).toEqual(agents.map(agent => `User-agent: ${agent}\nDisallow: /`).sort());
+});
+
 it('登录页和关于页都能从客户端构建中读取两份协议、署名及第三方声明', async () => {
   // 用一个无依赖的入口运行真实构建钩子，不打包整个游戏或写入 dist。
   const output = await build({

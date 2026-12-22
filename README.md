@@ -543,6 +543,8 @@ node --env-file=/etc/renrenmmo/env --import tsx scripts/accounts.ts enable 账�
 
 登录页和游戏菜单的「关于」均可查看许可与署名。开发服务器和客户端构建通过 Vite 从仓库文件生成 `/licenses/renrenmmo.txt`。单独分发网页客户端时请保留 `licenses/` 目录。
 
+游戏站点的 [robots.txt](packages/client/public/robots.txt) 对 [Anthropic 公布的三种抓取程序](https://support.claude.com/en/articles/8896518-does-anthropic-crawl-data-from-the-web-and-how-can-site-owners-block-the-crawler)（`ClaudeBot`、`Claude-User`、`Claude-SearchBot`）及许可中列出的 `Claude-Web`、`anthropic-ai` 声明禁止抓取全站，其他爬虫不受这些规则限制。部署后应能从游戏域名根路径 `/robots.txt` 读取该文件。规则依赖爬虫主动遵守，服务器不会据此拒绝请求。
+
 Quaternius 的人物、基础动作、怪物、自然模型、三维道具和装备模型，以及第三方动物毛皮贴图和登录背景，适用各自的 CC0 或公有领域条款。可选的持械动作包适用人人大陆素材库随附的专有内容许可。游戏内附的思源和 Noto 字体子集使用 SIL 开源字体许可 1.1。完整清单见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 欢迎提交 Issue 和 Pull Request。新贡献的授权和第三方内容登记要求见 [CONTRIBUTING.md](CONTRIBUTING.md)。
