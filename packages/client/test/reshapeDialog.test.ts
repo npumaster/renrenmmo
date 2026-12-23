@@ -55,10 +55,11 @@ it.skipIf(!chromiumPath)('职业重塑在游戏内核对，取消、重复确认
     const primary = page.locator('#primary-button');
     const dialog = page.locator('#reshape-confirm');
     const accept = page.locator('#reshape-accept');
-    const profession = page.locator('#character-creation [role=combobox]').first();
+    const classCard = (value: string) => page.locator(`#character-creation .profession-cards [data-value="${value}"]`);
+    const archer = classCard('archer');
     await primary.click();
-    await profession.click();
-    await page.locator('[data-value="archer"]:visible').click();
+    await archer.click();
+    expect(await archer.getAttribute('aria-checked')).toBe('true');
     expect(await page.locator('.profession-attributes').textContent()).toBe('力量 7　敏捷 15　智慧 7');
     expect(await page.locator('.profession-card').textContent()).toContain('加点确认后无法重置');
     await primary.click();
@@ -79,11 +80,11 @@ it.skipIf(!chromiumPath)('职业重塑在游戏内核对，取消、重复确认
     await page.clock.fastForward(200); // 前一次弹窗的计时器不能提前解锁这次确认。
     expect(await accept.isDisabled()).toBe(true);
     await page.locator('#reshape-back').click();
-    expect(await profession.textContent()).toContain('游侠');
+    expect(await archer.getAttribute('aria-checked')).toBe('true');
     expect(messages).toEqual([]);
 
-    await profession.click();
-    await page.locator('[data-value="knight"]:visible').click();
+    await classCard('knight').click();
+    expect(await classCard('knight').getAttribute('aria-checked')).toBe('true');
     expect(await page.locator('.profession-attributes').textContent()).toBe('力量 11　敏捷 11　智慧 7');
     await primary.click();
     expect(await page.locator('#reshape-overflow').isVisible()).toBe(false);
@@ -109,7 +110,7 @@ it.skipIf(!chromiumPath)('职业重塑在游戏内核对，取消、重复确认
 
     oldCharacter = false;
     await primary.click();
-    await profession.waitFor();
+    await archer.waitFor();
     await primary.click();
     await expect.poll(() => messages).toEqual([
       { t: 'confirmProfession', classId: 'knight' }, expect.objectContaining({ t: 'chooseCharacter' }),
