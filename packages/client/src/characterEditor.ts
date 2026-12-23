@@ -9,7 +9,8 @@ import type { CharacterAssets } from './entities';
 import { factionCrest, uiText } from './ui';
 import { SkinPicker } from './skinPicker';
 import { CardPicker } from './cardPicker';
-import { creationPreviewEquipment, DEFAULT_CREATION_SKIN_TONE, defaultCreationAppearance } from './characterCreationDefaults';
+import { creationPreviewEquipment, DEFAULT_CREATION_SKIN_TONE, defaultCreationAppearance, resolveCreationFaction } from './characterCreationDefaults';
+import type { CreationFactionChoice } from './characterCreationDefaults';
 
 const RESHAPE_CONFIRM_DELAY_MS = 500;
 
@@ -26,14 +27,14 @@ function element<K extends keyof HTMLElementTagNameMap>(tag: K, className?: stri
 
 /** 选角和游戏共用同一个模型缓存，预览只绘制当前选择。 */
 export class CharacterEditor {
-  private readonly factionButtons = new Map<Faction, HTMLButtonElement>();
+  private readonly factionButtons = new Map<CreationFactionChoice, HTMLButtonElement>();
   private readonly profession = new CardPicker('职业', 'profession-cards');
   private readonly model = new CardPicker('人物模型', 'model-cards');
   private readonly body = new CardPicker('体型', 'body-cards');
   private readonly hair = new CardPicker('发型', 'hair-cards');
   private readonly skin = new SkinPicker();
   private readonly preview = new CharacterPreview();
-  private faction: Faction = 'stonewatch';
+  private faction: CreationFactionChoice = 'random';
   private appearance = defaultCreationAppearance();
   private name = '';
   private readonly info = element('section', 'profession-card');
@@ -97,15 +98,25 @@ export class CharacterEditor {
     const factions = element('div', 'avatar-factions');
     factions.setAttribute('role', 'group');
     factions.setAttribute('aria-label', '阵营');
-    for (const faction of FACTIONS) {
+    const factionChoices: CreationFactionChoice[] = ['random', ...FACTIONS];
+    for (const faction of factionChoices) {
       const button = element('button');
       button.type = 'button';
       button.dataset.faction = faction;
       const title = element('strong');
-      title.textContent = FACTION_NAMES[faction];
       const identity = element('span', 'faction-identity');
-      identity.append(title, uiText('faction-village', VILLAGE_NAMES[faction]));
-      button.append(factionCrest(faction), identity, uiText('faction-oath', OATHS[faction]));
+      if (faction === 'random') {
+        title.textContent = '随机';
+        identity.append(title, uiText('faction-village', '进入游戏时随机选择阵营'));
+        const mark = element('span', 'faction-random-mark');
+        mark.setAttribute('aria-hidden', 'true');
+        mark.textContent = '?';
+        button.append(mark, identity);
+      } else {
+        title.textContent = FACTION_NAMES[faction];
+        identity.append(title, uiText('faction-village', VILLAGE_NAMES[faction]));
+        button.append(factionCrest(faction), identity, uiText('faction-oath', OATHS[faction]));
+      }
       button.addEventListener('click', () => this.selectFaction(faction));
       this.factionButtons.set(faction, button);
       factions.append(button);
@@ -151,7 +162,8 @@ export class CharacterEditor {
   }
 
   get selection(): CharacterProfile {
-    return { classId: this.profession.value as CharacterClass, faction: this.faction, appearance: { ...this.appearance } };
+    return { classId: this.profession.value as CharacterClass,
+      faction: resolveCreationFaction(this.faction), appearance: { ...this.appearance } };
   }
 
   open(name: string, offer?: ReshapeOffer): void {
@@ -167,6 +179,7 @@ export class CharacterEditor {
       this.appearance = { ...offer.profile.appearance, skinTone: skinToneFor(name, offer.profile.appearance) };
       this.profession.value = offer.profile.classId ?? 'adventurer';
     } else {
+      this.faction = 'random';
       this.profession.value = 'adventurer';
     }
     this.setBusy(false);
@@ -191,7 +204,7 @@ export class CharacterEditor {
     this.skin.setBusy(busy || this.reshaping);
   }
 
-  private selectFaction(faction: Faction): void {
+  private selectFaction(faction: CreationFactionChoice): void {
     this.faction = faction;
     for (const [id, button] of this.factionButtons) button.setAttribute('aria-pressed', String(id === faction));
   }
@@ -216,7 +229,7 @@ export class CharacterEditor {
   }
 
   private updatePreview(): void {
-    const id = this.selection.classId!;
+    const id = this.profession.value as CharacterClass;
     const role = CLASS_INFO[id];
     const base = BASE_ATTRIBUTES[id];
     const hint = '力量增加生命上限，敏捷提高对怪普攻命中率' + (id === 'mage' ? '，智慧增加法力上限' : '');

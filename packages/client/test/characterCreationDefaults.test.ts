@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { ARMOR_SERIES, CHARACTER_CLASSES, CLASS_SERIES, STARTING_ITEMS, defaultAppearance, skinToneFor } from '@mmo/shared';
-import { creationPreviewEquipment, defaultCreationAppearance } from '../src/characterCreationDefaults';
+import { creationPreviewEquipment, defaultCreationAppearance, resolveCreationFaction } from '../src/characterCreationDefaults';
 
 it('新角色始终使用浅米初始肤色，旧角色仍按名字还原原肤色', () => {
   const created = defaultCreationAppearance();
@@ -23,4 +23,13 @@ it('创建角色预览不穿护甲，只保留入门武器；重塑时继续试�
     expect(creationPreviewEquipment(classId, true))
       .toEqual({ ...ARMOR_SERIES[CLASS_SERIES[classId][0]].items, mainHand, offHand });
   }
+});
+
+it('随机阵营默认按等概率在两个阵营间分配，指定阵营保持不变', () => {
+  expect(resolveCreationFaction('random', () => 0)).toBe('stonewatch');
+  expect(resolveCreationFaction('random', () => 0.4999)).toBe('stonewatch');
+  expect(resolveCreationFaction('random', () => 0.5)).toBe('tidebound');
+  expect(resolveCreationFaction('random', () => 0.9999)).toBe('tidebound');
+  expect(resolveCreationFaction('stonewatch', () => 0.99)).toBe('stonewatch');
+  expect(resolveCreationFaction('tidebound', () => 0)).toBe('tidebound');
 });

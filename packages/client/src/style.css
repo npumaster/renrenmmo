@@ -1507,6 +1507,14 @@ button.bag-cell { cursor: pointer; }
   cursor: pointer;
 }
 .avatar-factions button[data-faction='tidebound'] { --faction-rim: #bde4eb; --faction-field: #254857; }
+.avatar-factions button[data-faction='random'] { grid-column: 1 / -1; --faction-rim: #e8d29c; --faction-field: #3d4234; padding-block: 8px; }
+.faction-random-mark {
+  display: grid; place-items: center; width: 38px; height: 38px; margin: 0;
+  border: 1px solid #b59a67; border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #5b533b, #1c231d);
+  color: #ffe3a3; font: 700 20px/1 var(--font-display); text-shadow: 0 1px 2px #0008;
+  box-shadow: 0 1px 3px #0008;
+}
 .avatar-factions .faction-crest { width: 38px; height: auto; margin: 0; filter: drop-shadow(0 2px 2px #080c0c); }
 .faction-identity { display: grid; gap: 2px; }
 .faction-identity strong { font: 700 19px/1.2 var(--font-display); color: var(--faction-rim); }
@@ -1814,6 +1822,7 @@ button.bag-cell { cursor: pointer; }
   .avatar-fields label:last-of-type { grid-column: 1 / -1; }
   .avatar-factions button { column-gap: 7px; padding: 9px 8px; }
   .avatar-factions .faction-crest { width: 26px; }
+  .faction-random-mark { width: 26px; height: 26px; font-size: 15px; }
   .faction-identity strong { font-size: 16px; }
 }
 
@@ -4712,11 +4721,19 @@ button.chat-name { text-decoration: underline; text-decoration-color: #fae2b878;
 }
 @media (min-width: 561px) and (min-height: 521px) {
   #overlay.creating #auth-form { display: flex; flex-direction: column; max-height: calc(100dvh - 132px); overflow: hidden; }
-  #character-creation { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
-  #character-creation .avatar-fields { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
-  #character-creation .avatar-preview { min-height: 260px; max-height: 320px; }
+  #character-creation:not([hidden]) { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow: hidden; }
+  #character-creation h2, #character-creation > .avatar-factions, #character-creation > .avatar-note { flex: none; }
+  #character-creation .avatar-options {
+    flex: 1 1 auto; min-height: 0; grid-template-columns: minmax(0, .86fr) minmax(0, 1.14fr);
+    grid-template-rows: minmax(0, 1fr); gap: 14px;
+  }
+  #character-creation .avatar-preview { min-height: 0; max-height: none; }
+  #character-creation .avatar-fields {
+    display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px;
+    min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-right: 4px;
+    scrollbar-width: thin; scrollbar-color: #7f6c4a #121713;
+  }
   #overlay.creating .login-shell { width: min(100%, 800px); }
-  #character-creation .avatar-options { grid-template-columns: minmax(0, .86fr) minmax(0, 1.14fr); }
   #overlay.creating .auth-actions { flex: none; }
 }
 
