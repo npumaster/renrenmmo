@@ -1,44 +1,93 @@
-import { bagTotals, canEquipClass, enhanceName, gemCost, GEM_COLORS, GEM_NAMES, GEM_STATS,
-  ITEMS, ORE_PER_INGOT, PICKAXE_COST, prepareSmith, weaponGem } from '@mmo/shared';
-import type { Bag, CharacterClass, GemId, ItemId, Pickaxe, SmithAction } from '@mmo/shared';
+import {
+  bagRoom, bagTotals, canEquipClass, enhanceName, gemCost, GEM_COLORS, GEM_NAMES, GEM_STATS,
+  ITEMS, ORE_PER_INGOT, PICKAXE_COST, prepareSmith, weaponGem,
+} from '@mmo/shared';
+import type { Bag, CharacterClass, EnhanceMap, Equipment, EquipSlot, GemId, ItemId, Pickaxe, SmithAction } from '@mmo/shared';
 import { itemIcon, uiText } from './ui';
 
+function block(className: string, tag = 'div'): HTMLElement {
+  const element = document.createElement(tag);
+  element.className = className;
+  return element;
+}
 function line(parent: HTMLElement, label: string, text: string, item?: ItemId) {
-  const row = document.createElement('div');
-  row.className = 'smith-line';
+  const row = block('smith-line');
   if (item) row.append(itemIcon(item));
-  const copy = document.createElement('div');
+  const copy = block('smith-line-copy');
   copy.append(uiText('smith-name', label), uiText('smith-note', text));
   row.append(copy);
   parent.append(row);
   return row;
 }
 
-/** 工作台只使用真实行囊格。重绘时保留滚动、宝石颜色及选中的武器。 */
+export interface SmithRenderContext {
+  bag: Bag;
+  role: CharacterClass;
+  busy: boolean;
+  gear: Equipment;
+  enhances: EnhanceMap;
+  equippedGem?: GemId;
+  unequipping?: boolean;
+}
+type WeaponPick = { kind: 'equipped'; slot: EquipSlot } | { kind: 'bag'; index: number };
+interface WeaponOption {
+  pick: WeaponPick;
+  item: ItemId;
+  enhance: number;
+  gem?: GemId;
+  index?: number;
+  slot?: EquipSlot;
+}
+
+/** 工作台同时列出身上和行囊里的武器。真正提交仍使用服务器校验的真实行囊格。 */
 export class SmithPanel {
   readonly element = document.createElement('div');
   pickaxe: Pickaxe = 'bronze';
   send?: (request: SmithAction) => void;
-  private index = -1;
+  onUnequip?: (slot: EquipSlot, item: ItemId) => void;
+  private pick?: WeaponPick;
   private color: typeof GEM_COLORS[number] = 'red';
   private page = '';
+  private ctx?: SmithRenderContext;
   private readonly status = uiText('forge-status', '');
   constructor() {
     this.element.className = 'forge-runes smith-panel';
     this.status.setAttribute('role', 'status');
   }
-  feedback(text: string, ok: boolean) {
+  feedback(text: string, ok: boolean): void {
     this.status.textContent = text;
     this.status.dataset.tone = ok ? 'success' : 'error';
   }
-  render(page: string, bag: Bag, role: CharacterClass, busy: boolean) {
+  isEquippedSelected(slot: EquipSlot, item: ItemId): boolean {
+    return this.pick?.kind === 'equipped' && this.pick.slot === slot && this.ctx?.gear[slot] === item;
+  }
+  selectBag(index: number): void {
+    this.pick = { kind: 'bag', index };
+  }
+  private weaponOptions(ctx: SmithRenderContext): WeaponOption[] {
+    const options: WeaponOption[] = [];
+    const main = ctx.gear.mainHand;
+    if (main && ITEMS[main].weapon && canEquipClass(ctx.role, main)) {
+      options.push({ pick: { kind: 'equipped', slot: 'mainHand' }, item: main, enhance: ctx.enhances.mainHand ?? 0,
+        ...(ctx.equippedGem ? { gem: ctx.equippedGem } : {}), slot: 'mainHand' });
+    }
+    ctx.bag.slots.forEach((stack, index) => {
+      if (!stack || !ITEMS[stack.item].weapon || !canEquipClass(ctx.role, stack.item)) return;
+      options.push({ pick: { kind: 'bag', index }, item: stack.item, enhance: stack.enhance ?? 0,
+        ...(stack.gem ? { gem: stack.gem } : {}), index });
+    });
+    return options;
+  }
+  render(page: string, ctx: SmithRenderContext): void {
     if (page !== 'gems' && page !== 'smelt') return;
     const scroll = this.page === page ? this.element.scrollTop : 0;
     if (page !== this.page) this.feedback('', true);
     this.page = page;
+    this.ctx = ctx;
+    const { bag, busy } = ctx;
     const totals = bagTotals(bag);
     const count = (item: ItemId) => totals[item] ?? 0;
-    const refresh = () => this.render(page, bag, role, busy);
+    const refresh = () => this.render(page, ctx);
     const action = (row: HTMLElement, label: string, req: SmithAction) => {
       const b = document.createElement('button');
       b.className = 'forge-submit'; b.type = 'button'; b.textContent = label;
@@ -54,25 +103,27 @@ export class SmithPanel {
     };
     this.element.replaceChildren(this.status);
     if (page === 'smelt') {
+      const card = block('smith-card');
       const ore = count('iron_ore'), ingots = count('forge_ingot');
       const max = Math.floor(ore / ORE_PER_INGOT);
-      const row = line(this.element, '冶炼锻铁锭', '每 ' + ORE_PER_INGOT + ' 个铁矿石炼成 1 锭 · 持有铁矿石 ' + ore, 'forge_ingot');
+      const row = line(card, '冶炼锻铁锭', '每 ' + ORE_PER_INGOT + ' 个铁矿石炼成 1 锭 · 持有铁矿石 ' + ore, 'forge_ingot');
       action(row, '炼 1 锭', { action: 'smelt', count: 1 });
       action(row, '全部炼制 ×' + max, { action: 'smelt', count: max });
       const steel = this.pickaxe === 'steel';
-      const pick = line(this.element, steel ? '钢制矿镐' : '青铜矿镐',
+      const pick = line(card, steel ? '钢制矿镐' : '青铜矿镐',
         steel ? '可采集普通矿、富矿和精铁矿' : '锻铁锭 ' + ingots + ' / ' + PICKAXE_COST + ' · 升级后解锁富矿和精铁矿');
       const img = document.createElement('img');
       img.src = import.meta.env.BASE_URL + 'ui/pickaxe_' + this.pickaxe + '.webp';
       img.alt = ''; pick.prepend(img);
       if (!steel) action(pick, '升级钢镐', { action: 'upgrade' });
-      line(this.element, '普通铁矿脉 · 个人', '每处 3 个铁矿石，15 分钟刷新。额外获得宝石原石的概率为 5%。', 'iron_ore');
-      line(this.element, '富铁矿脉 · 共享', '每处 9 个铁矿石，20 分钟刷新。额外获得宝石原石的概率为 20%。', 'raw_gem');
-      line(this.element, '铁心洲精铁矿 · 阵营争夺', '需钢制矿镐。外围每处 1 份，40 分钟刷新。中央每次 2 份，20 分钟刷新。', 'refined_iron');
-      this.element.append(uiText('forge-runes-intro', '打开大地图选择矿脉导航。靠近矿脉后点击采集，电脑端也可按 F 采集，移动和受伤会打断采集。'));
+      line(card, '普通铁矿脉 · 个人', '每处 3 个铁矿石，15 分钟刷新。额外获得宝石原石的概率为 5%。', 'iron_ore');
+      line(card, '富铁矿脉 · 共享', '每处 9 个铁矿石，20 分钟刷新。额外获得宝石原石的概率为 20%。', 'raw_gem');
+      line(card, '铁心洲精铁矿 · 阵营争夺', '需钢制矿镐。外围每处 1 份，40 分钟刷新。中央每次 2 份，20 分钟刷新。', 'refined_iron');
+      this.element.append(card, uiText('forge-runes-intro', '打开大地图选择矿脉导航。靠近矿脉后点击采集，电脑端也可按 F 采集，移动和受伤会打断采集。'));
     } else {
-      const colors = document.createElement('div');
-      colors.className = 'smith-colors';
+      const layout = block('smith-gems');
+      const cut = block('smith-card');
+      const colors = block('smith-colors');
       for (const color of GEM_COLORS) {
         const b = document.createElement('button');
         b.type = 'button'; b.className = 'forge-page-tab';
@@ -81,45 +132,95 @@ export class SmithPanel {
         b.onclick = () => { this.color = color; refresh(); };
         colors.append(b);
       }
-      this.element.append(colors, uiText('forge-runes-intro', '原石 ×' + count('raw_gem') +
+      cut.append(uiText('forge-section-title', '宝石切割'), colors, uiText('forge-runes-intro', '原石 ×' + count('raw_gem') +
         ' · 成功率 100% · 蓝宝石仅限法师武器 · 有效敏捷上限 27'));
-      for (const tier of [1,2,3] as const) {
+      for (const tier of [1, 2, 3] as const) {
         const gem: GemId = `gem_${this.color}_${tier}`;
-        const row = line(this.element, ITEMS[gem].name + ' · ' + GEM_STATS[this.color] + ' +' + tier,
+        const row = line(cut, ITEMS[gem].name + ' · ' + GEM_STATS[this.color] + ' +' + tier,
           '消耗 ' + gemCost(gem) + ' 原石 · 持有 ' + count(gem), gem);
         action(row, '切割', { action: 'cut', gem });
       }
-      const list = bag.slots.flatMap((s,i) => s && ITEMS[s.item].weapon && canEquipClass(role,s.item) ? [i] : []);
-      if (!list.includes(this.index)) this.index = list[0] ?? -1;
-      this.element.append(uiText('forge-section-title', '武器镶嵌 · 独立一孔 · 免费拆卸'));
-      if (!list.length) this.element.append(uiText('forge-runes-intro', '请先将本职业武器卸下放入行囊。'));
-      else {
-        const select = document.createElement('select');
-        select.setAttribute('aria-label', '选择镶嵌武器');
-        for (const index of list) {
-          const s = bag.slots[index]!;
-          select.add(new Option('第 ' + (index + 1) + ' 格 · ' + enhanceName(ITEMS[s.item].name, s.enhance ?? 0) +
-            ' · ' + (s.gem ? ITEMS[s.gem].name : '空孔'), String(index), false, index === this.index));
+
+      const socket = block('smith-card');
+      socket.append(uiText('forge-section-title', '武器镶嵌 · 独立一孔 · 免费拆卸'));
+      const options = this.weaponOptions(ctx);
+      const match = (pick: WeaponPick, option: WeaponOption) => pick.kind === 'equipped'
+        ? option.pick.kind === 'equipped' && option.pick.slot === pick.slot
+        : option.pick.kind === 'bag' && option.pick.index === pick.index;
+      const active = this.pick && options.find(option => match(this.pick!, option));
+      if (active) this.pick = active.pick;
+      else if (options.length) this.pick = (options.find(option => option.pick.kind === 'equipped') ?? options[0]).pick;
+      if (!options.length) {
+        socket.append(uiText('forge-runes-intro', '行囊和身上都没有适合当前职业的武器。'));
+      } else {
+        const list = block('smith-weapon-list');
+        list.setAttribute('role', 'listbox');
+        list.setAttribute('aria-label', '选择镶嵌武器');
+        for (const option of options) {
+          const def = ITEMS[option.item];
+          const chosen = !!this.pick && match(this.pick, option);
+          const b = document.createElement('button');
+          b.type = 'button'; b.className = 'smith-weapon'; b.dataset.quality = def.quality;
+          b.setAttribute('role', 'option');
+          b.setAttribute('aria-selected', String(chosen));
+          b.setAttribute('aria-pressed', String(chosen));
+          const icon = block('smith-weapon-icon');
+          icon.append(itemIcon(option.item));
+          const copy = block('smith-weapon-copy');
+          const nameRow = block('smith-weapon-name-row');
+          const tag = uiText('forge-equip-tag', option.pick.kind === 'equipped' ? '已穿戴' : '行囊');
+          tag.dataset.kind = option.pick.kind;
+          nameRow.append(uiText('smith-weapon-name', enhanceName(def.name, option.enhance)), tag);
+          copy.append(nameRow, uiText('smith-weapon-meta',
+            option.gem ? `宝石：${ITEMS[option.gem].name}` : '空孔 · 可镶嵌宝石'));
+          b.append(icon, copy);
+          b.onclick = () => { this.pick = option.pick; refresh(); };
+          list.append(b);
         }
-        select.onchange = () => { this.index = Number(select.value); refresh(); };
-        this.element.append(select);
-        const stack = bag.slots[this.index]!;
-        const base = { index: this.index, item: stack.item, enhance: stack.enhance ?? 0 };
-        if (stack.gem) {
-          const row = line(this.element, ITEMS[stack.gem].name, '拆卸需行囊空间', stack.gem);
-          action(row, '拆卸', { action: 'remove', ...base, gem: stack.gem });
+        socket.append(list);
+
+        const detail = block('smith-socket');
+        const chosen = options.find(option => this.pick && match(this.pick, option))!;
+        if (chosen.pick.kind === 'equipped') {
+          const slot = chosen.pick.slot;
+          const room = bagRoom(ctx.bag, chosen.item, chosen.enhance) > 0;
+          const note = ctx.unequipping ? '正在卸下武器，请稍候…'
+            : !room ? '这把武器正穿戴在身上，但行囊已满。请先腾出一格再卸下。'
+            : `这把武器正穿戴在身上${chosen.gem ? '，当前宝石：' + ITEMS[chosen.gem].name : ''}。卸下后才能镶嵌或拆卸宝石。`;
+          detail.append(uiText('smith-socket-note', note));
+          const b = document.createElement('button');
+          b.type = 'button'; b.className = 'forge-submit';
+          b.disabled = busy || !!ctx.unequipping || !room;
+          b.textContent = ctx.unequipping ? '正在卸下…' : !room ? '行囊已满' : '卸下并继续';
+          b.onclick = () => {
+            if (b.disabled) return;
+            this.feedback('正在卸下武器，请稍候…', true);
+            this.onUnequip?.(slot, chosen.item);
+          };
+          detail.append(b);
         } else {
-          const gems = bag.slots.flatMap(s => {
-            const gem = weaponGem(stack.item, s?.item);
-            return gem ? [gem] : [];
-          });
-          if (!gems.length) this.element.append(uiText('forge-runes-intro', '暂无适用宝石，可在上方切割。'));
-          for (const gem of new Set(gems)) {
-            const row = line(this.element, ITEMS[gem].name, ITEMS[gem].description!, gem);
-            action(row, '镶嵌', { action: 'socket', ...base, gem });
+          const index = chosen.index!;
+          const stack = bag.slots[index]!;
+          const base = { index, item: stack.item, enhance: stack.enhance ?? 0 };
+          if (stack.gem) {
+            const row = line(detail, ITEMS[stack.gem].name, '拆卸需行囊空间', stack.gem);
+            action(row, '拆卸', { action: 'remove', ...base, gem: stack.gem });
+          } else {
+            const gems = bag.slots.flatMap(s => {
+              const gem = weaponGem(stack.item, s?.item);
+              return gem ? [gem] : [];
+            });
+            if (!gems.length) detail.append(uiText('forge-runes-intro', '暂无适用宝石，可在左侧切割。'));
+            for (const gem of new Set(gems)) {
+              const row = line(detail, ITEMS[gem].name, ITEMS[gem].description!, gem);
+              action(row, '镶嵌', { action: 'socket', ...base, gem });
+            }
           }
         }
+        socket.append(detail);
       }
+      layout.append(cut, socket);
+      this.element.append(layout);
     }
     this.element.scrollTop = scroll;
   }
