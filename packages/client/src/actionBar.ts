@@ -2,7 +2,7 @@ import { PASSIVES, firearmProblem, skillForClass, isRangerShot, isMageSpell, ITE
 import type { FirearmState, Inventory, ItemId, SkillId, CharacterClass } from '@mmo/shared';
 import { ACTION_DRAG_TYPE, ACTION_SLOT_COUNT, defaultBindings, readBinding, readBindings, swapBindings } from './actionBindings';
 import type { ActionBinding } from './actionBindings';
-import { itemIcon, uiIcon, uiText } from './ui';
+import { itemIcon, uiIcon, uiText, updateText } from './ui';
 
 // 只缩短格内显示，编辑器、悬停说明和无障碍名称沿用完整物品名。
 const compactItems: Partial<Record<ItemId, string>> = {
@@ -191,8 +191,8 @@ export class ActionBar {
       button.style.setProperty('--cooldown', `${Math.min(100, left / duration * 100)}%`);
       const quantity = binding?.kind === 'item' ? String(state.items[binding.id] ?? 0) : '';
       const countdown = left ? String(Math.ceil(left / 1000)) : '';
-      if (count.textContent !== quantity) count.textContent = quantity;
-      if (seconds.textContent !== countdown) seconds.textContent = countdown;
+      updateText(count, quantity);
+      updateText(seconds, countdown);
       const description = binding?.kind === 'skill' ? skillDescription(binding.id, this.pistol) + (SKILLS[binding.id].focusCost ? ` 消耗 ${SKILLS[binding.id].focusCost} 专注。` : '') + (SKILLS[binding.id].manaCost ? ` 消耗 ${SKILLS[binding.id].manaCost} 法力。` : '') + ` ${SKILLS[binding.id].level} 级解锁，冷却 ${SKILLS[binding.id].cooldownMs / 1000} 秒。${SKILLS[binding.id].cost ? `消耗 ${SKILLS[binding.id].cost} 战技徽记。` : '不消耗物品。'}` : binding?.kind === 'item' ? ITEMS[binding.id].description ?? (binding.id === 'bandage' ? '脱战站定后使用。' : '') : '';
       const title = binding ? `${keyFor(i)} · ${this.label(binding)} ${description} ${reason}` : `${keyFor(i)} · 空快捷格，点击设置`;
       if (button.title !== title) { button.title = title; button.setAttribute('aria-label', title); }

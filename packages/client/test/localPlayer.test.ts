@@ -29,6 +29,39 @@ describe('键盘停步确认', () => {
     return { local, time };
   }
 
+  it('本帧走完短路段并续行时保持跑步，不把上段的多余时间补到新路段', () => {
+    const local = new LocalPlayer(emptyMap());
+    local.place(80, 80);
+    const bend = { x: 80.15, z: 80 };
+    local.followMovePath([{ x: 80, z: 80 }, bend], false, 0);
+    local.advanceKeyboard(15);
+    expect(local.moving).toBe(true);
+    local.advanceKeyboard(40);
+    expect(local.moving).toBe(false);
+    local.followMovePath([bend, { x: bend.x, z: 81 }], false, 40);
+    local.update(FRAME, 40);
+    expect(local).toMatchObject({ ...bend, moving: true });
+    local.update(FRAME, 50);
+    expect(local.z).toBeCloseTo(bend.z + .01 * MOVE_SPEED, 8);
+    local.stopMovement(55, 1);
+    expect(local.moving).toBe(false);
+  });
+
+  it.each(['未续行', '迟一帧续行', '先松键'])('到达拐点后%s，不误报跑动', action => {
+    const local = new LocalPlayer(emptyMap());
+    local.place(80, 80);
+    const bend = { x: 80.15, z: 80 };
+    local.followMovePath([{ x: 80, z: 80 }, bend], false, 0);
+    local.advanceKeyboard(15);
+    expect(local.moving).toBe(true);
+    local.advanceKeyboard(40);
+    if (action === '先松键') local.stopMovement(40, 1);
+    const now = action === '迟一帧续行' ? 60 : 40;
+    if (action !== '未续行') local.followMovePath([bend, { x: bend.x, z: 81 }], false, now);
+    local.update(FRAME, now);
+    expect(local).toMatchObject({ ...bend, moving: false });
+  });
+
   it.each([35, 84, 120, 200])('渲染两帧间按下再松开 %i 毫秒，等待期间旧位置无效', ms => {
     const { local } = tap(ms);
     const end = 80 + ms * MOVE_SPEED / 1000;

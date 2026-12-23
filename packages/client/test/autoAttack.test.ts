@@ -1047,7 +1047,7 @@ describe('键盘与摇杆移动接入', () => {
     return { peak, stops, backward };
   }
 
-  it.each([[247.5, 333.5], [258.5, 331.5], [192.5, 325.5]])(
+  it.each([[247.5, 333.5], [258.5, 331.5], [192.5, 325.5], [274.088, 324.415]])(
     '在 (%s, %s) 按住 W 连续绕障，同步可见拐点，预测与服务端不分道', (x, z) => {
       expect(runForward(x, z, 45, 210).stops).toBe(0);
     });
@@ -1073,6 +1073,98 @@ describe('键盘与摇杆移动接入', () => {
       expect(result.stops).toBeGreaterThan(30);
       expect(result.backward).toBeLessThan(.02);
     });
+
+  it('摇杆贴墙绕行时，稍落后的站位仍会碰墙就延后切段，临近拐点才续行且不再寻路', () => {
+    const s = gameSetup(), finder = new Pathfinder(s.map);
+    s.map.blocked[7 * s.map.size + 6] = 1;
+    for (let z = 6; z <= 8; z++) s.map.blocked[z * s.map.size + 4] = 1;
+    s.local.place(7.088, 8.415);
+    Object.assign(s.game, { rig: { yawDegrees: 45 }, joystickDirection: { x: 0, z: -1 } });
+    const search = vi.spyOn(s.local, 'findMovePath');
+    s.call('beginKeyboard');
+    s.call('updateKeyboard', 0);
+    const searches = search.mock.calls.length;
+    const orders = () => s.messages.filter(m => m.t === 'moveTo');
+    const second = Reflect.get(s.game, 'keyboardRemaining')[0];
+    s.call('updateKeyboard', 50);
+    expect(finder.lineOfSight(s.local.x, s.local.z, second.x, second.z)).toBe(true);
+    expect(orders()).toHaveLength(1);
+    s.call('updateKeyboard', 90);
+    expect(orders()).toHaveLength(2);
+    expect(orders()[1]).toMatchObject({ ...second, joystick: true });
+    expect(search).toHaveBeenCalledTimes(searches);
+  });
+
+  it.each([[30, 274.088, 324.415], [60, 273.938, 324.565], [90, 274.088, 324.415]])(
+    '%i 帧下从 (%s, %s) 摇杆绕墙，收包抖动不触发后台绕墙或停步回拉', (fps, x, z) => {
+      const s = gameSetup(), map = generateMap(20261127), local = new LocalPlayer(map);
+      const pathfinder = new Pathfinder(map);
+      local.place(x, z);
+      Object.assign(s.game, { map, local, pathfinder, rig: { yawDegrees: 45 }, joystickDirection: { x: 0, z: -1 } });
+      s.call('beginKeyboard');
+      let now = 0;
+      const queue: { at: number; msg: ClientMsg }[] = [];
+      Reflect.set(s.game, 'net', { send(msg: ClientMsg) {
+        queue.push({ at: now + 90 + 15 * Math.sin(queue.length * 1.31), msg });
+        return true;
+      } });
+      for (let frame = 0; frame < 1.2 * fps; frame++) {
+        now = frame * 1000 / fps;
+        s.call('updateKeyboard', now);
+      }
+      now = 1200;
+      s.call('stopKeyboardOrder', now);
+      const world = new World(map, () => .5, undefined, {
+        hasPaths: true, pathCapacity: 8, submit() { throw new Error('服务端从实际位置不能直达拐点'); },
+      });
+      const acks: Extract<ServerMsg, { t: 'moveStopped' }>[] = [];
+      const id = world.join('走位', { send(msg) { if (msg.t === 'moveStopped') acks.push(msg); } }, 0, { x, z });
+      const stopAt = queue.at(-1)!.at;
+      for (let tick = TICK_MS; tick <= stopAt + TICK_MS; tick += TICK_MS) {
+        while (queue.length && queue[0].at <= tick) {
+          const { msg, at } = queue.shift()!;
+          if (msg.t === 'moveTo') world.moveTo(id, msg.x, msg.z, at, msg.joystick);
+          if (msg.t === 'target') world.setTarget(id, msg.id, msg.seq, msg.stopMove, msg.manual, at);
+        }
+        world.tick(tick);
+      }
+      expect(acks).toHaveLength(1);
+      expect(Math.hypot(acks[0].x - x, acks[0].z - z)).toBeGreaterThan(5);
+      expect(Math.hypot(acks[0].x - local.x, acks[0].z - local.z)).toBeLessThan(.2);
+    });
+
+  it('短路段已走完但续行发送失败时停在已提交的落点', () => {
+    const s = gameSetup(), keys = Reflect.get(s.game, 'keyboard') as KeyboardMovement;
+    const bend = { x: self.x, z: self.z - .2 };
+    vi.spyOn(s.local, 'findMovePath').mockReturnValueOnce([self, bend, { x: self.x, z: self.z - 4 }]);
+    keys.press('KeyW');
+    s.call('beginKeyboard');
+    s.call('updateKeyboard', 0);
+    s.local.update(.01, 10);
+    expect(s.local.moving).toBe(true);
+    const send = vi.fn(() => false);
+    Reflect.set(s.game, 'net', { send });
+    s.call('updateKeyboard', 50);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(s.local).toMatchObject({ ...bend, moving: false, path: null });
+  });
+
+  it.each(['手机摇杆', 'WASD'])('%s 刚续到短拐点时重算同一落点，只更新后面的路线', input => {
+    const s = gameSetup(), keys = Reflect.get(s.game, 'keyboard') as KeyboardMovement;
+    const first = { x: self.x, z: self.z - 1 }, second = { x: self.x, z: self.z - 2 };
+    const old = { x: self.x - 1, z: self.z - 3 }, next = { x: self.x + 1, z: self.z - 3 };
+    const find = vi.spyOn(s.local, 'findMovePath')
+      .mockReturnValueOnce([self, first, second, old])
+      .mockReturnValueOnce([{ x: self.x, z: self.z - .9 }, second, next]);
+    if (input === '手机摇杆') Reflect.set(s.game, 'joystickDirection', { x: 0, z: -1 });
+    else keys.press('KeyW');
+    s.call('beginKeyboard');
+    for (const at of [0, 120, 150, 280]) s.call('updateKeyboard', at);
+    expect(find).toHaveBeenCalledTimes(2);
+    const flag = input === '手机摇杆' ? { joystick: true } : { keyboard: true };
+    expect(s.messages.filter(m => m.t === 'moveTo')).toEqual(
+      [first, second, next].map(point => ({ t: 'moveTo', ...flag, ...point })));
+  });
 
   it('一次寻路保留多个短拐点，逐段发送，改向后不再续走旧路线', () => {
     const s = gameSetup(), keys = Reflect.get(s.game, 'keyboard') as KeyboardMovement;

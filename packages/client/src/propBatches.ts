@@ -39,7 +39,10 @@ function materialGroup(mesh: THREE.Mesh): string {
 }
 
 /** 每套贴图用三个采样器，最多 12 个，给环境反射和阴影留出 WebGL 2 纹理单元。 */
-function trimMaterial(layers: THREE.MeshStandardMaterial[]): THREE.MeshStandardMaterial {
+function trimMaterial(used: THREE.MeshStandardMaterial[]): THREE.MeshStandardMaterial {
+  // 村庄使用四层，野外通常只用两层。复用第一层填满未用的采样器，让两地的
+  // 着色程序一致。propLayer 只引用实际存在的层，纹理、采样次数与合批范围不变。
+  const layers = TRIMS.map((_, i) => used[i] ?? used[0]);
   const material = layers[0].clone();
   // 合批已读取每层的 ORM。禁用默认 aoMap 采样，否则所有层会再乘一次第一层的遮蔽。
   material.aoMap = null;

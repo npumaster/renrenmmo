@@ -6,6 +6,7 @@ import type {
   ClientMsg, PartyActivity, PartyInvitation, PartyMemberState, PartyRecruitApplicant, PartyRecruitPost, PartyState,
 } from '@mmo/shared';
 import { GameSelect } from './gameSelect';
+import { updateMeterFill } from './ui';
 
 export type PartyRequest = Extract<ClientMsg, {
   t: 'partyCreate' | 'partyInvite' | 'partyReply' | 'partyLeave' | 'partyKick' | 'partyTransfer'
@@ -261,7 +262,7 @@ export class PartyPanel {
     row.meta.textContent = `Lv.${member.level} · ${member.hp}/${member.maxHp}`;
     row.badge.textContent = [member.leader ? '队长' : '', member.dead ? '倒地' : !member.online ? '离线' : ''].filter(Boolean).join(' · ');
     row.element.classList.toggle('offline', !member.online); row.element.classList.toggle('dead', member.dead);
-    row.health.style.width = `${Math.max(0, Math.min(100, member.hp / Math.max(1, member.maxHp) * 100))}%`;
+    updateMeterFill(row.health, member.hp / Math.max(1, member.maxHp));
     row.menu.hidden = !this.isLeader() || member.characterId === this.state?.selfCharacterId;
     if (row.menu.hidden) row.menu.open = false;
     row.transfer.disabled = !member.online;

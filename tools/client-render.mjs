@@ -20,7 +20,7 @@ const cpuOnly = !!values['cpu-only'], frames = Number(values.frames ?? (cpuOnly 
 if (cpuOnly && backend === 'webgpu') throw new Error('--cpu-only 只能拦截 WebGL 2 绘制。');
 if (cpuOnly && values.gpu) throw new Error('--gpu 需要完整绘制，不能与 --cpu-only 一起使用。');
 const sizes = { desktop: [1280, 720], landscape: [844, 390], portrait: [390, 844] };
-if (!Object.hasOwn(sizes, device) || !['solo', 'crowd', 'battle', 'mixed', 'spread'].includes(scene) ||
+if (!Object.hasOwn(sizes, device) || !['solo', 'crowd', 'battle', 'mixed', 'spread', 'travel', 'meters'].includes(scene) ||
   !['low', 'high', 'ultra'].includes(quality) ||
   !Number.isInteger(frames) || frames < 1 || frames > 3600) {
   throw new Error('请检查场景、设备、画质和帧数，详见 docs/CLIENT_RENDERING.md。');
@@ -44,7 +44,7 @@ function install({ scene, frames, cpuOnly, gpu, quality, backend }) {
       window.profile = { error: '实际渲染后端与请求不符，拒绝将回退的绘制数据计入报告。' };
       return;
     }
-    const count = scene === 'solo' ? 0 : 96;
+    const count = ['solo', 'travel', 'meters'].includes(scene) ? 0 : 96;
     const mixed = scene === 'mixed' || scene === 'spread';
     const spacing = scene === 'spread' ? 5.4 : 1.55;
     const players = Array.from({ length: count }, (_, i) => {
@@ -65,6 +65,21 @@ function install({ scene, frames, cpuOnly, gpu, quality, backend }) {
     const renderer = webgpu ? [adapter?.vendor, adapter?.architecture, adapter?.description].filter(Boolean).join(' ') || 'WebGPU'
       : gl.getParameter(info?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER);
     const rows = [], frame = game.frame;
+    let links = 0, shaderQueryMs = 0;
+    if (gl) {
+      const link = gl.linkProgram.bind(gl);
+      gl.linkProgram = program => { links++; link(program); };
+      // 链接和首次读取结果可能相隔多帧。只计时渲染器本来就会发出的查询。
+      for (const method of ['getProgramInfoLog', 'getShaderInfoLog', 'getProgramParameter']) {
+        const query = gl[method].bind(gl);
+        gl[method] = (...args) => {
+          const before = performance.now();
+          const result = query(...args);
+          shaderQueryMs += performance.now() - before;
+          return result;
+        };
+      }
+    }
     let row = {}, lastStart = performance.now(), tick = 0, index = 0, readyAt = 0;
     const sampling = () => readyAt > 0 && index >= readyAt + 8;
     // 只在本地实绘回归中打开计时器。关联发出查询的帧，异步取回，避免等待 GPU。
@@ -189,12 +204,34 @@ function install({ scene, frames, cpuOnly, gpu, quality, backend }) {
           view.installPendingEquipment(8);
         }
       }
+      if (scene === 'travel' && sampling()) {
+        // 固定种子下从村边穿过局部光范围到桥区，绕桥转身再原路返回。只在预览页驱动相机。
+        const step = rows.length % 592;
+        const a = Math.min(236, step, 592 - step);
+        const angle = Math.min(120, Math.max(0, step - 236)) * Math.PI / 60;
+        game.local.place(249 + .5 * a + 7 * Math.sin(angle), 362 - 82 * a / 236 + 7 * (Math.cos(angle) - 1));
+        if (step >= 236 && step < 356) game.rig.rotateBy(3, 0);
+      }
+      // 单独观察血条和仇恨动画给排版及合成带来的压力。只更新测试页显示，不模拟攻击和位移。
+      if (scene === 'meters' && sampling() && rows.length % 18 === 0) {
+        if (!rows.length) game.hud.showTarget('灰脊狼', 100, 100, { kind: 'monster', monsterKind: 'wolf' });
+        const hp = 95 - (rows.length / 18 % 10) * 8;
+        game.selfView.setHp(hp);
+        game.hud.setHp(hp, 100);
+        game.hud.setTargetHp(hp, 100);
+        game.hud.setThreat({ level: hp >= 90 ? 'high' : hp >= 70 ? 'rising' : 'safe', percent: hp, text: '仇恨 ' + hp + '%' });
+      }
       const start = performance.now();
       row = { interval: start - lastStart, shadow: 0, shadowDraws: 0, shadowTriangles: 0 };
+      links = shaderQueryMs = 0;
       if (timestamps && sampling()) game.renderer.backend.trackTimestamp = true;
       lastStart = start;
       frame();
       row.cpu = performance.now() - start;
+      if (gl) {
+        row.programLinks = links;
+        row.shaderQueryMs = shaderQueryMs;
+      }
       row.draws = game.renderer.info.render.drawCalls ?? game.renderer.info.render.calls;
       if (performance.memory) row.heapMiB = performance.memory.usedJSHeapSize / 1048576;
       row.triangles = game.renderer.info.render.triangles;
@@ -251,7 +288,8 @@ async function run(browser, origin) {
       send({ t: 'welcome', selfId: 1, seed: 20261127, dayPhaseMs: 0, serverTime: 1,
         mapVersion: msg.mapVersion, protocolVersion: msg.protocolVersion });
       send({ t: 'enter', entities: [{ id: 1, name: '旅人', kind: 'player', state: 0, hp: 100, maxHp: 100,
-        x: 90, z: 360, level: 1, appearance: { model: 'male', body: 'superhero', hair: 'simple-parted' },
+        x: scene === 'travel' ? 249 : 90, z: scene === 'travel' ? 362 : 360,
+        level: 1, appearance: { model: 'male', body: 'superhero', hair: 'simple-parted' },
         faction: 'stonewatch', classId: 'adventurer' }] });
     } else if (msg.t === 'ping') send({ t: 'pong', c: msg.c, s: msg.c });
   }));
@@ -266,14 +304,14 @@ async function run(browser, origin) {
   for (const key of Object.keys(rows[0])) {
     const sorted = rows.map(row => row[key]).sort((a, b) => a - b);
     const p = fraction => +sorted[Math.ceil(fraction * sorted.length) - 1].toFixed(2);
-    stats[key] = { p50: p(.5), p95: p(.95) };
+    stats[key] = { p50: p(.5), p95: p(.95), p99: p(.99), max: p(1) };
   }
   const pacing = cpuOnly ? {} : {
     fps: +(1000 * rows.length / rows.reduce((sum, r) => sum + r.interval, 0)).toFixed(2),
     over50ms: rows.filter(r => r.interval > 50).length,
   };
   const result = { scene, device, quality, width, height, cpuOnly, frames, backend, renderer, timing,
-    ...pacing, stats };
+    ...pacing, cpuOver50ms: rows.filter(r => r.cpu > 50).length, stats };
   const dir = fileURLToPath(new URL('../test/render-profile/', import.meta.url));
   mkdirSync(dir, { recursive: true });
   const file = resolve(dir, [scene, device, backend, cpuOnly ? 'cpu' : 'full', Date.now()].join('-'));

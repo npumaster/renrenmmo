@@ -31,7 +31,8 @@ export class CampEffects {
   constructor(scene: THREE.Scene, objects: readonly FireSite[],
     url=(file:string)=>`${import.meta.env.BASE_URL}effects/${file}`, houses: readonly House[] = []) {
     scene.add(this.root);
-    this.light.visible = false;
+    // Three.js 按可见光源数量生成着色程序。始终共用这一盏灯，进出照明范围、
+    // 昼夜过渡和自动降档都只改变强度，避免让整片场景在同一帧重编译。
     this.root.add(this.light);
     const loader = new THREE.TextureLoader();
     const load = (file: string) => {
@@ -166,8 +167,6 @@ export class CampEffects {
     }
     this.light.intensity = reduced ? 0 : nearby ? 8*night*(1-distance/9) :
       closest ? (1.5 + night*7 + Math.sin(this.elapsed * 5) * (.2+night*.45)) * (1-distance/12) : 0;
-    // 强度为零也会让标准材质为每个片元计算点光。没有照明时将它移出渲染列表。
-    this.light.visible = this.light.intensity > 0;
     if (nearby) this.light.position.set(nearby.x,nearby.y,nearby.z+.16);
     else if (closest) this.light.position.set(closest.x,.9,closest.z);
     this.sparks.forEach((s, i) => {

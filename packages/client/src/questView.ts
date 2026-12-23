@@ -18,7 +18,7 @@ import type { CharacterAssets } from './entities';
 import type { ItemAssets } from './drops';
 import type { WorldReflections } from './daylight';
 import { loadItemModel } from './drops';
-import { uiText } from './ui';
+import { uiText, updateText } from './ui';
 import { StoryDialog } from './storyDialog';
 import { NAVIGATION_PROBLEMS, QuestNavigation } from './questNavigation';
 import type { NavigationProblem } from './questNavigation';
@@ -331,6 +331,7 @@ export class QuestView {
   }
 
   update(x: number, z: number, _now: number, dead: boolean, dt: number, moving = false): void {
+    const { nearMentor, nearBoard, nearOfficer, moving: wasMoving } = this;
     this.x = x; this.z = z; this.moving = moving;
     this.mentor.update(dt);
     this.officer.update(dt);
@@ -370,14 +371,16 @@ export class QuestView {
       }
       else if (result !== 'moving' && result !== 'idle') this.navigationFailed(result);
     }
-    this.renderActions();
+    // 新的任务快照已在 render 中刷新按钮。沿途只在交互条件变化时重算。
+    if (nearMentor !== this.nearMentor || nearBoard !== this.nearBoard ||
+        nearOfficer !== this.nearOfficer || wasMoving !== moving) this.renderActions();
     const next = this.mineVisit ? `正在前往${this.mineVisit.object.name} · ${Math.ceil(distance(this.mineVisit.object.at,x,z))} 米` : this.pendingVisit ? `正在前往${this.pendingVisit.kind === 'mentor' ? '导师' : this.pendingVisit.kind === 'board' ? '告示牌' : this.pendingVisit.kind === 'officer' ? '悬赏官' : '调查点'} · ` +
       `${Math.ceil(distance(this.pendingVisit, x, z))} 米 · 点地面可取消` :
       this.nearMentor ? '导师就在身边' : this.nearBoard ? '可在告示牌管理委托' : this.nearOfficer ? '可在悬赏官处管理本周悬赏' :
       `导师 ${heading(this.mentorPoint, x, z)} ${Math.ceil(distance(this.mentorPoint, x, z))} 米 · ` +
       `告示牌 ${heading(this.boardPoint, x, z)} ${Math.ceil(distance(this.boardPoint, x, z))} 米 · ` +
       `悬赏官 ${heading(this.officerPoint, x, z)} ${Math.ceil(distance(this.officerPoint, x, z))} 米`;
-    if (this.hint.textContent !== next) this.hint.textContent = next;
+    updateText(this.hint, next);
   }
 
   private render(): void {
@@ -590,7 +593,7 @@ export class QuestView {
     const chapter = state && STORY_CHAPTERS[state.storyChapter];
     this.storyButton.hidden = !chapter;
     this.storyButton.disabled = false;
-    this.storyButton.textContent = state && storyReady(state) ? '回导师处交付' : '与导师交谈';
+    updateText(this.storyButton, state && storyReady(state) ? '回导师处交付' : '与导师交谈');
     const clue = state && storyClue(state.storyChapter);
     this.inspectButton.hidden = !clue || !state?.storyAccepted || state.storyClues.includes(clue.id);
     this.storyButton.title = this.nearMentor && !this.moving ? '站定后与导师交谈' : '走到本村导师附近';

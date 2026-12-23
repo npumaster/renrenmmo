@@ -101,7 +101,21 @@ describe('真实场景道具合批', () => {
       expect(color.array).toBeInstanceOf(Uint8Array);
       return new Set(m.geometry.getAttribute('propLayer').array).size;
     });
-    expect(sizes.sort()).toEqual([...Array(30).fill(2), 4, 4]);
+    expect([...sizes].sort()).toEqual([...Array(30).fill(2), 4, 4]);
+    const shaders = trims.map(({ material }, i) => {
+      const m = material as THREE.MeshStandardMaterial;
+      const shader = { uniforms: {} as Record<string, { value: THREE.Texture }>, vertexShader: '',
+        fragmentShader: '#include <map_fragment>' };
+      Reflect.apply(m.onBeforeCompile, m, [shader]);
+      expect(Object.keys(shader.uniforms)).toHaveLength(9);
+      if (sizes[i] === 2) for (const slot of [2, 3]) {
+        expect(shader.uniforms['map' + slot].value).toBe(m.map);
+        expect(shader.uniforms['normalMap' + slot].value).toBe(m.normalMap);
+        expect(shader.uniforms['roughnessMap' + slot].value).toBe(m.roughnessMap);
+      }
+      return m.customProgramCacheKey() + shader.fragmentShader;
+    });
+    expect(new Set(shaders).size).toBe(1);
     const material = trims[0].material as THREE.MeshStandardMaterial;
     expect(material.aoMap).toBeNull();
     const shader = { uniforms: {}, vertexShader: '', fragmentShader: '#include <aomap_fragment>' };

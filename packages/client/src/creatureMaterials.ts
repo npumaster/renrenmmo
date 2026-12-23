@@ -1,7 +1,8 @@
 import { Color } from 'three';
-import type { MeshStandardMaterial, Texture } from 'three';
+import type { MeshStandardMaterial, Object3D, Texture } from 'three';
 import type { WorldReflections } from './daylight';
 import type { CreatureLook } from './creatureLooks';
+import type { ScenePrograms } from './renderer';
 
 // 小于几十像素时毛纹凹凸已难以分辨；两个阈值避免镜头缩放时反复编译切换。
 const DETAIL_ON_PIXELS = 64;
@@ -74,7 +75,25 @@ export class CreatureMaterials {
 
   setScreenHeight(pixels: number): void {
     if (!Number.isFinite(pixels) || pixels < 0) return;
-    const distant = this.distant ? pixels < DETAIL_ON_PIXELS : pixels < DETAIL_OFF_PIXELS;
+    this.setDistant(this.distant ? pixels < DETAIL_ON_PIXELS : pixels < DETAIL_OFF_PIXELS);
+  }
+
+  /** 首次入画常在远处。用实例自己的材质分帧准备两种组合，编译结束即还原距离状态。 */
+  queuePrograms(programs: ScenePrograms, key: string, model: Object3D): void {
+    if (this.reduced || !this.surfaces.size) {
+      programs.queue(key, model);
+      return;
+    }
+    for (const distant of [true, false]) {
+      programs.queue(key + (distant ? '-far' : '-near'), model, compile => {
+        const previous = this.distant;
+        this.setDistant(distant);
+        try { compile(); } finally { this.setDistant(previous); }
+      });
+    }
+  }
+
+  private setDistant(distant: boolean): void {
     if (this.distant === distant) return;
     this.distant = distant;
     for (const [material, surface] of this.surfaces) this.apply(material, surface);

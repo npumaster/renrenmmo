@@ -27,9 +27,14 @@ export function reservedGround(map: GameMap): ReadonlySet<number> {
   return reserved;
 }
 
-/** 路肩、岸边、林下按区块独立取样，保留树石和旧植被的随机序列。 */
-export function addGroundCover(scenery: Scenery, map: GameMap, reserved: ReadonlySet<number>, cover: Uint8Array,
-  bounds: Bounds = { x: 0, z: 0, w: map.size, d: map.size }): void {
+export function addGroundCover(...args: Parameters<typeof groundCoverRows>): void {
+  const rows = groundCoverRows(...args);
+  while (!rows.next().done) { /* 独立小图一次建完。 */ }
+}
+
+/** 分行暂停时仍沿用同一个随机序列，路肩、岸边和林下的取样与一次建完相同。 */
+export function* groundCoverRows(scenery: Scenery, map: GameMap, reserved: ReadonlySet<number>, cover: Uint8Array,
+  bounds: Bounds = { x: 0, z: 0, w: map.size, d: map.size }): Generator<void> {
   const { size, terrain, blocked } = map;
   const random = mulberry32(map.seed ^ 0xd5078a2 ^ Math.imul(bounds.x, 73856093) ^ Math.imul(bounds.z, 19349663));
   const offsets = [-1, 1, -size, size];
@@ -67,5 +72,6 @@ export function addGroundCover(scenery: Scenery, map: GameMap, reserved: Readonl
       const h = (forest ? .36 : bank ? .33 : .25) * (.6 + .57*random());
       scenery.addNature('plant', plant, [px, 0, pz], [h, h, h], yaw);
     }
+    if (z % 4 === 3) yield;
   }
 }

@@ -166,6 +166,22 @@ it('日志标题和数值可以独立排版，保留原有的章节顺序和换�
 });
 
 describe('冒险日志里的每周悬赏', () => {
+  it('交互条件不变时不遍历按钮，起停、离开范围与任务同步都能刷新', () => {
+    const { view, at, board } = setup(makeState());
+    at(officer);
+    const query = vi.spyOn(view['offers'], 'querySelectorAll');
+    at(officer); at(officer);
+    expect(query).not.toHaveBeenCalled();
+    view.update(officer.x, officer.z, 0, false, 0, true);
+    expect(board.querySelectorAll('button[data-weekly-action="accept"]').every(b => b.disabled)).toBe(true);
+    at(officer);
+    expect(query).toHaveBeenCalledTimes(2);
+    at(far);
+    expect(board.hidden).toBe(true);
+    view.setState(makeState());
+    expect(query).toHaveBeenCalledTimes(4);
+  });
+
   it('一条都没接时整块不显示，走到悬赏官身边才展开完整的六条板面', () => {
     const { at, weekly, board } = setup(makeState());
     at(far);

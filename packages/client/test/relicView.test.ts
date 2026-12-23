@@ -40,6 +40,26 @@ function setup(at: Point) {
 }
 
 describe('护送操作与人物移动', () => {
+  it('物资状态未变时反复轮询不写日志，开始携带后仍更新按钮和剩余时间', () => {
+    const { view, update } = setup(site);
+    const writes = vi.fn();
+    for (const [element, field] of [
+      [view['summary'], 'textContent'], [view['take'], 'textContent'], [view['take'], 'hidden'],
+      [view['pickup'], 'disabled'], [view['progress'], 'hidden'], [view['deliver'], 'hidden'],
+    ] as const) {
+      let value = Reflect.get(element, field);
+      Object.defineProperty(element, field, { get: () => value, set: next => { writes(); value = next; } });
+    }
+    update(200); update(400);
+    expect(writes).not.toHaveBeenCalled();
+    view.carriedUntil = 10000;
+    update(600);
+    expect(view['take'].hidden).toBe(true);
+    expect(view['deliver'].hidden).toBe(false);
+    expect(view['description'].textContent).toContain('剩余 10 秒');
+    update(1800);
+    expect(view['description'].textContent).toContain('剩余 9 秒');
+  });
   it('1 级可以前往导师领取军需和查看军装，但不能搬运物资', () => {
     const { view, send, move } = setup(mentorPosition(map.size, 'stonewatch'));
     view.level = 1;

@@ -65,7 +65,7 @@ export class VillageBuildings {
       .map(obstacle => this.createPlaceholder(obstacle));
     if (!this.houses.length) return;
     void takeSceneModel('village/exteriors.glb', models).then(gltf => {
-      if (!this.disposed) this.surfaces?.prepareScenery(gltf.scene);
+      if (!this.disposed) this.surfaces?.prepareScenery(gltf.scene, 'village');
       for (const house of this.houses) {
         const model = gltf.scene.getObjectByName(house.obstacle.houseId);
         if (model) this.exteriorModels.set(house.obstacle.houseId, model);
@@ -133,7 +133,7 @@ export class VillageBuildings {
     if (this.interiorRequested) return;
     this.interiorRequested = true;
     void new GLTFLoader().loadAsync(`${import.meta.env.BASE_URL}models/village/interiors.glb`).then(gltf => {
-      if (!this.disposed) this.surfaces?.prepareScenery(gltf.scene);
+      if (!this.disposed) this.surfaces?.prepareScenery(gltf.scene, 'village');
       for (const house of this.houses) {
         const model = gltf.scene.getObjectByName(house.obstacle.houseId);
         if (model) this.interiorModels.set(house.obstacle.houseId, model);

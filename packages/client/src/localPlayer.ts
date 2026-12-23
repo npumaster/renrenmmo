@@ -53,6 +53,7 @@ export class LocalPlayer implements Mover {
   private motion?: CombatMotion;
   private jumpRunPath: Point[] | null = null;
   private keyboardAt?: number;
+  private keyboardArrivedAt?: number;
   private stopRequestedAt?: number;
   private pendingStop?: { seq: number; expires: number };
   private confirmedThrough = -Infinity;
@@ -88,7 +89,9 @@ export class LocalPlayer implements Mover {
     // 即使渲染帧间隔超过 100 毫秒，也只走已经提交的这一段，到拐点就停。
     const distance = keyboardDistance(this.keyboardAt, now, this.speedFactor);
     this.keyboardAt = now;
+    const { x, z, moving } = this;
     this.moving = stepMover(this, distance);
+    this.keyboardArrivedAt = moving && !this.moving && (this.x !== x || this.z !== z) ? now : undefined;
   }
 
   /** 用服务端原始时间隔开后台线程仍在编码的旧快照，不受时钟偏移重新估算影响。 */
@@ -198,6 +201,11 @@ export class LocalPlayer implements Mover {
 
   followMovePath(path: Point[], jumpRun = false, keyboardAt?: number): void {
     setPath(this, path);
+    // 贴墙时必须走到拐点才能提交下一段。跑动中同一次更新走完前段且成功续行，
+    // 保持已有跑姿。当前位置仍是拐点，不把上段剩余时间算进新路段。
+    if (this.path && keyboardAt !== undefined && this.keyboardAt === keyboardAt &&
+        this.keyboardArrivedAt === keyboardAt) this.moving = true;
+    this.keyboardArrivedAt = undefined;
     // moveTo 在下一次服务器步进才处理。一帧就能走完的短路段也不能接受起步时在途的站定快照。
     if (this.path) this.stanceAfter = performance.now() + TICK_MS;
     this.keyboardAt = keyboardAt;

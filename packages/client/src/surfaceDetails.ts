@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { Appearance } from '@mmo/shared';
+import type { ScenePrograms } from './renderer';
 
 export const PACKED_OCCLUSION = 0.75;
 const RETRY_DELAYS_MS = [1000, 4000, 15000];
@@ -24,23 +25,53 @@ interface Atlas {
   retryTimer?: ReturnType<typeof setTimeout>;
 }
 
+/** 保留解码后的像素，防止远处角色回到视野时在同一帧解码整套大图。 */
+async function loadSurfaceTexture(url: string): Promise<THREE.Texture> {
+  const texture: THREE.Texture<HTMLImageElement | ImageBitmap> = await new THREE.TextureLoader().loadAsync(url);
+  if (typeof createImageBitmap !== 'function') return texture;
+  try {
+    // 这些图和 glTF 一样不翻转 Y。色图由纹理的 SRGBColorSpace 处理，法线和 ORM 保留原值。
+    const bitmap = await createImageBitmap(texture.image, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
+    texture.image = bitmap;
+    const close = () => {
+      texture.removeEventListener('dispose', close);
+      bitmap.close();
+    };
+    texture.addEventListener('dispose', close);
+  } catch {
+    // 部分浏览器无法按指定色彩选项创建位图，沿用已经加载的图片。
+  }
+  return texture;
+}
+
 /** 同一个渲染器里，同套服装共用三张图，同体型共用两张图。只改角色材质副本。 */
 export class SurfaceDetails {
+  programs?: ScenePrograms;
   private readonly atlases = new Map<string, Atlas>();
   private readonly scenery = new Set<THREE.Texture>();
+  private pendingFilters?: Iterator<THREE.Texture>;
   private high = false;
 
   constructor(private readonly maxAnisotropy = 1,
-    private readonly load: (url: string) => Promise<THREE.Texture> = url => new THREE.TextureLoader().loadAsync(url)) {}
+    private readonly load: (url: string) => Promise<THREE.Texture> = loadSurfaceTexture) {}
 
-  setHigh(high: boolean): void {
+  setHigh(high: boolean, gradual = false): void {
     if (this.high === high) return;
     this.high = high;
-    for (const texture of this.scenery) this.filter(texture);
+    this.pendingFilters = gradual && this.scenery.size ? this.scenery.values() : undefined;
+    if (!gradual) for (const texture of this.scenery) this.filter(texture);
     for (const [key, atlas] of this.atlases) {
       if (high) this.request(key, atlas);
       else this.release(atlas);
     }
+  }
+
+  /** Three.js 改各向异性时会重传贴图。地图每帧只改一张，再次切档时按最新档位从头核对。 */
+  updateSceneryFilter(): void {
+    if (!this.pendingFilters) return;
+    const next = this.pendingFilters.next();
+    if (next.done) this.pendingFilters = undefined;
+    else this.filter(next.value);
   }
 
   private filter(texture: THREE.Texture): void {
@@ -52,12 +83,20 @@ export class SurfaceDetails {
   }
 
   /** 房屋与场景装饰按地图独立加载，贴图由原资源包释放。 */
-  prepareScenery(root: THREE.Object3D): void {
+  prepareScenery(root: THREE.Object3D, pack: 'village' | 'props' = 'props'): void {
     root.traverse(node => {
       if (!(node instanceof THREE.Mesh)) return;
       for (const material of Array.isArray(node.material) ? node.material : [node.material]) {
         if (!(material instanceof THREE.MeshStandardMaterial)) continue;
         usePackedOcclusion(node.geometry, material);
+        // WebGL 村屋外墙和室内家具的同类材质仅顶点色声明不同。缺色时乘白色，
+        // 让进入房屋沿用外墙已编译的程序。保留原顶点色及透明度，玻璃和场景道具不参与。
+        if (pack === 'village' && this.programs && material.aoMap && material.normalMap &&
+            !Array.isArray(node.material) && !node.geometry.hasAttribute('color')) {
+          const white = new Uint8Array(node.geometry.getAttribute('position').count * 4).fill(255);
+          node.geometry.setAttribute('color', new THREE.BufferAttribute(white, 4, true));
+          material.vertexColors = true;
+        }
         for (const texture of [material.map, material.normalMap, material.roughnessMap]) {
           if (!texture || this.scenery.has(texture)) continue;
           this.scenery.add(texture);
@@ -166,6 +205,9 @@ export class SurfaceDetails {
   }
 
   dispose(): void {
+    this.programs?.clear();
+    this.programs = undefined;
+    this.pendingFilters = undefined;
     for (const atlas of this.atlases.values()) this.release(atlas);
     this.atlases.clear();
     this.scenery.clear();

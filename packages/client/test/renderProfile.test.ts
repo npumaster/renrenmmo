@@ -66,6 +66,27 @@ it('单列预下载等待，不重复计入地图和场景初始化', () => {
   expect(fixture(210).element.textContent).toContain('assets 20  map 10  preload 210  init 40');
 });
 
+it('跨刷新窗口记录单次卡顿和收包间隔，十次刷新后移除，后台暂停不计入', () => {
+  const { profile, element, frame } = fixture();
+  frame(6000);
+  profile.snapshot();
+  frame(6100);
+  profile.snapshot();
+  for (let at = 6120; at <= 6500; at += 20) frame(at);
+  profile.snapshot();
+  expect(element.textContent).toContain('peak ms  frame 100  cpu 8  snap 392  >50ms 1');
+  for (let at = 6520; at <= 11000; at += 20) {
+    frame(at);
+    if (at % 100 === 0) profile.snapshot();
+  }
+  expect(element.textContent).toContain('peak ms  frame 100  cpu 8  snap 400  >50ms 1');
+  for (let at = 11020; at <= 11500; at += 20) frame(at);
+  expect(element.textContent).toContain('peak ms  frame 20  cpu 8  snap 492  >50ms 0');
+  profile.reset();
+  for (let at = 60000; at <= 60500; at += 20) frame(at);
+  expect(element.textContent).toContain('peak ms  frame 20  cpu 8  snap -  >50ms 0');
+});
+
 it('保留前台慢帧，后台无动画回调也能在重新显示时排除等待时间', () => {
   const { profile, element, frame } = fixture();
   frame(6000);

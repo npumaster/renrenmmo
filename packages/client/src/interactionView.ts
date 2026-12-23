@@ -243,6 +243,7 @@ export class InteractionView {
     const { scene } = await takeSceneModel(`item_${name}.glb`, this.sceneModels);
     this.resources.push(scene);
     if (this.disposed) { this.releaseResources(); return; }
+    if (name === 'iron_ore') this.reflections.surfaces.programs?.queue(name, scene);
     if (refined) silverOre(scene);
     for (const t of targets) {
       const kind = t.object.mine;
@@ -522,14 +523,21 @@ export class InteractionView {
     }
   }
   private clearBatches(): void {
-    for (const root of this.batches) disposePropBatch(root);
+    for (const root of this.batches) {
+      this.reflections.surfaces.programs?.cancel(root);
+      disposePropBatch(root);
+    }
     this.batches.length = 0;
   }
   private batchDecorations(): void {
     const batches = buildPropBatches(this.decorations);
     this.clearBatches();
     for (const d of this.decorations) d.root.visible = false;
-    for (const root of batches) this.scene.add(root);
+    for (const root of batches) {
+      this.scene.add(root);
+      if (root.geometry.hasAttribute('propLayer') && !Array.isArray(root.material))
+        this.reflections.surfaces.programs?.queue(root.material.customProgramCacheKey(), root);
+    }
     this.batches.push(...batches);
   }
   workSite(id:string) {
@@ -916,7 +924,7 @@ export class InteractionView {
     this.reduced = reduced;
     this.fragments.update(frame,reduced);
     this.effects.update(x,z,dt,reduced,this.burning,lamps);
-    if (performance.now() >= this.noticeUntil) this.notice.hidden = true;
+    if (frame >= this.noticeUntil && !this.notice.hidden) this.notice.hidden = true;
     for (const t of this.targets) {
       const distance = Math.hypot(t.object.x - x, t.object.z - z);
       const near = distance < 48;

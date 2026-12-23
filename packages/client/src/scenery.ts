@@ -10,6 +10,7 @@ import type { RockShape } from './rockMeshes';
 import { paintBark, paintFoliage, paintPlaster, paintRoofTiles } from './scenePaint';
 import { barkTrunk, broadleafCrown, pineBough } from './treeMeshes';
 import type { NatureAssets, NatureVariant } from './natureAssets';
+import type { ScenePrograms } from './renderer';
 
 const CHUNK_SIZE = 16;
 const WIND_MARGIN = .16;
@@ -205,7 +206,9 @@ export class Scenery {
   private readonly parts = new Map<string, { shape: Shape; detail: boolean; entries: Part[] }>();
   private readonly natureBatches = new Map<string, { layer: NatureLayer; variant: NatureVariant; entries: NaturePlacement[] }>();
 
-  constructor(private readonly nature: NatureAssets | null = null) {}
+  private rock?: THREE.InstancedMesh;
+
+  constructor(private readonly nature: NatureAssets | null = null, private readonly programs?: ScenePrograms) {}
 
   add(shape: Shape, position: Vec3, size: Vec3, color: number, placement: Placement = {}): void {
     const { detail = false } = placement;
@@ -229,6 +232,12 @@ export class Scenery {
   }
 
   build(resources: SceneryResources): void {
+    const batches = this.buildBatches(resources);
+    while (!batches.next().done) { /* 常驻景物一次建完。 */ }
+  }
+
+  /** 一个实例批次内连续写完矩阵、颜色和裁剪数据。区块全部就绪才挂进场景。 */
+  *buildBatches(resources: SceneryResources): Generator<void> {
     const transform = new THREE.Object3D();
     const color = new THREE.Color();
     for (const { shape, detail, entries } of this.parts.values()) {
@@ -247,6 +256,7 @@ export class Scenery {
         mesh.setColorAt(index, color.setHex(tone));
       });
       this.addBatch(mesh);
+      yield;
     }
     for (const { layer, variant, entries } of this.natureBatches.values()) {
       for (const part of variant.parts) {
@@ -259,6 +269,10 @@ export class Scenery {
         };
         const material = Array.isArray(part.material) ? part.material.map(adapt) : adapt(part.material);
         const mesh = new THREE.InstancedMesh(part.geometry, material, entries.length);
+        if (layer === 'rock' && this.programs && !this.rock) {
+          this.rock = mesh;
+          this.programs.queue('landscape-rock', mesh);
+        }
         mesh.castShadow = part.castsShadow && !small;
         mesh.receiveShadow = layer !== 'plant';
         entries.forEach((entry, index) => {
@@ -269,6 +283,7 @@ export class Scenery {
           mesh.setMatrixAt(index, transform.matrix);
         });
         this.addBatch(mesh);
+        yield;
       }
     }
     this.parts.clear();
@@ -301,8 +316,14 @@ export class Scenery {
   }
 
   dispose(): void {
+    // 预取中途离开时，尚未生成网格的实例数据也需要释放。
+    if (this.rock) this.programs?.cancel(this.rock);
+    this.rock = undefined;
+    this.parts.clear();
+    this.natureBatches.clear();
     for (const { mesh } of this.batches) mesh.dispose();
     this.relief?.geometry.dispose();
+    this.relief = undefined;
     this.batches.length = 0;
     this.group.removeFromParent();
     this.group.clear();

@@ -2,7 +2,7 @@ import { CLASS_NAMES, isMageSpell, SKILLS, SKILL_IDS, skillForClass } from '@mmo
 import type { CharacterClass, SkillId } from '@mmo/shared';
 import type { ActionAvailability } from './actionBar';
 import { actionIcons, skillDescription, skillLabel, unavailableSkill } from './actionBar';
-import { uiIcon, uiText } from './ui';
+import { uiIcon, uiText, updateText } from './ui';
 
 export type MouseSlot = 0 | 1;
 export type MouseAction = { kind: 'attack' } | { kind: 'skill'; id: SkillId };
@@ -162,10 +162,10 @@ export class MouseSkillBar {
       button.classList.toggle('cooling', left > 0);
       button.style.setProperty('--cooldown', duration ? `${Math.min(100, left / duration * 100)}%` : '0%');
       const countdown = left ? String(Math.ceil(left / 1000)) : '';
-      if (seconds.textContent !== countdown) seconds.textContent = countdown;
+      updateText(seconds, countdown);
       const title = `${slotNames[index]} · ${this.label(action)}${reason ? ` ${reason}` : ''}`;
       if (button.title !== title) { button.title = title; button.setAttribute('aria-label', title); }
-      button.setAttribute('aria-disabled', String(!!reason));
+      if (button.getAttribute('aria-disabled') !== String(!!reason)) button.setAttribute('aria-disabled', String(!!reason));
     });
   }
 

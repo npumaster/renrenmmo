@@ -22,6 +22,37 @@ describe.skipIf(!chromiumPath)('快捷栏与聊天布局', () => {
     return view;
   }
 
+  it('血量和仇恨只改变填充条的缩放，保留布局宽度、数字和读屏数值', async () => {
+    const { page, handle } = await open(false);
+    try {
+      const result = await handle.evaluate((hud: Hud) => {
+        hud.setHp(100, 100);
+        hud.showTarget('灰脊狼', 84, 84, { kind: 'monster', monsterKind: 'wolf' });
+        hud.setThreat({ level: 'critical', percent: 100, text: '仇恨 100%' });
+        hud.party.setState({ partyId: 1, selfCharacterId: 2, leaderId: 2, createdAt: 0, lootMode: 'random',
+          members: [{ characterId: 2, name: '星辰守护者', hp: 25, maxHp: 100, level: 30, online: true, leader: true, dead: false }] });
+        hud.party.show();
+        const fills = ['.unit-player .unit-health-fill', '.unit-target .unit-health-fill', '.target-threat-fill', '.party-health span']
+          .map(s => document.querySelector<HTMLElement>(s)!);
+        const widths = fills.map(el => el.offsetWidth);
+        hud.setHp(50, 100);
+        hud.setTargetHp(28, 84);
+        hud.setThreat({ level: 'rising', percent: 75, text: '仇恨 75%' });
+        return fills.map((el, i) => {
+          const style = getComputedStyle(el);
+          return [widths[i] > 0 && el.offsetWidth === widths[i], style.transitionProperty, style.transformOrigin.split(' ')[0],
+            el.style.transform, el.parentElement!.textContent, el.parentElement!.getAttribute('aria-valuenow')];
+        });
+      });
+      expect(result).toEqual([
+        [true, 'transform', '0px', 'scaleX(0.5)', '50 / 100', '50'],
+        [true, 'transform', '0px', 'scaleX(0.33)', '28 / 84', '28'],
+        [true, 'transform', '0px', 'scaleX(0.75)', '仇恨 75%', '75'],
+        [true, 'transform', '0px', 'scaleX(0.25)', '', null],
+      ]);
+    } finally { await page.close(); }
+  });
+
   it.each([[1366, 768, false], [720, 560, false], [390, 844, true], [844, 390, true], [320, 568, true], [480, 320, true]] as const)(
     '本人和目标栏按 HUD 的三分之二显示，保留头像点击区和首领提示间距，%i×%i', async (width, height, mobile) => {
       const { page, handle } = await fixture.open(width, height, mobile);

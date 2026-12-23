@@ -3,6 +3,7 @@ import { WorldLabel } from './worldLabels';
 import { CLIENT_QUEST_INTERACTION_RANGE, CLIENT_WAREHOUSE_RANGE, RELIC, mentorPosition, patrolSites, warehousePosition } from '@mmo/shared';
 import type { Faction, GameMap, Pathfinder, Point, RelicRequest, RelicStatus, ServerMsg, VillageMessage } from '@mmo/shared';
 import type { Hud } from './hud';
+import { updateDisabled, updateHidden, updateText } from './ui';
 import { QuestNavigation, NAVIGATION_PROBLEMS } from './questNavigation';
 import { VillagePanel } from './villagePanel';
 import type { InteractionView } from './interactionView';
@@ -192,7 +193,7 @@ export class RelicView {
     const { stock, guard, nextRefill } = this.state;
     const left = Math.max(0, Math.ceil((nextRefill - now) / 1000));
     const warning = stock < RELIC.stock && left <= RELIC.warningMs / 1000;
-    this.summary.textContent = '北二桥物资争夺' + (warning ? ' · 即将补给 ' + left + '秒' : '');
+    updateText(this.summary, '北二桥物资争夺' + (warning ? ' · 即将补给 ' + left + '秒' : ''));
     const c = this.channel;
     const held = this.carriedUntil > now;
     const text = c?.action ? ({ take: '正在开启物资箱', pickup: '正在拾取物资', deliver: '正在交付物资' }[c.action]) +
@@ -202,17 +203,21 @@ export class RelicView {
       held ? '携带封印物资 · 剩余 ' + Math.ceil((this.carriedUntil-now)/1000) + ' 秒。回村找导师交付。' :
       '库存 ' + stock + '/2 · ' + (guard ? '遗迹守卫在场' : '守卫已击败') + (stock < RELIC.stock ? ' · 补给倒计时 ' + left + ' 秒' : '') +
         (this.level < RELIC.minLevel ? ' · ' + RELIC.minLevel + ' 级可搬运，护送不限等级' : '');
-    if (this.description.textContent !== text) this.description.textContent = text;
-    this.progress.hidden = !c;
+    updateText(this.description, text);
+    updateHidden(this.progress, !c);
     if (c) { this.progress.max = c.action === 'take' ? RELIC.takeMs : RELIC.pickupMs; this.progress.value = this.progress.max - (c.until-now); }
-    this.take.textContent = this.near(this.site) ? '开启物资箱' : '前往北二桥';
+    updateText(this.take, this.near(this.site) ? '开启物资箱' : '前往北二桥');
     const interacting = this.awaitingChannel || !!c;
-    this.take.hidden = held; this.take.disabled = dead || this.level < RELIC.minLevel || interacting;
-    this.pickup.hidden = held || !this.nearbyCargo();
-    this.pickup.disabled = this.take.disabled;
-    this.deliver.textContent = this.faction && this.near(mentorPosition(this.map.size, this.faction)) ? '交付物资' : '回村交付';
-    this.deliver.hidden = this.drop.hidden = !held; this.deliver.disabled = this.drop.disabled = interacting;
-    this.cancel.hidden = !interacting && !this.target;
+    updateHidden(this.take, held);
+    updateDisabled(this.take, dead || this.level < RELIC.minLevel || interacting);
+    updateHidden(this.pickup, held || !this.nearbyCargo());
+    updateDisabled(this.pickup, this.take.disabled);
+    updateText(this.deliver, this.faction && this.near(mentorPosition(this.map.size, this.faction)) ? '交付物资' : '回村交付');
+    updateHidden(this.deliver, !held);
+    updateHidden(this.drop, !held);
+    updateDisabled(this.deliver, interacting);
+    updateDisabled(this.drop, interacting);
+    updateHidden(this.cancel, !interacting && !this.target);
   }
   dispose(): void {
     for (const crate of this.crates.values()) { crate.root.clear(); crate.root.removeFromParent(); }

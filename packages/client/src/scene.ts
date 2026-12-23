@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import type { SceneModels } from './entryModels';
 import { merchantPosition, warehousePosition, SAFE_ZONE_RADIUS, villagePositions, valleySky, VALLEY_NOON_MS } from '@mmo/shared';
 import type { GameMap, Point } from '@mmo/shared';
-import { isWebGPU, type GameRenderer } from './renderer';
+import { isWebGPU, ScenePrograms, type GameRenderer } from './renderer';
 import { GameScene } from './worldLabels';
 import { Footprints } from './footprints';
 import { CrowdShadows, PLAYER_SHADOW_LAYER } from './crowdShadows';
@@ -32,6 +32,7 @@ export class WorldScene {
   private readonly webgpu: boolean;
   private lastPhase = -Infinity;
   private readonly landscape: ReturnType<typeof createLandscape>;
+  private readonly creatureBounds = new THREE.Sphere(new THREE.Vector3(), 4);
   private readonly fog = new THREE.Fog(0, FOG_NEAR, FOG_FAR);
 
   constructor(map: GameMap, textures: LandscapeTextures, renderer: GameRenderer, nature: NatureAssets | null = null,
@@ -41,6 +42,7 @@ export class WorldScene {
     this.reflections = isWebGPU(renderer)
       ? new WorldReflections('webgpu', renderer.getMaxAnisotropy())
       : new WorldReflections(renderer.extensions, renderer.capabilities.getMaxAnisotropy());
+    if (!isWebGPU(renderer)) this.reflections.surfaces.programs = new ScenePrograms(renderer);
     const scene = this.scene;
     scene.background = this.light.horizon;
     scene.fog = this.fog;
@@ -63,7 +65,7 @@ export class WorldScene {
 
     this.landscape = createLandscape(map, textures, nature, prepared, this.reflections.surfaces, models);
     clipShadowFrustum(sun.shadow.getFrustum(), this.landscape.frustum, this.light.slope);
-    this.footprints = new Footprints(map, this.landscape.layers, this.landscape.reserved, textures.soles);
+    this.footprints = new Footprints(map, this.landscape.layers, this.landscape.reserved, textures.soles, !this.webgpu);
     scene.add(this.landscape.group, createSurroundings(map.size), this.footprints.mesh);
     for (const village of villagePositions(map.size)) {
       scene.add(createSafeZoneRing(village), createMerchantRug(merchantPosition(map.size, village.faction)));
@@ -82,8 +84,15 @@ export class WorldScene {
 
   get lamps() { return this.light.lamps; }
 
+  /** 上一帧镜头内及边缘的怪物都立即挂载，给移动和模型高度留出余量。 */
+  creatureInView(x: number, z: number): boolean {
+    this.creatureBounds.center.set(x, 1.5, z);
+    return this.landscape.frustum.intersectsSphere(this.creatureBounds);
+  }
+
   update(camera: THREE.Camera, seconds: number, local: Point, dt: number,
     sites?: ReadonlyMap<THREE.Object3D, THREE.Box3>): void {
+    this.reflections.surfaces.updateSceneryFilter();
     this.followSun(local.x, local.z);
     this.landscape.update(camera, seconds, local, dt, this.light, sites);
   }
@@ -98,7 +107,7 @@ export class WorldScene {
 
   setSurfaceDetail(high: boolean): void {
     this.high = high;
-    this.reflections.surfaces.setHigh(high);
+    this.reflections.surfaces.setHigh(high, true);
     this.landscape.setReducedDetail(this.reduced, high);
     this.footprints.setQuality(this.reduced, high);
   }

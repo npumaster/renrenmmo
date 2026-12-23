@@ -81,8 +81,21 @@ function fixture(creature = false, skeleton?: THREE.Object3D) {
   return { view, assets, bone, leg: shownLeg, current, advance };
 }
 
+it('头顶血条只缩放填充部分，保留整数百分比和上下限', () => {
+  const { view } = fixture(true);
+  const fill = Reflect.get(view, 'hpFill') as HTMLElement;
+  expect(fill.style.transform).toBe('scaleX(1)');
+  view.setMaxHp(3, 1);
+  expect(fill.style.transform).toBe('scaleX(0.33)');
+  view.setHp(4);
+  expect(fill.style.transform).toBe('scaleX(1)');
+  view.setMaxHp(0, 0);
+  expect(fill.style.transform).toBe('scaleX(0)');
+  expect(fill.style.width).toBeUndefined();
+});
+
 describe('怪物沿用原始走跑和弹跳', () => {
-  async function creature(kind: keyof typeof MONSTERS, level: number) {
+  async function creature(kind: keyof typeof MONSTERS, level: number, defer = false) {
     const look = creatureLook(kind, level);
     const bytes = readFileSync(new URL(`../public/models/monster_${look.model ?? kind}.glb`, import.meta.url));
     const { scene, animations } = await new GLTFLoader().register(parser => {
@@ -92,11 +105,33 @@ describe('怪物沿用原始走跑和弹跳', () => {
     const assets = new CharacterAssets();
     vi.spyOn(assets, 'cachedCreature').mockReturnValue({ scene, animations, height: 1 });
     const view = new EntityView({ id: 3, kind: 'monster', monsterKind: kind, level, name: '步态', hp: 1, maxHp: 1 },
-      false, assets, {});
+      false, assets, {}, undefined, false, defer);
     views.push(view);
     view.place(0, 0);
     return view;
   }
+
+  it('远处的怪物先同步位置和死亡，挂载一次后直接显示死亡末帧，离场丢弃待装模型', async () => {
+    const view = await creature('wolf', 3, true);
+    expect(view.creaturePending).toBe(true);
+    expect(view['mixer']).toBeNull();
+    view.place(17, 35);
+    view.setDead(true, true);
+    view.installPendingCreature();
+    const mixer = view['mixer'];
+    expect(mixer).toBeTruthy();
+    expect(view['death']?.time).toBe(view['death']!.getClip().duration);
+    expect(view.root.position.x).toBe(17);
+    expect(view.root.position.z).toBe(35);
+    expect(view.creaturePending).toBe(false);
+    view.installPendingCreature();
+    expect(view['mixer']).toBe(mixer);
+    const left = await creature('slime', 1, true);
+    left.dispose();
+    left.installPendingCreature();
+    expect(left.creaturePending).toBe(false);
+    expect(left['mixer']).toBeNull();
+  });
 
   it.each([
     ['wolf', 1, true], ['wolf', 3, true], ['bull', 10, true], ['bull', 12, true],

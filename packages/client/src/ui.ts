@@ -151,3 +151,25 @@ export function uiText(className: string, content: string): HTMLElement {
   element.textContent = content;
   return element;
 }
+
+/** 高频变化的纯文字保留原文本节点，避免反复移除和插入子节点触发 HUD 的 :has() 匹配。 */
+export function updateText(element: HTMLElement, text: string): void {
+  if (element.textContent === text) return;
+  const child = element.firstChild;
+  if (text && child && child.nodeType === Node.TEXT_NODE && !child.nextSibling) child.nodeValue = text;
+  else element.textContent = text;
+}
+
+/** 这些布尔属性即使重复写入相同值也会触发属性变更通知和样式检查。 */
+export function updateHidden(element: HTMLElement, hidden: boolean): void {
+  if (element.hidden !== hidden) element.hidden = hidden;
+}
+
+export function updateDisabled(button: HTMLButtonElement, disabled: boolean): void {
+  if (button.disabled !== disabled) button.disabled = disabled;
+}
+
+/** 保持进度条的布局宽度不变，浏览器可以在合成时完成两次快照之间的过渡。 */
+export function updateMeterFill(fill: HTMLElement, fraction: number): void {
+  fill.style.transform = `scaleX(${Math.min(1, Math.max(0, fraction))})`;
+}

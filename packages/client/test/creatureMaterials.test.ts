@@ -1,7 +1,8 @@
-import { MeshStandardMaterial, ShaderLib, Texture } from 'three';
+import { Camera, Group, MeshStandardMaterial, Scene, ShaderLib, Texture } from 'three';
 import { expect, it, vi } from 'vitest';
 import { CreatureMaterials, packedCreatureShader } from '../src/creatureMaterials';
 import { WorldReflections } from '../src/daylight';
+import { ScenePrograms } from '../src/renderer';
 
 function skin() {
   const source = new MeshStandardMaterial({ roughness: 1, metalness: 0,
@@ -9,6 +10,35 @@ function skin() {
   source.userData.creatureSkin = 1;
   return source;
 }
+
+it('远近景分帧预热，编译抛错也要恢复当前法线和距离切换阈值', () => {
+  const source = skin(), materials = new CreatureMaterials(), model = new Group();
+  const copy = materials.clone(source);
+  const seen: (Texture | null)[] = [];
+  const programs = new ScenePrograms({
+    domElement: new EventTarget(), info: { programs: [] }, getContext: vi.fn(),
+    compile() {
+      seen.push(copy.normalMap);
+      if (seen.length === 2) throw Error('模拟编译失败');
+      return new Set();
+    },
+  });
+  materials.queuePrograms(programs, 'wolf', model);
+  const scene = new Scene(), camera = new Camera();
+  for (let i = 0; i < 18; i++) programs.update(scene, camera);
+  expect(seen).toEqual([null]);
+  expect(copy.normalMap).toBe(source.normalMap);
+  materials.setScreenHeight(32);
+  programs.update(scene, camera);
+  programs.update(scene, camera);
+  expect(() => programs.update(scene, camera)).toThrow('模拟编译失败');
+  expect(seen[1]).toBe(source.normalMap);
+  materials.setScreenHeight(55);
+  expect(copy.normalMap).toBeNull();
+  materials.setScreenHeight(65);
+  expect(copy.normalMap).toBe(source.normalMap);
+  programs.clear();
+});
 
 it('保留皮肤粗糙度，同种动物共享纹理但受击变色互不影响', () => {
   const source = skin();

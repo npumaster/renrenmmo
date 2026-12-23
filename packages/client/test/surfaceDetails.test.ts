@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
 import { AVATAR_MODELS, BODY_TYPES, defaultAppearance } from '@mmo/shared';
 import { SurfaceDetails, usePackedOcclusion } from '../src/surfaceDetails';
+import { ScenePrograms } from '../src/renderer';
 
 const geometry = new THREE.PlaneGeometry();
 const texture = (name: string) => Object.assign(new THREE.Texture(), { name });
@@ -18,7 +19,54 @@ function knight() {
 }
 
 describe('角色与场景的精细材质', () => {
-  afterEach(() => vi.useRealTimers());
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('增强图先解码再整套启用，降档和迟到的请求都只释放一次位图', async () => {
+    const images = Array.from({ length: 6 }, () => ({ close: vi.fn() }));
+    const queue = [...images];
+    const decode = vi.fn(async () => queue.shift()!);
+    vi.stubGlobal('createImageBitmap', decode);
+    const source = { width: 1024, height: 1024 } as HTMLImageElement;
+    vi.spyOn(THREE.TextureLoader.prototype, 'loadAsync').mockImplementation(async () => new THREE.Texture(source));
+    const surfaces = new SurfaceDetails(8);
+    const material = knight(), original = material.map;
+    surfaces.outfit(material, geometry);
+    surfaces.setHigh(true);
+    expect(material.map).toBe(original);
+    await flush();
+    expect(decode).toHaveBeenCalledTimes(3);
+    expect(decode).toHaveBeenCalledWith(source, { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
+    expect(material.normalMap?.image).toBe(images[0]);
+    expect(material.roughnessMap?.image).toBe(images[1]);
+    expect(material.map?.image).toBe(images[2]);
+    const loaded = material.map;
+    surfaces.setHigh(false);
+    loaded?.dispose();
+    surfaces.setHigh(true);
+    surfaces.dispose();
+    await flush();
+    expect(material.map).toBe(original);
+    for (const bitmap of images) expect(bitmap.close).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([undefined, vi.fn().mockRejectedValue(new Error('不支持颜色选项'))])(
+    '位图接口不可用或失败时继续使用原图片', async decode => {
+      vi.stubGlobal('createImageBitmap', decode);
+      const source = { width: 1024, height: 1024 } as HTMLImageElement;
+      vi.spyOn(THREE.TextureLoader.prototype, 'loadAsync').mockImplementation(async () => new THREE.Texture(source));
+      const surfaces = new SurfaceDetails(8);
+      const material = knight();
+      surfaces.outfit(material, geometry);
+      surfaces.setHigh(true);
+      await flush();
+      expect(material.map).toMatchObject({ image: source, flipY: false, colorSpace: THREE.SRGBColorSpace });
+      expect(material.normalMap).toMatchObject({ image: source, flipY: false, colorSpace: THREE.NoColorSpace });
+      surfaces.dispose();
+    });
 
   it('四套服装和六种体型的增强图可独立发布，尺寸、摘要和总预算符合清单', () => {
     const root = new URL('../public/models/surfaces-v1/', import.meta.url);
@@ -68,6 +116,53 @@ describe('角色与场景的精细材质', () => {
     surfaces.setHigh(false);
     expect(map.anisotropy).toBe(2);
     surfaces.dispose();
+  });
+
+  it('WebGL 村屋内外共用 RGBA 程序，已有颜色原样保留，其他资源和后端不补色', () => {
+    const surfaces = new SurfaceDetails();
+    const wall = new THREE.Mesh(geometry.clone(), knight());
+    surfaces.prepareScenery(wall, 'village');
+    expect(wall.geometry.hasAttribute('color')).toBe(false);
+    surfaces.programs = new ScenePrograms({ domElement: new EventTarget(), compile: vi.fn(), getContext: vi.fn(), info: { programs: [] } });
+    const props = new THREE.Mesh(geometry.clone(), knight());
+    const glass = new THREE.Mesh(geometry.clone(), new THREE.MeshStandardMaterial({ transparent: true }));
+    const furniture = new THREE.Mesh(geometry.clone(), knight());
+    const original = new THREE.BufferAttribute(new Uint8Array(16).fill(92), 4, true);
+    furniture.geometry.setAttribute('color', original);
+    furniture.material.vertexColors = true;
+    surfaces.prepareScenery(props);
+    surfaces.prepareScenery(new THREE.Group().add(wall, glass, furniture), 'village');
+    const color = wall.geometry.getAttribute('color');
+    expect(color).toMatchObject({ count: 4, itemSize: 4, normalized: true });
+    expect(Array.from(color.array)).toEqual(Array(16).fill(255));
+    expect(wall.material.vertexColors).toBe(true);
+    expect(furniture.geometry.getAttribute('color')).toBe(original);
+    expect(glass.geometry.hasAttribute('color')).toBe(false);
+    expect(props.geometry.hasAttribute('color')).toBe(false);
+    surfaces.dispose();
+  });
+
+  it('地图切档分帧调整场景贴图，连续切换只应用最新档位，销毁取消剩余更新', () => {
+    const surfaces = new SurfaceDetails(16);
+    const material = knight();
+    const root = new THREE.Mesh(geometry, material);
+    const samples = () => [material.map, material.normalMap, material.roughnessMap].map(t => t!.anisotropy);
+    surfaces.prepareScenery(root);
+    surfaces.prepareScenery(root);
+    surfaces.setHigh(true, true);
+    expect(samples()).toEqual([2, 2, 2]);
+    surfaces.updateSceneryFilter();
+    expect(samples()).toEqual([8, 2, 2]);
+    surfaces.setHigh(false, true);
+    surfaces.updateSceneryFilter();
+    expect(samples()).toEqual([2, 2, 2]);
+    surfaces.setHigh(true, true);
+    for (let i = 0; i < 4; i++) surfaces.updateSceneryFilter();
+    expect(samples()).toEqual([8, 8, 8]);
+    surfaces.setHigh(false, true);
+    surfaces.dispose();
+    surfaces.updateSceneryFilter();
+    expect(samples()).toEqual([8, 8, 8]);
   });
 
   it('多件装备共用整套贴图，卸下一件不影响其他角色，降档还原 GLB 并释放纹理', async () => {

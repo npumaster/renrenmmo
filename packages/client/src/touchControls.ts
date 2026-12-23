@@ -1,6 +1,6 @@
 import { MANUAL_ATTACK_KEEPALIVE_MS, SKILLS } from '@mmo/shared';
 import { actionIcons, unavailableSkill, type ActionAvailability } from './actionBar';
-import { uiIcon, uiText } from './ui';
+import { uiIcon, uiText, updateText } from './ui';
 
 function control(name: string, label: string, icon?: Parameters<typeof uiIcon>[0]): HTMLButtonElement {
   const button = document.createElement('button');
@@ -132,7 +132,7 @@ export class TouchControls {
       const reason = unavailableSkill(id, state.classId ?? 'adventurer', state, now);
       const left = Math.max(0, (state.cooldowns[id] ?? 0) - now);
       const text = left ? String(Math.ceil(left / 1000)) : '';
-      if (seconds.textContent !== text) seconds.textContent = text;
+      updateText(seconds, text);
       if (button.disabled !== !!reason) button.disabled = !!reason;
       if (button.title !== reason) button.title = reason;
       button.classList.toggle('cooling', left > 0);

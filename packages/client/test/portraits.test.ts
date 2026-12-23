@@ -3,10 +3,37 @@ import { Box3, Vector3 } from 'three';
 import { defaultAppearance, MONSTER_KINDS, skinToneFor } from '@mmo/shared';
 import { PortraitQueue, portraitKey, monsterPortraitRequest } from '../src/portraitQueue';
 import type { PlayerPortraitRequest, PortraitRequest } from '../src/portraitQueue';
-import { portraitFrame } from '../src/portraits';
+import { portraitFrame, portraitUrl } from '../src/portraits';
 
 const request = (name = '甲'): PlayerPortraitRequest => ({ kind: 'player', name, appearance: defaultAppearance('male') });
 const settle = async () => { await Promise.resolve(); await Promise.resolve(); };
+
+it('头像异步编码 PNG，保持数据 URL 缓存格式并报告编码和读取失败', async () => {
+  const encoded = 'data:image/png;base64,AQ==';
+  const bytes = new Blob([Uint8Array.of(1)], { type: 'image/png' });
+  const canvas = {
+    toBlob: vi.fn((done: BlobCallback) => done(bytes)),
+    toDataURL: vi.fn(),
+  };
+  const read = () => portraitUrl(canvas as unknown as HTMLCanvasElement);
+  class Reader {
+    result = encoded;
+    onloadend?: () => void;
+    readAsDataURL(blob: Blob) { expect(blob).toBe(bytes); this.onloadend?.(); }
+  }
+  vi.stubGlobal('FileReader', Reader);
+  try {
+    await expect(read()).resolves.toBe(encoded);
+    expect(canvas.toBlob).toHaveBeenCalledWith(expect.any(Function), 'image/png');
+    expect(canvas.toDataURL).not.toHaveBeenCalled();
+    canvas.toBlob.mockImplementationOnce(done => done(null));
+    await expect(read()).rejects.toThrow('头像编码失败');
+    vi.spyOn(Reader.prototype, 'readAsDataURL').mockImplementationOnce(() => { throw new Error('读失败'); });
+    await expect(read()).rejects.toThrow('读失败');
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
 
 it('只排一个读回，切换目标和取消后的旧结果不覆盖新头像', async () => {
   let finish!: (image: string) => void;

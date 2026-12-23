@@ -9,6 +9,18 @@ import { loadMonsterPortrait } from './monsterPortraits';
 
 const SIZE = 192;
 
+/** 保留头像缓存使用的数据 URL，PNG 编码和读取都不阻塞下一帧。 */
+export async function portraitUrl(canvas: HTMLCanvasElement): Promise<string> {
+  const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'));
+  if (!blob) throw new Error('头像编码失败');
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => typeof reader.result === 'string'
+      ? resolve(reader.result) : reject(reader.error ?? new Error('头像读取失败'));
+    reader.readAsDataURL(blob);
+  });
+}
+
 function rememberTarget(renderer: GameRenderer) {
   const face = renderer.getActiveCubeFace(), level = renderer.getActiveMipmapLevel();
   if (isWebGPU(renderer)) {
@@ -104,14 +116,15 @@ export class CharacterPortraits {
       if (this.disposed) throw new Error('头像已关闭');
       const canvas = document.createElement('canvas');
       canvas.width = canvas.height = SIZE;
-      const context = canvas.getContext('2d');
+      // 像素已在内存中，避免为了导出 PNG 再上传到显卡并同步读回。
+      const context = canvas.getContext('2d', { willReadFrequently: true });
       if (!context) throw new Error('头像画布暂不可用');
       const image = context.createImageData(SIZE, SIZE);
       // WebGPU 与 Canvas 都从左上角开始，只有 WebGL 需要上下翻转。
       if (isWebGPU(renderer)) image.data.set(pixels);
       else for (let y = 0; y < SIZE; y++) image.data.set(pixels.subarray(y * SIZE * 4, (y + 1) * SIZE * 4), (SIZE - y - 1) * SIZE * 4);
       context.putImageData(image, 0, 0);
-      return canvas.toDataURL('image/png');
+      return portraitUrl(canvas);
     } finally {
       // EntityView 统一释放实例骨骼纹理，模型缓存中的几何体和贴图继续共用。
       view.dispose();

@@ -9,7 +9,7 @@ import type { Bridge, Discovery, GameMap, Obstacle, Point, Village } from '@mmo/
 import { FACTION_CRESTS } from './ui';
 import { inView, Scenery, SceneryResources } from './scenery';
 import { LandscapeChunks, OUTER_CHUNK_SIZE as chunkSize } from './landscapeChunks';
-import { addGroundCover, reservedGround } from './groundCover';
+import { addGroundCover, groundCoverRows, reservedGround } from './groundCover';
 import { veinBed } from './isleOre';
 import { riverDetails, type RiverDetail } from './isleSurface';
 import { createTerrain } from './terrain';
@@ -52,7 +52,7 @@ function pick<T>(palette: readonly T[], random: () => number): T {
 export function createLandscape(map: GameMap, textures: LandscapeTextures, nature: NatureAssets | null = null,
   prepared?: TerrainLayerData, surfaces?: SurfaceDetails, models?: SceneModels) {
   const group = new THREE.Group();
-  const scenery = new Scenery(nature);
+  const scenery = new Scenery(nature, surfaces?.programs);
   const buildings = new VillageBuildings(map.obstacles, surfaces, models);
   group.add(buildings.group);
   // 标准地图的两处新手区也走分块，只有独立小图整张常驻。
@@ -128,10 +128,10 @@ export function createLandscape(map: GameMap, textures: LandscapeTextures, natur
   const expansion = map.expansion;
   const harvestable = new Set(map.sites?.objects.filter(o=>o.kind==='timber')
     .map(o=>Math.floor(o.z)*map.size+Math.floor(o.x)));
-  const outer = expansion && new LandscapeChunks(map.size, (cx, cz) => {
+  const outer = expansion && new LandscapeChunks(map.size, () => new Scenery(nature, surfaces?.programs), expansion.elevation, function* (chunk, cx, cz) {
     const key = chunkKey(cx, cz);
-    const chunk = new Scenery(nature);
     const rand = mulberry32(map.seed ^ Math.imul(cx + 1, 0x17a445) ^ Math.imul(cz + 1, 0x9e3779b9));
+    let count = 0;
     for (const obstacle of outerObstacles.get(key) ?? []) {
       if (obstacle.kind === 'tree') {
         const i=obstacle.z*map.size+obstacle.x;
@@ -141,23 +141,26 @@ export function createLandscape(map: GameMap, textures: LandscapeTextures, natur
       else if (obstacle.kind === 'wall') addWall(chunk, obstacle, rand);
       else if (obstacle.kind === 'fence') addFence(chunk, obstacle);
       else if (obstacle.kind === 'stall' && !map.sites) addStall(chunk, obstacle, rand);
+      if (++count % 32 === 0) yield;
     }
     const x = cx * chunkSize, z = cz * chunkSize;
     const bounds = { x, z, w: Math.min(chunkSize, map.size - x), d: Math.min(chunkSize, map.size - z) };
     for (const site of expansion.discoveries) {
       if (Math.floor(site.x / chunkSize) === cx && Math.floor(site.z / chunkSize) === cz) addDiscovery(chunk, site);
     }
+    yield;
     const relief = mountainGeometry(map, bounds.x, bounds.z, chunkSize);
     if (relief) chunk.addRelief(relief, resources);
+    yield;
     for (const { layer, name, position, size, yaw } of chunkDetails.get(key) ?? [])
       chunk.addNature(layer, name, position, size, yaw);
     addShoreDetails(chunk, map, rand, bounds);
     addPlants(chunk, map, rand, bounds);
-    if (nature) addGroundCover(chunk, map, reserved, surface.cover, bounds);
-    chunk.build(resources);
+    yield;
+    if (nature) yield* groundCoverRows(chunk, map, reserved, surface.cover, bounds);
+    yield* chunk.buildBatches(resources);
     group.add(chunk.group);
-    return chunk;
-  }, expansion.elevation);
+  });
 
   return {
     group, reserved, layers: surface.layers, frustum,

@@ -132,7 +132,7 @@ export class Footprints {
   private local = true;
 
   constructor(private readonly map: GameMap, private readonly layers: Uint8Array,
-    private readonly reserved: ReadonlySet<number>, private readonly atlas?: THREE.Texture) {
+    private readonly reserved: ReadonlySet<number>, private readonly atlas?: THREE.Texture, private warmWebGL = false) {
     const geometry = new THREE.PlaneGeometry(sole.width, sole.length).rotateX(-Math.PI/2);
     geometry.setAttribute('stamp', this.stamp.setUsage(THREE.DynamicDrawUsage));
     const material = new THREE.ShaderMaterial({
@@ -237,7 +237,10 @@ export class Footprints {
       }
       count++;
     }
-    this.mesh.visible = count > 0;
+    // WebGL 首次提交材质时也会查询程序和上传鞋底贴图。进场时先用零实例准备一次，
+    // Three.js 在实例数为零时不发绘制命令。之后仍只在有足印时参与渲染。
+    this.mesh.visible = count > 0 || this.warmWebGL;
+    this.warmWebGL = false;
     this.mesh.count = count;
     this.painted.length = count;
     updateInstances(this.stamp, firstStamp, endStamp);

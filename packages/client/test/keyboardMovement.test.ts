@@ -118,13 +118,36 @@ describe('屏幕方向键盘移动', () => {
     expect(plan!.path).toHaveLength(2);
   });
 
+  it.each([[7.088, 8.415], [7.038, 8.365]])('墙角 (%s, %s) 改向，允许从两侧绕行，所有落点都可直达且不折返', (x, z) => {
+    const map = emptyMap(16);
+    map.blocked[7 * map.size + 6] = 1;
+    for (let z = 6; z <= 8; z++) map.blocked[z * map.size + 4] = 1;
+    const finder = new Pathfinder(map), from = { x, z };
+    const direction = { x: -Math.SQRT1_2, z: -Math.SQRT1_2 };
+    const find = (x: number, z: number, start = from) => finder.findPath(start.x, start.z, x, z);
+    const direct = finder.lineOfSight.bind(finder);
+    const plan = directionalMovePlan(from, direction, find, direct)!;
+    expect(plan.fallback).toBe(false);
+    expect(plan.path[0]).toEqual(from);
+    expect(plan.path.at(-1)).toEqual(plan.goal);
+    expect(Math.hypot(plan.path[1].x - x, plan.path[1].z - z)).toBeCloseTo(.6);
+    let length = 0;
+    for (let i = 1; i < plan.path.length; i++) {
+      const a = plan.path[i - 1], b = plan.path[i];
+      expect(direct(a.x, a.z, b.x, b.z)).toBe(true);
+      expect((b.x - a.x) * direction.x + (b.z - a.z) * direction.z).toBeGreaterThanOrEqual(-1e-6);
+      length += Math.hypot(b.x - a.x, b.z - a.z);
+    }
+    expect(length).toBeLessThanOrEqual(8);
+  });
+
   it('最后一段太贴墙时试用同格中心，仍然无法直达就换另一条路线', () => {
     const from = { x: 1.85, z: 1.25 }, bend = { x: 4.5, z: 1.5 };
     const find = (x: number, z: number) => [from, bend, { x, z }];
-    const centered = directionalMovePlan(from, { x: 1, z: 0 }, find, (_x, _z, x) => x === 5.5);
+    const centered = directionalMovePlan(from, { x: 1, z: 0 }, find, (_x, _z, x) => x === bend.x || x === 5.5);
     expect(centered?.goal).toEqual({ x: 5.5, z: 1.5 });
     expect(centered?.path.at(-1)).toEqual(centered?.goal);
-    const alternate = directionalMovePlan(from, { x: 1, z: 0 }, find, (_x, _z, _tx, z) => z > 2);
+    const alternate = directionalMovePlan(from, { x: 1, z: 0 }, find, (_x, _z, x, z) => x === bend.x || z > 2);
     expect(alternate?.goal).toEqual({ x: 5.85, z: 2.25 });
   });
 

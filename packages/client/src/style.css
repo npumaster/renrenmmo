@@ -104,6 +104,12 @@ input, select { font-weight: 400; }
   pointer-events: none;
 }
 
+/* 镜头移动时只平移已绘制的名牌，避免重新绘制其下方的整个游戏画面。
+   离屏名牌由 LabelRenderer 设为 display: none，不保留合成层。 */
+.label-layer > * {
+  will-change: transform;
+}
+
 .render-profile {
   position: fixed;
   top: max(6px, env(safe-area-inset-top));
@@ -196,10 +202,15 @@ input, select { font-weight: 400; }
   overflow: hidden;
 }
 
+.hp-fill, .unit-health-fill, .target-threat-fill, .party-health span {
+  transform-origin: left center;
+  will-change: transform;
+}
+
 .hp-fill {
   height: 100%;
   background: linear-gradient(#a5e873, #4a8a3e);
-  transition: width 0.12s linear;
+  transition: transform 0.12s linear;
 }
 
 .name-label.monster .hp-fill { background: linear-gradient(#f67c61, #952c27); }
@@ -300,7 +311,8 @@ input, select { font-weight: 400; }
   border: 7px solid transparent;
   border-image: var(--frame) 24 / 8px stretch;
   background: var(--metal);
-  filter: drop-shadow(0 4px 5px #070c08b5);
+  box-shadow: 0 4px 10px #070c08b5;
+  will-change: transform;
 }
 
 .unit-target {
@@ -461,7 +473,7 @@ input, select { font-weight: 400; }
   height: 100%;
   border-radius: 1px;
   background: linear-gradient(90deg, #254c3a, #42764b 75%, #94b765);
-  transition: width 0.2s linear;
+  transition: transform 0.2s linear;
 }
 .target-threat[data-level="rising"] .target-threat-fill { background: linear-gradient(90deg, #816321, #c69932 75%, #ffe793); }
 .target-threat[data-level="high"] .target-threat-fill { background: linear-gradient(90deg, #8a4b1f, #d98a3a 75%, #f6c36b); }
@@ -492,6 +504,11 @@ input, select { font-weight: 400; }
   overflow: hidden;
 }
 
+/* 只重绘变化的进度条和冷却遮罩，避免每次变化都重新绘制整栏、图标和阴影。 */
+.unit-health, .unit-xp, .mage-mana, .mage-cast, .hud-dock .cooling::before, .touch-actions .cooling::before {
+  will-change: transform;
+}
+
 .unit-health-fill {
   display: block;
   height: 100%;
@@ -500,7 +517,7 @@ input, select { font-weight: 400; }
     linear-gradient(180deg, #ffffff50, transparent 43%, #02060114 51%, #02060141),
     linear-gradient(90deg, var(--health-deep, #315f31), var(--health-mid, #4b8b43) 75%, var(--health-light, #8ac964));
   box-shadow: inset -1px 0 #ffffff57;
-  transition: width 0.14s linear;
+  transition: transform 0.14s linear;
 }
 
 .unit-player.critical {
@@ -801,7 +818,8 @@ input, select { font-weight: 400; }
   border: var(--dock-border) solid transparent;
   border-image: var(--frame) 24 / calc(var(--dock-border) + 1px) stretch;
   background: var(--metal);
-  filter: drop-shadow(0 4px 5px #090c08d9);
+  box-shadow: 0 4px 10px #090c08d9;
+  will-change: transform;
 }
 
 .hud-dock::before, .hud-dock::after {
@@ -1773,7 +1791,7 @@ button.bag-cell { cursor: pointer; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .hud-button, .hp-fill, .unit-health-fill { transition: none; }
+  .hud-button, .hp-fill, .unit-health-fill, .target-threat-fill, .party-panel .party-health span { transition: none; }
 }
 
 /* 人物装备窗口：带包边的绿呢陈列台、铜制装备座和独立滚动的行囊。 */
@@ -3909,7 +3927,7 @@ button.chat-name { text-decoration: underline; text-decoration-color: #fae2b878;
 .party-member .party-member-meta { grid-column: 1; }
 .party-member-badge { color: #dbbe7e; }
 .party-health { grid-column: 1 / -1; height: 3px; overflow: hidden; background: #080d0a; }
-.party-health span { display: block; height: 100%; background: linear-gradient(90deg, #58753f, #a4b76d); transition: width .18s ease; }
+.party-health span { display: block; height: 100%; background: linear-gradient(90deg, #58753f, #a4b76d); transition: transform .18s ease; }
 .party-member.offline .party-health span { background: #77766c; }
 .party-member.dead .party-member-badge { color: #e9a38b; }
 .party-member-menu { grid-column: 2; grid-row: 1 / span 2; }
@@ -4852,7 +4870,7 @@ button.chat-name { text-decoration: underline; text-decoration-color: #fae2b878;
   .hud-bottom .hud-dock {
     display: flex; flex-direction: row; justify-content: center; align-items: end;
     margin: 0 var(--right-lane) 0 var(--left-lane); padding: 52px 0 0 var(--chat-space); gap: var(--slot-gap);
-    width: var(--middle); border: 0; background: none; filter: none;
+    width: var(--middle); border: 0; background: none; box-shadow: none;
   }
   .hud-bottom .hud-dock button { touch-action: none; -webkit-touch-callout: none; }
   .action-slots { width: calc(5 * var(--slot) + 4 * var(--slot-gap)); gap: var(--slot-gap); }

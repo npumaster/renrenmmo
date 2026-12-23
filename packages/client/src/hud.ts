@@ -38,7 +38,7 @@ import { ShopPanel } from './shop';
 import { SetStatusPanel } from './setStatus';
 import type { SetStateView } from './setStatus';
 import type { SetFxKind } from '@mmo/shared';
-import { factionCrest, itemIcon, uiIcon, uiText } from './ui';
+import { factionCrest, itemIcon, uiIcon, uiText, updateDisabled, updateHidden, updateMeterFill, updateText } from './ui';
 
 export interface HudData {
   rtt: number;
@@ -101,8 +101,8 @@ class UnitFrame {
     this.hp = hp;
     this.maxHp = maxHp;
     const ratio = maxHp > 0 ? Math.min(1, Math.max(0, hp / maxHp)) : 0;
-    this.fill.style.width = `${Math.round(ratio * 100)}%`;
-    this.value.textContent = `${hp} / ${maxHp}`;
+    updateMeterFill(this.fill, Math.round(ratio * 100) / 100);
+    updateText(this.value, `${hp} / ${maxHp}`);
     this.bar.setAttribute('aria-valuenow', String(Math.min(maxHp, Math.max(0, hp))));
     this.bar.setAttribute('aria-valuemax', String(maxHp));
     this.element.classList.toggle('critical', ratio <= 0.25);
@@ -135,11 +135,15 @@ export class Hud {
   private readonly castText = uiText('mage-cast-text', '');
   onCancelCast: (() => void) | null = null;
   setMana(mana: number, max: number): void {
-    this.mana = mana; this.maxMana = max; this.manaBar.hidden = max <= 0;
+    this.mana = mana; this.maxMana = max;
+    updateHidden(this.manaBar, max <= 0);
     this.manaFill.style.width = `${max ? mana / max * 100 : 0}%`;
     this.manaFill.style.backgroundColor = this.classId === 'archer' ? '#57b688' : '';
-    this.manaText.textContent = `${this.classId === 'archer' ? '专注' : '法力'} ${Number(mana.toFixed(2))} / ${max}`;
-    this.manaBar.setAttribute('aria-label', this.manaText.textContent);
+    const text = `${this.classId === 'archer' ? '专注' : '法力'} ${Number(mana.toFixed(2))} / ${max}`;
+    if (this.manaText.textContent !== text) {
+      updateText(this.manaText, text);
+      this.manaBar.setAttribute('aria-label', text);
+    }
     this.updateCooldown(performance.now());
   }
   setCast(cast: MageCast | null): void { this.mageCast = cast; this.castBar.hidden = !cast; }
@@ -147,7 +151,7 @@ export class Hud {
     const cast = this.mageCast; if (!cast) return;
     const left = Math.max(0, cast.until - now);
     this.castFill.style.width = `${Math.min(100, Math.max(0, (now - cast.start) / (cast.until - cast.start) * 100))}%`;
-    this.castText.textContent = `${cast.skill === 'starfall' ? '星辰陨落' : '奥术爆破'} · ${(left / 1000).toFixed(1)}秒`;
+    updateText(this.castText, `${cast.skill === 'starfall' ? '星辰陨落' : '奥术爆破'} · ${(left / 1000).toFixed(1)}秒`);
   }
   readonly duel: DuelPanel;
   onDuel: ((msg: DuelRequest) => boolean) | null = null;
@@ -634,7 +638,7 @@ export class Hud {
     const needed = xpForNextLevel(level);
     const current = Math.max(0, xp - base);
     this.xpFill.style.width = `${needed ? Math.min(100, Math.round(current / needed * 100)) : 100}%`;
-    this.xpText.textContent = needed ? `Lv.${level} · ${current}/${needed}` : `Lv.${level} · 满级`;
+    updateText(this.xpText, needed ? `Lv.${level} · ${current}/${needed}` : `Lv.${level} · 满级`);
     this.updateCooldown(performance.now());
   }
 
@@ -670,16 +674,17 @@ export class Hud {
 
   /** 目标怪物正在打谁；null 表示它没有目标或者当前看的不是怪物。 */
   setTargetAttacker(text: string | null): void {
-    this.targetAttacker.textContent = text ?? '';
-    this.targetAttacker.hidden = text === null;
+    updateText(this.targetAttacker, text ?? '');
+    updateHidden(this.targetAttacker, text === null);
   }
 
   setThreat(meter: ThreatMeter | null): void {
-    this.threatBar.hidden = !meter;
+    updateHidden(this.threatBar, !meter);
     if (!meter) return;
-    this.threatBar.dataset.level = meter.level;
-    this.threatFill.style.width = meter.percent + '%';
-    this.threatValue.textContent = meter.text;
+    if (this.threatBar.dataset.level !== meter.level) this.threatBar.dataset.level = meter.level;
+    if (this.threatValue.textContent === meter.text && this.threatBar.getAttribute('aria-valuenow') === String(meter.percent)) return;
+    updateMeterFill(this.threatFill, meter.percent / 100);
+    updateText(this.threatValue, meter.text);
     this.threatBar.setAttribute('aria-valuenow', String(meter.percent));
     this.threatBar.setAttribute('aria-valuetext', meter.text);
   }
@@ -917,12 +922,13 @@ export class Hud {
     const reloading = state.reloadUntil !== null;
     const left = reloading ? Math.max(0, state.reloadUntil! - now) : 0;
     const text = `${state.rounds} / ${magazineSize} · 备用 ∞`;
-    if (this.ammo.textContent !== text) this.ammo.textContent = text;
     const hint = this.currentHp <= 0 ? '倒地后需要重新装填'
       : reloading ? `换弹中 ${(left / 1000).toFixed(1)} 秒` : state.rounds === 0 ? '等待自动换弹' : `移动可射击与换弹 · 跑射伤害 -${this.level >= 25 ? 10 : 20}%`;
-    if (this.reloadHint.textContent !== hint) this.reloadHint.textContent = hint;
     this.reloadFill.style.width = reloading ? `${Math.round((1 - left / reloadMs) * 100)}%` : '0%';
-    this.reloadButton.disabled = this.currentHp <= 0 || reloading || state.rounds >= magazineSize;
+    updateDisabled(this.reloadButton, this.currentHp <= 0 || reloading || state.rounds >= magazineSize);
+    if (this.ammo.textContent === text && this.reloadHint.textContent === hint) return;
+    updateText(this.ammo, text);
+    updateText(this.reloadHint, hint);
     this.reloadButton.setAttribute('aria-label', `手枪换弹，${text}，${hint}`);
   }
 
@@ -956,8 +962,8 @@ export class Hud {
     if (this.bannerTimer !== null) clearTimeout(this.bannerTimer);
     this.bannerTimer = null;
     const next = text ?? '';
-    if (next !== this.bannerText.textContent) this.bannerText.textContent = next;
-    this.banner.hidden = !next;
+    updateText(this.bannerText, next);
+    updateHidden(this.banner, !next);
     this.bannerIcon.style.display = kind === 'death' ? '' : 'none';
     if (next && kind === 'notice') {
       this.bannerTimer = setTimeout(() => this.setBanner(null), BANNER_NOTICE_MS);
@@ -1002,7 +1008,7 @@ export class Hud {
       String(data.corrections),
       String(fps),
     ];
-    for (const [index, value] of values.entries()) this.statusValues[index].textContent = value;
+    for (const [index, value] of values.entries()) updateText(this.statusValues[index], value);
   }
 }
 

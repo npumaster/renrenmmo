@@ -10,6 +10,25 @@ const TERRAIN_SCALE = 1;
 const UPDATE_MS = 100;
 const DESCRIPTION = '查看世界地图。小地图中的青色圆环是安全区，金色方块是商人，青绿色标记是仓库，亮色三角是任务目标';
 
+// 在页面画布上设置字体或绘字会让浏览器同步处理本帧的标签和 HUD 样式。
+// 桥名固定，换图和字库就绪时各绘制一次，走动时只移动位图。
+const BRIDGE_BASELINE = 24;
+function bridgeLabel(name: string): HTMLCanvasElement | null {
+  const canvas = document.createElement('canvas');
+  canvas.width = name.length * 20 + 12;
+  canvas.height = 36;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  ctx.font = mapFont('hud', 20);
+  ctx.textAlign = 'center';
+  ctx.lineWidth = 4;
+  ctx.strokeStyle = '#362717';
+  ctx.strokeText(name, canvas.width / 2, BRIDGE_BASELINE);
+  ctx.fillStyle = '#ffedb7';
+  ctx.fillText(name, canvas.width / 2, BRIDGE_BASELINE);
+  return canvas;
+}
+
 export interface QuestMarker extends Point {
   home?: boolean;
 }
@@ -29,6 +48,7 @@ export class Minimap {
   private readonly ctx = this.canvas.getContext('2d');
   private terrain: HTMLCanvasElement | ImageBitmap | null = null;
   private bridges: (Point & { name: string })[] = [];
+  private readonly bridgeLabels = new Map<string, HTMLCanvasElement | null>();
   private merchants: Point[] = [];
   private warehouses: Point[] = [];
   private questMarkers: readonly QuestMarker[] = [];
@@ -55,9 +75,19 @@ export class Minimap {
   setMap(map: GameMap, atlas?: HTMLCanvasElement | ImageBitmap | null): void {
     this.carriers = [];
     this.terrain = atlas ?? terrainImage(map);
-    loadMapFont('hud', () => { this.lastX = -Infinity; });
     this.bridges = map.bridges.flatMap(b => b.name ? [{ ...bridgeCenter(b), name: b.span?.endsWith('Side') ? '侧桥' : b.name }] : []);
     if (map.expansion?.riverSpans) this.bridges.push(IRON_ISLE);
+    const bridges = this.bridges;
+    const paintLabels = () => {
+      if (this.bridges !== bridges) return;
+      this.bridgeLabels.clear();
+      for (const { name } of bridges) {
+        if (!this.bridgeLabels.has(name)) this.bridgeLabels.set(name, bridgeLabel(name));
+      }
+      this.lastX = -Infinity;
+    };
+    paintLabels();
+    loadMapFont('hud', paintLabels);
     this.merchants = villagePositions(map.size).map(({ faction }) => merchantPosition(map.size, faction));
     this.warehouses = villagePositions(map.size).map(({ faction }) => warehousePosition(map.size, faction));
     this.lastPaint = this.lastX = this.lastZ = this.lastYaw = -Infinity;
@@ -104,9 +134,8 @@ export class Minimap {
       const marker = minimapMarker(x, z, bridge);
       if (!marker || Math.hypot(marker.x, marker.z) > .76) continue;
       const px = half + marker.x * half, pz = half + marker.z * half - 19;
-      ctx.save(); ctx.font = mapFont('hud', 20); ctx.textAlign = 'center';
-      ctx.lineWidth = 4; ctx.strokeStyle = '#362717'; ctx.strokeText(bridge.name, px, pz);
-      ctx.fillStyle = '#ffedb7'; ctx.fillText(bridge.name, px, pz); ctx.restore();
+      const label = this.bridgeLabels.get(bridge.name);
+      if (label) ctx.drawImage(label, Math.round(px - label.width / 2), Math.round(pz - BRIDGE_BASELINE));
     }
     for (const merchant of this.merchants) {
       const marker = minimapMarker(x, z, merchant);

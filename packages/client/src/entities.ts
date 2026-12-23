@@ -34,7 +34,7 @@ import { CrowdAnimation, distantPlayer } from './crowd';
 import { PlayerLod } from './playerLod';
 import { setSimpleShadow, type CrowdShadows } from './crowdShadows';
 import { disposeSkeletons, equipmentBindings, equipmentSkin } from './skinnedEquipment';
-import { factionCrest } from './ui';
+import { factionCrest, updateMeterFill } from './ui';
 import { WeaponTrail } from './meleeEffects';
 import { handScale, motionStyle, quiverTransform, STAFF_BOLT_MS, WeaponMotions } from './weaponMotions';
 import type { MotionStyle } from './weaponMotions';
@@ -474,6 +474,7 @@ export class EntityView {
   private shadowDirty = false;
   private readonly animationClock: CrowdAnimation;
   private pendingOutfit: Outfit | null = null;
+  private pendingCreature: CharacterModel | null = null;
   /** 这个角色自己的材质，以及各自平时的自发光颜色（受击闪烁之后要恢复）。 */
   private readonly ownedMaterials: { material: THREE.MeshStandardMaterial; color: THREE.Color; emissive: THREE.Color }[] = [];
   /** 没有模型时用的胶囊体，倒地时整体放平。 */
@@ -603,6 +604,7 @@ export class EntityView {
     private readonly itemAssets: ItemAssets,
     private readonly reflections?: WorldReflections,
     hostile = false,
+    deferCreature = false,
   ) {
     const isMonster = info.kind === 'monster';
     const isNpc = info.kind === 'npc';
@@ -650,7 +652,7 @@ export class EntityView {
 
     this.appearance = info.appearance ?? defaultAppearance(look.model);
     if (this.remotePlayer) this.setForeground(false);
-    this.refreshModel();
+    this.refreshModel(deferCreature);
   }
 
   get inForeground(): boolean { return this.foreground; }
@@ -733,16 +735,23 @@ export class EntityView {
     if (shapeChanged) this.refreshModel();
   }
 
-  private refreshModel(): void {
+  private refreshModel(deferCreature = false): void {
     const revision = ++this.loadRevision;
     this.stopModelLoad?.();
     this.stopModelLoad = undefined;
     if (this.monsterKind) {
+      this.pendingCreature = null;
+      const ready = (model: CharacterModel) => {
+        if (revision !== this.loadRevision || this.disposed) return;
+        if (deferCreature && !this.model) this.pendingCreature = model;
+        else this.installCreature(model);
+      };
       const cached = this.assets.cachedCreature(this.monsterKind, this.level);
-      this.installCreature(cached);
-      if (!cached) this.stopModelLoad = this.assets.watchCreature(this.monsterKind, this.level, model => {
-        if (revision === this.loadRevision && !this.disposed) this.installCreature(model);
-      });
+      if (cached) ready(cached);
+      else {
+        this.installCreature(null);
+        this.stopModelLoad = this.assets.watchCreature(this.monsterKind, this.level, ready);
+      }
       return;
     }
     const cached = this.assets.cached(this.appearance, this.look.bald);
@@ -784,6 +793,15 @@ export class EntityView {
     return true;
   }
 
+  get creaturePending(): boolean { return this.pendingCreature !== null; }
+
+  installPendingCreature(): void {
+    const source = this.pendingCreature;
+    if (!source) return;
+    this.pendingCreature = null;
+    this.installCreature(source);
+  }
+
   private installCreature(source: CharacterModel | null): void {
     this.clearOutfit();
     if (!source) {
@@ -822,6 +840,8 @@ export class EntityView {
     });
     this.root.add(model);
     this.model = model;
+    const programs = this.reflections?.surfaces.programs;
+    if (programs) this.creatureMaterials.queuePrograms(programs, `monster-${this.monsterKind}-${+!!look.tone}`, model);
     const mixer = new THREE.AnimationMixer(model);
     this.mixer = mixer;
     const action = (name: string) => {
@@ -1175,8 +1195,7 @@ export class EntityView {
   }
 
   setHp(hp: number): void {
-    const ratio = this.maxHp > 0 ? Math.min(1, Math.max(0, hp / this.maxHp)) : 0;
-    this.hpFill.style.width = `${Math.round(ratio * 100)}%`;
+    updateMeterFill(this.hpFill, this.maxHp > 0 ? Math.round(hp / this.maxHp * 100) / 100 : 0);
   }
 
   setMaxHp(maxHp: number, hp: number): void {
@@ -2002,6 +2021,7 @@ export class EntityView {
     this.stopModelLoad?.();
     this.stopModelLoad = undefined;
     this.pendingOutfit = null;
+    this.pendingCreature = null;
     this.clearSpeech();
     this.root.removeFromParent();
     this.label.element.remove();
@@ -2040,14 +2060,19 @@ export class EntityView {
     this.bindPose = null;
     this.bodyBatch?.dispose();
     this.bodyBatch = undefined;
-    if (this.model) disposeSkeletons(this.model);
+    if (this.model) {
+      if (this.monsterKind) this.reflections?.surfaces.programs?.cancel(this.model);
+      disposeSkeletons(this.model);
+    }
     this.model?.removeFromParent();
     this.model = null;
     this.fallback?.removeFromParent();
     this.fallback = null;
     if (this.mixer) {
       this.mixer.stopAllAction();
-      this.mixer.uncacheRoot(this.mixer.getRoot());
+      // 每个实例独占混合器。离场时下方会断开全部动作引用，混合器及绑定一起回收，
+      // 不再为整批离场的模型逐轨道重排即将丢弃的缓存。换装仍按原方式解除绑定。
+      if (!this.disposed) this.mixer.uncacheRoot(this.mixer.getRoot());
     }
     this.mageActions.clear(); this.mageUpper.clear();
     this.motionSets.clear();

@@ -10,6 +10,7 @@ import { createLandscape } from '../src/landscape';
 import { LandscapeChunks } from '../src/landscapeChunks';
 import { loadNatureAssets, NATURE_PLANTS, NATURE_ROCKS, NATURE_TREES } from '../src/natureAssets';
 import { clipShadowFrustum, Scenery, SceneryResources } from '../src/scenery';
+import { ScenePrograms } from '../src/renderer';
 import { VillageBuildings } from '../src/villageBuildings';
 import { ValleyLight } from '../src/valleyLight';
 
@@ -28,6 +29,30 @@ function useModelFiles(missing?: string) {
 }
 
 describe('地图精细模型', () => {
+  it('岩石用实际实例材质预热，区块先离场则撤销', async () => {
+    useModelFiles();
+    const nature = await loadNatureAssets();
+    const resources = new SceneryResources(new THREE.Texture(), new THREE.Texture());
+    const compile = vi.fn(() => new Set<THREE.Material>());
+    const programs = new ScenePrograms({ domElement: new EventTarget(), compile, getContext: vi.fn(), info: { programs: [] } });
+    const load = () => {
+      const scenery = new Scenery(nature, programs);
+      expect(scenery.addNature('rock', NATURE_ROCKS[0], [2, 0, 3], [1, 1, 1], 0)).toBe(true);
+      scenery.build(resources);
+      return scenery;
+    };
+    const scene = new THREE.Scene(), camera = new THREE.Camera();
+    load().dispose();
+    for (let i = 0; i < 18; i++) programs.update(scene, camera);
+    expect(compile).not.toHaveBeenCalled();
+    const current = load();
+    for (let i = 0; i < 3; i++) programs.update(scene, camera);
+    expect(compile).toHaveBeenCalledExactlyOnceWith(current.group.children[0], camera, scene);
+    current.dispose();
+    programs.clear();
+    resources.dispose();
+  });
+
   it('主相机移动和日月换向后，只剔除连影子都看不到的投影者，保留光源自身的裁剪', () => {
     const light = new THREE.DirectionalLight();
     Object.assign(light.shadow.camera, { left: -20, right: 20, top: 20, bottom: -20, near: 1, far: 100 });
@@ -229,6 +254,68 @@ describe('地图精细模型', () => {
     expect(exterior.visible).toBe(true);
     expect(placeholder.visible).toBe(false);
     buildings.dispose();
+  });
+
+  it('后台分帧预取，可见区插队并一次完成，离场取消未挂载的区块', () => {
+    let time = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => time);
+    const frustum = new THREE.Frustum(), player = { x: 32, z: 32 };
+    const point = new THREE.Vector3(-100, 1, 32);
+    vi.spyOn(frustum, 'intersectsBox').mockImplementation(box => box.containsPoint(point));
+    const events: string[] = [];
+    const chunks = new LandscapeChunks(320, () => new Scenery(), undefined, function* (_chunk, x, z) {
+      const key = x + ',' + z;
+      try {
+        events.push('开始' + key);
+        time += 2;
+        yield;
+        events.push('完成' + key);
+        time += 2;
+        yield;
+        events.push('挂载' + key);
+      } finally {
+        events.push('结束' + key);
+      }
+    });
+    chunks.update(frustum, player);
+    expect(events).toEqual(['开始0,0']);
+    point.x = 288;
+    chunks.update(frustum, player);
+    expect(events.slice(1)).toEqual(['开始4,0', '完成4,0', '挂载4,0', '结束4,0']);
+    point.x = -100;
+    chunks.update(frustum, player);
+    expect(events.at(-1)).toBe('完成0,0');
+    chunks.dispose();
+    expect(events.at(-1)).toBe('结束0,0');
+    expect(events).not.toContain('挂载0,0');
+  });
+
+  it('整排离场立即隐藏，每帧只释放一个，重新入画可复用尚未释放的区块', () => {
+    const frustum = new THREE.Frustum(), point = new THREE.Vector3(32, 1, 32);
+    vi.spyOn(frustum, 'intersectsBox').mockImplementation(box => box.containsPoint(point));
+    const loaded: Scenery[] = [], released: Scenery[] = [];
+    const chunks = new LandscapeChunks(512, () => {
+      const chunk = new Scenery();
+      const dispose = chunk.dispose.bind(chunk);
+      vi.spyOn(chunk, 'dispose').mockImplementation(() => { released.push(chunk); dispose(); });
+      loaded.push(chunk);
+      return chunk;
+    });
+    const look = (x: number) => {
+      point.x = x;
+      chunks.update(frustum, { x, z: 32 }, { x: 0, z: 0 });
+    };
+    look(32); look(96); look(160);
+    const [first, middle, third] = loaded;
+    look(480);
+    expect(released).toEqual([first]);
+    expect(middle.group.visible).toBe(false);
+    expect(third.group.visible).toBe(false);
+    look(96);
+    expect(middle.group.visible).toBe(true);
+    expect(released).toEqual([first, loaded[3]]);
+    chunks.dispose();
+    for (const chunk of loaded) expect(chunk.dispose).toHaveBeenCalledOnce();
   });
 
   it('全图区块优先加载镜头照到的远端，移出视野后释放，原核心区也动态加载', () => {

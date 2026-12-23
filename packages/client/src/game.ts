@@ -79,6 +79,7 @@ import type { CharacterAssets } from './entities';
 import { QuestView } from './questView';
 import type { DiscardReceipt } from '@mmo/shared';
 import type { Hud } from './hud';
+import { updateHidden } from './ui';
 import { Input, MoveMarker } from './input';
 import { VirtualJoystick } from './virtualJoystick';
 import type { HoverPoint } from './input';
@@ -255,6 +256,7 @@ export class Game {
   private nextCrowdAt = 0;
   private foregroundIds = new Set<number>();
   private readonly nearbyPlayers: EntityView[] = [];
+  private readonly deferredCreatures: EntityView[] = [];
   private attackerId = 0;
   private attackerUntil = 0;
   private targetSeq = 0;
@@ -743,6 +745,7 @@ export class Game {
         }
         break;
       case 'snap': {
+        this.profile?.snapshot();
         let falls: { id: number; remote: Remote; own: boolean; distance: number }[] | undefined;
         for (const [id, x, z, state, hp] of msg.entities) {
           if (id === this.selfId) {
@@ -1128,6 +1131,11 @@ export class Game {
     disposeRenderer(this.renderer);
   }
 
+  private needsCreatureNow(id: number, x: number, z: number, target?: number): boolean {
+    return !this.selfView || id === this.selectedId || target === this.selfId ||
+      (x - this.local.x) ** 2 + (z - this.local.z) ** 2 <= 24 ** 2 || this.world.creatureInView(x, z);
+  }
+
   private onEnter(info: EntityInfo): void {
     if (info.kind === 'drop') {
       this.onDropEnter(info);
@@ -1190,9 +1198,11 @@ export class Game {
 
     let remote = this.remotes.get(info.id);
     if (!remote) {
+      const defer = info.kind === 'monster' && info.monsterKind !== 'ancientDragon' &&
+        !this.needsCreatureNow(info.id, info.x, info.z, info.combatTargetId);
       remote = {
         view: new EntityView(info, false, this.assets, this.itemAssets, this.world.reflections,
-          Boolean(this.selfFaction && info.faction && this.selfFaction !== info.faction)),
+          Boolean(this.selfFaction && info.faction && this.selfFaction !== info.faction), defer),
         buffer: new SnapshotBuffer(info.kind),
         kind: info.kind,
         name: info.name,
@@ -1775,6 +1785,17 @@ export class Game {
       z: screen.z * Math.cos(yaw) - screen.x * Math.sin(yaw) };
   }
 
+  /** 换向消息到达时，服务端可能还在墙角前。提前切段时沿来路回看最多 25 厘米，
+   * 剩下约一帧路程时按当前位置判断，避免在拐点停顿。 */
+  private canTurnEarly(from: Point, bend: Point, goal: Point): boolean {
+    const start = this.local.path?.[this.local.pathIndex - 1];
+    if (!start || Math.hypot(bend.x - from.x, bend.z - from.z) <= .1) return true;
+    const dx = start.x - from.x, dz = start.z - from.z;
+    const distance = Math.hypot(dx, dz);
+    const factor = distance > .25 ? .25 / distance : 1;
+    return this.pathfinder.lineOfSight(from.x + dx * factor, from.z + dz * factor, goal.x, goal.z);
+  }
+
   private updateKeyboard(now: number, keyChanged = false): void {
     if (!this.movementActive || !this.selfView || this.selfDead) return;
     this.local.advanceKeyboard(now, this.keyboardGoal && this.moveGoal);
@@ -1801,10 +1822,10 @@ export class Game {
     const forward = next && (next.x - from.x) * direction.x + (next.z - from.z) * direction.z >= -1e-6;
     if (refresh) {
       const plan = directionalMovePlan(from, direction,
-        (x, z) => this.local.findMovePath(x, z, undefined, DIRECTIONAL_PATH_MAX_EXPANSIONS),
+        (x, z, via) => this.local.findMovePath(x, z, via, DIRECTIONAL_PATH_MAX_EXPANSIONS),
         (ax, az, bx, bz) => this.pathfinder.lineOfSight(ax, az, bx, bz));
-      // 贴墙的直线落点不能替换仍能走的绕行路线。无新路时让两端走完已提交的路段。
-      if (continuing && (!plan || (plan.fallback && forward))) {
+      // 直线落点贴墙或还不能安全转弯时，保留已提交的路段和后续可走的绕行路线。
+      if (continuing && (!plan || (plan.fallback && forward) || !this.canTurnEarly(from, bend, plan.path[1]))) {
         this.keyboardLastAt = now;
       } else if (!plan) {
         this.stopKeyboardOrder(now);
@@ -1812,7 +1833,12 @@ export class Game {
         this.keyboardLastAt = now;
         return;
       } else {
-        if (!this.sendKeyboardStep(plan.path[0], plan.path[1], now)) return;
+        // 短拐点刚续行就可能到重算时间。重发同一落点会让服务端放弃正在处理的路线。
+        // 只替换后续路段，当前段走完、改向或切换输入设备时仍正常提交。
+        const goal = plan.path[1];
+        const sameStep = continuing && this.local.path && bend.x === goal.x && bend.z === goal.z &&
+          this.directionalInput && ('joystick' in this.directionalInput) === !!this.joystickDirection;
+        if (!sameStep && !this.sendKeyboardStep(plan.path[0], goal, now)) return;
         this.keyboardRemaining = plan.path.length > 2 ? plan.path.slice(2) : undefined;
         this.keyboardDirection = direction;
         this.keyboardLastAt = now;
@@ -1821,7 +1847,7 @@ export class Game {
     }
     // 短拐角可能在节流期内走完。沿刚算好的路线续一段，只验直线，不重新寻路。
     if (!continuing || !forward || Math.hypot(bend.x - from.x, bend.z - from.z) > .35 ||
-      !this.pathfinder.lineOfSight(from.x, from.z, next.x, next.z)) return;
+      !this.pathfinder.lineOfSight(from.x, from.z, next.x, next.z) || !this.canTurnEarly(from, bend, next)) return;
     if (this.sendKeyboardStep({ x: from.x, z: from.z }, next, now)) this.keyboardRemaining?.shift();
   }
 
@@ -2770,7 +2796,7 @@ export class Game {
       this.stepIn = FIRST_STEP;
       return;
     }
-    // 低帧率下键盘可能一帧跑完 4 米，下一段刚发出时 moving 仍为 false，跑步动画也未启动。
+    // 低帧率下键盘可能一帧跑完 4 米，跑步动画还没来得及触发落脚。
     // 只用本帧实际走过的普通路段估算耗时，完整一步约半秒。
     const elapsed = Math.max(dt, keyboardTravel / (MOVE_SPEED * this.local.speedFactor));
     this.stepIn -= elapsed / (seconds ?? .5);
@@ -2906,6 +2932,13 @@ export class Game {
           remote.view.setResting(true); remote.view.turnTo(remote.restAt.x, remote.restAt.z);
         } else if (!remote.restAt) remote.view.setResting(false);
       }
+      if (remote.view.creaturePending) {
+        if (!this.needsCreatureNow(id, remote.x, remote.z, remote.combatTargetId)) {
+          this.deferredCreatures.push(remote.view);
+          continue;
+        }
+        remote.view.installPendingCreature();
+      }
       remote.view.update(dt, this.rig.screenUp, now);
       if (remote.kind === 'player') remote.view.updateShadow(this.world.crowdShadows);
     }
@@ -2919,9 +2952,9 @@ export class Game {
       const away = Math.hypot(at.x-this.local.x, at.z-this.local.z) > CLIENT_QUEST_INTERACTION_RANGE;
       this.military.setNear(!away && !this.selfDead);
       if (this.quest?.dialog.open) {
-        this.quest.dialog.meritButton.hidden = away;
-        this.quest.dialog.militaryButton.hidden = away;
-        this.quest.dialog.deliverButton.hidden = away || !this.relics.carriedUntil;
+        updateHidden(this.quest.dialog.meritButton, away);
+        updateHidden(this.quest.dialog.militaryButton, away);
+        updateHidden(this.quest.dialog.deliverButton, away || !this.relics.carriedUntil);
       }
     }
     this.quest?.update(this.local.x, this.local.z, now, this.selfDead, dt, this.local.hasMovement || this.jumpInput === 'pending');
@@ -2944,6 +2977,13 @@ export class Game {
     this.skillEffects.update(this.net.serverNow(), this.rig.camera, this.selfId, this.selectedId,
       now < this.attackerUntil ? this.attackerId : 0, this.quality.lowDetail);
     this.world.update(this.rig.camera, now / 1000, { x: display.x, z: display.z }, dt, this.interactions.sceneryBounds);
+    // 转镜头可能让刚才的画外怪物在本帧入画。用最新视锥和插值位置复核，画外每帧预装两只。
+    for (let i = 0; i < this.deferredCreatures.length; i++) {
+      const view = this.deferredCreatures[i], { x, z } = view.root.position;
+      if (i < 2 || this.world.creatureInView(x, z)) view.installPendingCreature();
+      view.update(dt, this.rig.screenUp, now);
+    }
+    this.deferredCreatures.length = 0;
     if (this.quality.lowDetail) {
       const camera = this.rig.camera;
       const scale = camera.projectionMatrix.elements[5] * this.renderer.domElement.height / 2;
@@ -2965,7 +3005,7 @@ export class Game {
     this.mageEffects.update(this.net.serverNow(), this.rig.camera, this.selfId, this.selectedId, this.quality.lowDetail, now);
     const beforeRender = this.profile ? performance.now() : 0;
     try {
-      renderWorld(this.renderer, this.labels, this.world.scene, this.rig.camera);
+      renderWorld(this.renderer, this.labels, this.world.scene, this.rig.camera, this.world.reflections.surfaces.programs);
     } catch (error) {
       // 延迟编译的新材质也可能在提交前同步失败，此时设备不会触发异步错误事件。
       if (!isWebGPU(this.renderer)) throw error;

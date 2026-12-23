@@ -49,7 +49,7 @@ it('加力量仅刷新本人和目标生命上限，经验更新不抹掉加成�
 
 it('换装同步头像和头顶血条，卸装截断不打断导航或采集，额外掉血仍会打断', () => {
   const game: Game = Object.create(Game.prototype);
-  const hpFill = { style: { width: '' } };
+  const hpFill = { style: { transform: '' } };
   const selfView = Object.assign(Object.create(EntityView.prototype), { maxHp: 152, hpFill });
   const setHp = vi.fn(), interrupt = vi.fn(), cancelApproach = vi.fn();
   Object.assign(game, {
@@ -60,18 +60,18 @@ it('换装同步头像和头顶血条，卸装截断不打断导航或采集，�
   const cap = (maxHp: number) => game.handleMessage({ t: 'maxHpChanged', id: 1, maxHp });
   const snap = (hp: number) => game.handleMessage({ t: 'snap', time: 10, entities: [[1, 0, 0, STATE_IDLE, hp]] });
   cap(160);
-  expect(hpFill.style.width).toBe('95%');
+  expect(hpFill.style.transform).toBe('scaleX(0.95)');
   expect(setHp).toHaveBeenLastCalledWith(152, 160);
   snap(160);
   cap(152);
   expect(setHp).toHaveBeenLastCalledWith(152, 152);
   snap(152);
-  expect(hpFill.style.width).toBe('100%');
+  expect(hpFill.style.transform).toBe('scaleX(1)');
   expect(interrupt).not.toHaveBeenCalled();
   expect(cancelApproach).not.toHaveBeenCalled();
   cap(150);
   snap(147);
-  expect(hpFill.style.width).toBe('98%');
+  expect(hpFill.style.transform).toBe('scaleX(0.98)');
   expect(interrupt).toHaveBeenCalledTimes(1);
   expect(cancelApproach).toHaveBeenCalledTimes(1);
 });

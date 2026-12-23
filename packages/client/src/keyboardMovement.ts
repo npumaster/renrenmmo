@@ -5,6 +5,8 @@ const LOOK_AHEAD = 4;
 const RENEW_DISTANCE = 1.5;
 const RENEW_INTERVAL_MS = 150;
 const HEADING_CHANGE = 8 * Math.PI / 180;
+// 墙角侧移约两个常速逻辑步，给两端换向的时间差留出余量。
+const CORNER_STEP = .6;
 /** 方向输入每次只找附近的小路；点地移动仍使用寻路器的完整预算。 */
 export const DIRECTIONAL_PATH_MAX_EXPANSIONS = 256;
 
@@ -84,18 +86,40 @@ export function straightMoveGoal(
 
 /** 持续方向输入沿附近路径绕障；不能为了输入沿长墙大幅迂回。 */
 export function directionalMovePlan(
-  from: Point, direction: Point, findPath: (x: number, z: number) => Point[] | null,
+  from: Point, direction: Point, findPath: (x: number, z: number, via?: Point) => Point[] | null,
   lineOfSight: (ax: number, az: number, bx: number, bz: number) => boolean,
 ): { goal: Point; path: Point[]; fallback: boolean } | null {
   const ahead = { x: from.x + direction.x * LOOK_AHEAD, z: from.z + direction.z * LOOK_AHEAD };
   const perpendicular = { x: -direction.z, z: direction.x };
+  let via: Point | undefined;
   for (const lateral of [0, 1, -1, 2, -2]) {
     let goal = {
       x: ahead.x + perpendicular.x * lateral,
       z: ahead.z + perpendicular.z * lateral,
     };
-    const path = findPath(goal.x, goal.z);
+    const path = findPath(goal.x, goal.z, via);
     if (!path || path.length < 2) continue;
+    // A* 按格心连接相邻格。贴墙时从实际站位未必能直达第一拐点，先向拐点一侧让开。
+    const first = path[1];
+    if (via) {
+      if (!lineOfSight(via.x, via.z, first.x, first.z)) continue;
+      path.unshift({ x: from.x, z: from.z });
+    } else if (!lineOfSight(from.x, from.z, first.x, first.z)) {
+      const side = (first.x - from.x) * perpendicular.x + (first.z - from.z) * perpendicular.z;
+      const magnitude = Math.hypot(direction.x, direction.z);
+      if (!magnitude) return null;
+      const scale = (side >= 0 ? CORNER_STEP : -CORNER_STEP) / magnitude;
+      const dx = perpendicular.x * scale, dz = perpendicular.z * scale;
+      const turn = { x: from.x + dx, z: from.z + dz };
+      if (lineOfSight(from.x, from.z, turn.x, turn.z) && lineOfSight(turn.x, turn.z, first.x, first.z)) {
+        path.splice(1, 0, turn);
+      } else {
+        // 这侧也被挡住时，从另一侧尝试剩余候选，不增加寻路次数。侧移段计入总长度。
+        const other = { x: from.x - dx, z: from.z - dz };
+        if (lineOfSight(from.x, from.z, other.x, other.z)) via = other;
+        continue;
+      }
+    }
     // A* 的最后两格相邻时，原始终点可能太贴墙，无法从拐点直达。改试同一格的中心。
     if (path.length > 2) {
       const bend = path[path.length - 2];

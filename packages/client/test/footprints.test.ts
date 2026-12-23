@@ -209,6 +209,27 @@ describe('地图分区与渲染预算', () => {
     }
   });
 
+  it('WebGL 只在首次入场用零实例准备鞋底，不产生脚印，也不在清空后重复准备', () => {
+    const map = emptyMap(64);
+    const tracks = new Footprints(map, terrainLayers(map).layers, new Set(), new THREE.Texture(), true);
+    const camera = new THREE.OrthographicCamera();
+    const self = { root: new THREE.Group(), sampleFeet() {} };
+    tracks.onStep = vi.fn();
+    tracks.update(0, camera, null, []);
+    expect(tracks.mesh.visible).toBe(false);
+    tracks.update(16, camera, self, []);
+    expect(tracks.mesh.visible).toBe(true);
+    expect(tracks.mesh.count).toBe(0);
+    expect(tracks.mesh.instanceMatrix.updateRanges).toEqual([]);
+    tracks.update(32, camera, self, []);
+    expect(tracks.mesh.visible).toBe(false);
+    tracks.clear();
+    tracks.update(48, camera, self, []);
+    expect(tracks.mesh.visible).toBe(false);
+    expect(tracks.onStep).not.toHaveBeenCalled();
+    tracks.dispose();
+  });
+
   it('足印静止时不上传，淡出只改透明度，失效后补位时更新矩阵', () => {
     const map = emptyMap(64);
     const tracks = new Footprints(map, terrainLayers(map).layers, new Set(), new THREE.Texture());
