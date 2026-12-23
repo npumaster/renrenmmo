@@ -16,11 +16,13 @@ const { values } = parseArgs({ options: {
 } });
 const { scene, device, quality, renderer: backend } = values;
 if (!['webgl', 'webgpu'].includes(backend)) throw new Error('--renderer 只支持 webgl 或 webgpu。');
-const cpuOnly = !!values['cpu-only'], frames = Number(values.frames ?? (cpuOnly ? 180 : 24));
+const delayed = scene === 'camp' || scene === 'arrival';
+const cpuOnly = !!values['cpu-only'], frames = Number(values.frames ?? (scene === 'surfaces' ? 480 : delayed ? 240 : cpuOnly ? 180 : 24));
+if (scene === 'surfaces' && quality !== 'high') throw new Error('贴图切档回归请使用 --quality high。');
 if (cpuOnly && backend === 'webgpu') throw new Error('--cpu-only 只能拦截 WebGL 2 绘制。');
 if (cpuOnly && values.gpu) throw new Error('--gpu 需要完整绘制，不能与 --cpu-only 一起使用。');
 const sizes = { desktop: [1280, 720], landscape: [844, 390], portrait: [390, 844] };
-if (!Object.hasOwn(sizes, device) || !['solo', 'crowd', 'battle', 'mixed', 'spread', 'travel', 'meters'].includes(scene) ||
+if (!Object.hasOwn(sizes, device) || !['solo', 'crowd', 'battle', 'mixed', 'spread', 'travel', 'camp', 'arrival', 'surfaces', 'meters'].includes(scene) ||
   !['low', 'high', 'ultra'].includes(quality) ||
   !Number.isInteger(frames) || frames < 1 || frames > 3600) {
   throw new Error('请检查场景、设备、画质和帧数，详见 docs/CLIENT_RENDERING.md。');
@@ -30,7 +32,7 @@ const executablePath = process.env.MMO_AUTH_TEST_CHROMIUM;
 if (!executablePath) throw new Error('请设置 MMO_AUTH_TEST_CHROMIUM 为本机 Chromium 可执行文件路径。');
 
 // 代码由 Playwright 送入页面执行，不能引用脚本中的变量。
-function install({ scene, frames, cpuOnly, gpu, quality, backend }) {
+function install({ scene, frames, cpuOnly, gpu, quality, backend, delayed }) {
   localStorage.setItem('mmo25d.session', JSON.stringify({ name: '旅人', token: 'test' }));
   localStorage.setItem('mmo25d.settings', JSON.stringify({ quality, muted: true, autoAttack: false }));
   if (cpuOnly) {
@@ -44,7 +46,8 @@ function install({ scene, frames, cpuOnly, gpu, quality, backend }) {
       window.profile = { error: '实际渲染后端与请求不符，拒绝将回退的绘制数据计入报告。' };
       return;
     }
-    const count = ['solo', 'travel', 'meters'].includes(scene) ? 0 : 96;
+    const count = ['solo', 'travel', 'camp', 'arrival', 'surfaces', 'meters'].includes(scene) ? 0 : 96;
+    const surfaces = scene === 'surfaces' ? game.world.reflections.surfaces : null;
     const mixed = scene === 'mixed' || scene === 'spread';
     const spacing = scene === 'spread' ? 5.4 : 1.55;
     const players = Array.from({ length: count }, (_, i) => {
@@ -65,7 +68,16 @@ function install({ scene, frames, cpuOnly, gpu, quality, backend }) {
     const renderer = webgpu ? [adapter?.vendor, adapter?.architecture, adapter?.description].filter(Boolean).join(' ') || 'WebGPU'
       : gl.getParameter(info?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER);
     const rows = [], frame = game.frame;
-    let links = 0, shaderQueryMs = 0;
+    let links = 0, shaderQueryMs = 0, uploads = 0;
+    if (gl && surfaces) {
+      // 只计 256×256 及以上的 2D 纹理，排除逐帧上传的骨骼矩阵。兼容带尺寸和图片两种重载。
+      const upload = gl.texSubImage2D.bind(gl);
+      gl.texSubImage2D = (...args) => {
+        const [width, height] = args.length >= 9 ? [args[4], args[5]] : [args[6]?.width, args[6]?.height];
+        if (width >= 256 && height >= 256) uploads++;
+        return upload(...args);
+      };
+    }
     if (gl) {
       const link = gl.linkProgram.bind(gl);
       gl.linkProgram = program => { links++; link(program); };
@@ -212,6 +224,12 @@ function install({ scene, frames, cpuOnly, gpu, quality, backend }) {
         game.local.place(249 + .5 * a + 7 * Math.sin(angle), 362 - 82 * a / 236 + 7 * (Math.cos(angle) - 1));
         if (step >= 236 && step < 356) game.rig.rotateBy(3, 0);
       }
+      if ((delayed || surfaces) && sampling()) {
+        // 移动中放行暂缓的模型。合批可能在游戏回调之外发生，必须同时检查 interval。
+        if (delayed && rows.length === 12) void window.releaseModels();
+        const angle = rows.length / 60;
+        game.local.place(249 + 6 * Math.sin(angle), 362 + 3 * Math.sin(2 * angle));
+      }
       // 单独观察血条和仇恨动画给排版及合成带来的压力。只更新测试页显示，不模拟攻击和位移。
       if (scene === 'meters' && sampling() && rows.length % 18 === 0) {
         if (!rows.length) game.hud.showTarget('灰脊狼', 100, 100, { kind: 'monster', monsterKind: 'wolf' });
@@ -223,9 +241,15 @@ function install({ scene, frames, cpuOnly, gpu, quality, backend }) {
       }
       const start = performance.now();
       row = { interval: start - lastStart, shadow: 0, shadowDraws: 0, shadowTriangles: 0 };
-      links = shaderQueryMs = 0;
+      links = shaderQueryMs = uploads = 0;
       if (timestamps && sampling()) game.renderer.backend.trackTimestamp = true;
       lastStart = start;
+      if (surfaces && sampling() && (rows.length === 12 || rows.length === Math.floor(frames / 2))) {
+        // 固定画布像素比，模拟自动画质最初两档的切换。只在回归页面驱动，切档成本计入 cpu。
+        const previous = game.quality.lowDetail;
+        game.quality.level = rows.length === 12 ? 1 : 0;
+        game.applyQuality(previous);
+      }
       frame();
       row.cpu = performance.now() - start;
       if (gl) {
@@ -233,6 +257,19 @@ function install({ scene, frames, cpuOnly, gpu, quality, backend }) {
         row.shaderQueryMs = shaderQueryMs;
       }
       row.draws = game.renderer.info.render.drawCalls ?? game.renderer.info.render.calls;
+      if (delayed) row.propBatches = game.interactions.batches.length;
+      if (surfaces) {
+        row.detailMaps = [...surfaces.atlases.values()].reduce((n, atlas) => n + (atlas.textures?.length ?? 0), 0);
+        row.filtering = +!!surfaces.pendingFilters;
+        row.pixelRatio = game.renderer.getPixelRatio();
+        if (gl) row.textureUploads = uploads;
+      }
+      if (scene === 'arrival') {
+        const view = game.selfView;
+        row.forest = +game.interactions.loaded.has('forest');
+        row.wolf = +!!game.remotes.get(3)?.view.mixer;
+        row.mail = +(view?.worn.size === 4);
+      }
       if (performance.memory) row.heapMiB = performance.memory.usedJSHeapSize / 1048576;
       row.triangles = game.renderer.info.render.triangles;
       row.mainDraws = row.draws - row.shadowDraws;
@@ -244,8 +281,14 @@ function install({ scene, frames, cpuOnly, gpu, quality, backend }) {
         if (view.playerLod?.applied) row.lodPlayers++;
         if (view.playerLod?.ready === false) waiting = true;
       }
-      if (!readyAt && index >= 12 && game.remotes.size === count &&
-        !waiting && [...game.remotes.values()].every(({ view }) => view.mixer && view.worn.size === view.equipmentCount)) readyAt = index;
+      if (!readyAt && index >= 12) {
+        let ready;
+        if (surfaces) ready = index >= 90 && game.interactions.batches.length && row.detailMaps === 11;
+        else if (delayed) ready = index >= 90 && (scene === 'camp' ? game.interactions.loaded.has('smith') : game.remotes.get(2)?.view.mixer);
+        else ready = game.remotes.size === count && !waiting &&
+          [...game.remotes.values()].every(({ view }) => view.mixer && view.worn.size === view.equipmentCount);
+        if (ready) readyAt = index;
+      }
       if (sampling()) rows.push(row);
       if (timestamps && passes.length >= 96) readPasses();
       if (rows.length === frames) {
@@ -274,7 +317,21 @@ async function run(browser, origin) {
   page.on('response', response => {
     if (response.status() >= 400) errors.push(response.status() + ' ' + new URL(response.url()).pathname);
   });
-  await page.addInitScript(install, { scene, frames, cpuOnly, gpu: !!values.gpu, quality, backend });
+  await page.addInitScript(install, { scene, frames, cpuOnly, gpu: !!values.gpu, quality, backend, delayed });
+  if (delayed) {
+    const files = new Set(scene === 'camp' ? ['props/camp'] :
+      ['item_wood_log', 'item_firewood', 'props/core', 'monster_wolf', 'outfits-v2/male_mail']);
+    const { promise, resolve } = Promise.withResolvers();
+    await page.exposeFunction('releaseModels', () => {
+      if (files.size) errors.push('放行前未收到模型请求 ' + [...files].join(', '));
+      resolve();
+    });
+    for (const file of files) await page.route('**/models/' + file + '.glb', async route => {
+      files.delete(file);
+      await promise;
+      await route.continue();
+    });
+  }
   await page.route('**/assets/game-*.js', async route => {
     const response = await route.fetch(), code = await response.text();
     const loop = 'this.renderer.setAnimationLoop(this.frame)';
@@ -287,10 +344,22 @@ async function run(browser, origin) {
     if (msg.t === 'join') {
       send({ t: 'welcome', selfId: 1, seed: 20261127, dayPhaseMs: 0, serverTime: 1,
         mapVersion: msg.mapVersion, protocolVersion: msg.protocolVersion });
-      send({ t: 'enter', entities: [{ id: 1, name: '旅人', kind: 'player', state: 0, hp: 100, maxHp: 100,
-        x: scene === 'travel' ? 249 : 90, z: scene === 'travel' ? 362 : 360,
-        level: 1, appearance: { model: 'male', body: 'superhero', hair: 'simple-parted' },
-        faction: 'stonewatch', classId: 'adventurer' }] });
+      const village = scene === 'travel' || delayed || scene === 'surfaces';
+      const self = { id: 1, name: '旅人', kind: 'player', state: 0, hp: 100, maxHp: 100,
+        x: village ? 249 : 90, z: village ? 362 : 360, level: 1,
+        appearance: { model: 'male', body: 'superhero', hair: 'simple-parted' },
+        faction: 'stonewatch', classId: 'adventurer' };
+      const entities = [self];
+      if (scene === 'surfaces')
+        self.equipment = { chest: 'mail_chest_2', hands: 'mail_hands_2', feet: 'leather_feet_1', mainHand: 'hammer_1' };
+      if (scene === 'arrival') {
+        self.equipment = { chest: 'mail_chest_2', hands: 'mail_hands_2', legs: 'mail_legs_2', feet: 'mail_feet_2' };
+        entities.push(
+          { id: 2, kind: 'monster', name: '野牛', monsterKind: 'bull', x: 241, z: 362, level: 10, hp: 100, maxHp: 100, state: 0 },
+          { id: 3, kind: 'monster', name: '灰脊狼', monsterKind: 'wolf', x: 256, z: 362, level: 3, hp: 84, maxHp: 84, state: 0 },
+        );
+      }
+      send({ t: 'enter', entities });
     } else if (msg.t === 'ping') send({ t: 'pong', c: msg.c, s: msg.c });
   }));
   await page.goto(backend === 'webgpu' ? origin + '/?renderer=webgpu' : origin, { waitUntil: 'load' });
@@ -300,6 +369,17 @@ async function run(browser, origin) {
   if (!report || report.error) throw new Error(report?.error || '渲染中断');
   const { rows, renderer, timing } = report;
   if (errors.length) throw new Error(errors.slice(0, 5).join('\n'));
+  if (delayed) {
+    const fields = scene === 'camp' ? ['propBatches'] : ['propBatches', 'forest', 'wolf', 'mail'];
+    for (const field of fields) if (rows[0][field] !== 0 || !rows.at(-1)[field])
+      throw new Error('采样未覆盖 ' + field + ' 就绪前后的完整过程，请检查资源并增加 --frames。');
+  }
+  if (scene === 'surfaces') {
+    const middle = rows[Math.floor(frames / 2) - 1], last = rows.at(-1);
+    if (rows[0].detailMaps !== 11 || middle?.detailMaps !== 0 || middle.filtering || last.detailMaps !== 11 ||
+        last.filtering || rows.some(r => r.pixelRatio !== rows[0].pixelRatio))
+      throw new Error('采样未覆盖固定分辨率下的两次完整切档，请核对装备和贴图并增加 --frames。');
+  }
   const stats = {};
   for (const key of Object.keys(rows[0])) {
     const sorted = rows.map(row => row[key]).sort((a, b) => a - b);
@@ -312,6 +392,9 @@ async function run(browser, origin) {
   };
   const result = { scene, device, quality, width, height, cpuOnly, frames, backend, renderer, timing,
     ...pacing, cpuOver50ms: rows.filter(r => r.cpu > 50).length, stats };
+  if (delayed) result.firstBatchFrame = rows.findIndex(row => row.propBatches > 0) + 1;
+  if (delayed || scene === 'surfaces') result.intervalOver50ms = rows.filter(r => r.interval > 50).length;
+  if (scene === 'surfaces' && backend === 'webgl') result.textureUploads = rows.reduce((n, row) => n + row.textureUploads, 0);
   const dir = fileURLToPath(new URL('../test/render-profile/', import.meta.url));
   mkdirSync(dir, { recursive: true });
   const file = resolve(dir, [scene, device, backend, cpuOnly ? 'cpu' : 'full', Date.now()].join('-'));

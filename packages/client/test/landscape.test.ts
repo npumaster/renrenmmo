@@ -11,6 +11,7 @@ import { LandscapeChunks } from '../src/landscapeChunks';
 import { loadNatureAssets, NATURE_PLANTS, NATURE_ROCKS, NATURE_TREES } from '../src/natureAssets';
 import { clipShadowFrustum, Scenery, SceneryResources } from '../src/scenery';
 import { ScenePrograms } from '../src/renderer';
+import { SurfaceDetails } from '../src/surfaceDetails';
 import { VillageBuildings } from '../src/villageBuildings';
 import { ValleyLight } from '../src/valleyLight';
 
@@ -29,6 +30,22 @@ function useModelFiles(missing?: string) {
 }
 
 describe('地图精细模型', () => {
+  it('碎石用带实例色的实际网格等待空闲，区块销毁时撤销代表', () => {
+    const programs = new ScenePrograms({ domElement: new EventTarget(), compile: vi.fn(), getContext: vi.fn(), info: { programs: [] } });
+    const queue = vi.spyOn(programs, 'queueWhenIdle'), cancel = vi.spyOn(programs, 'cancel');
+    const resources = new SceneryResources(new THREE.Texture(), new THREE.Texture());
+    const scenery = new Scenery(null, programs);
+    for (const x of [3, 45]) scenery.add('pebble', [x, 0, 2], [1, 1, 1], 0x665533);
+    scenery.build(resources);
+    const mesh = scenery.group.children[0] as THREE.InstancedMesh;
+    expect(mesh.instanceColor).toBeTruthy();
+    expect(queue).toHaveBeenCalledExactlyOnceWith('landscape-pebble', mesh);
+    scenery.dispose();
+    expect(cancel).toHaveBeenCalledWith(mesh);
+    programs.clear();
+    resources.dispose();
+  });
+
   it('岩石用实际实例材质预热，区块先离场则撤销', async () => {
     useModelFiles();
     const nature = await loadNatureAssets();
@@ -467,6 +484,50 @@ it('月影与日影在树林两边轮转，单株裁剪随光源改变，矩阵�
   trees.update(view, {x:-1,z:0});
   expect(mesh.instanceMatrix.array[12]).toBe(0);
   trees.dispose(); resources.dispose();
+});
+
+it('WebGL 外窗按背面、正面分两次绘制，保留一份双面投影，切换昼夜时保留材质版本', async () => {
+  const files = useModelFiles();
+  const h = generateMap(20261127).obstacles.find(o => o.kind === 'house')!;
+  const surfaces = new SurfaceDetails();
+  surfaces.programs = new ScenePrograms({ domElement: new EventTarget(), compile: vi.fn(), getContext: vi.fn(), info: { programs: [] } });
+  const buildings = new VillageBuildings([h], surfaces);
+  await files.mock.results[0].value;
+  const camera = new THREE.PerspectiveCamera(), scene = new THREE.Scene();
+  const { x, z } = buildings.group.children[0].position;
+  const frustum = new THREE.Frustum();
+  vi.spyOn(frustum, 'intersectsBox').mockReturnValue(true);
+  const update = (lamps: number) => buildings.update(camera, frustum, { x, z: z + 35 }, .1, lamps);
+  update(0);
+  scene.add(buildings.group);
+  scene.updateMatrixWorld();
+  const exterior = buildings.group.getObjectByName('wall_exterior')!;
+  const pane = exterior.getObjectsByProperty('isMesh', true).find(m =>
+    m instanceof THREE.Mesh && m.material.name === 'MI_WindowGlass') as THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>;
+  const refresh = vi.spyOn(pane, 'updateMatrixWorld');
+  const front = pane.material, version = front.version;
+  expect(front.side).toBe(THREE.FrontSide);
+  expect(front.shadowSide).toBe(THREE.DoubleSide);
+  const renderBufferDirect = vi.fn();
+  const draw = () => Reflect.apply(front.onBeforeRender, front, [{ renderBufferDirect }, scene, camera, pane.geometry, pane, null]);
+  draw();
+  const back = renderBufferDirect.mock.calls[0][3];
+  const release = vi.spyOn(back, 'dispose');
+  expect(back.side).toBe(THREE.BackSide);
+  expect(back.opacity).toBe(front.opacity);
+  expect(back.emissiveIntensity).toBe(0);
+  update(1);
+  scene.updateMatrixWorld();
+  draw();
+  expect(renderBufferDirect).toHaveBeenLastCalledWith(camera, scene, pane.geometry, back, pane, null);
+  expect(back.opacity).toBe(front.opacity);
+  expect(back.emissiveIntensity).toBeGreaterThan(1);
+  expect(back.emissiveIntensity).toBe(front.emissiveIntensity);
+  expect(front.version).toBe(version);
+  expect(refresh).not.toHaveBeenCalled();
+  buildings.dispose();
+  surfaces.dispose();
+  expect(release).toHaveBeenCalledOnce();
 });
 
 it('夜里进出房屋时只点亮外窗，室内墙面仍然能淡出，天亮恢复玻璃', async () => {

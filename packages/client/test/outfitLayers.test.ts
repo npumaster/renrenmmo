@@ -102,6 +102,30 @@ describe('基础身体与服务器装备的显示分层', () => {
     shadows.dispose();
   });
 
+  it('同帧装上四件防具只生成最终的身体索引，快速换装和卸下不会套用旧遮盖', () => {
+    const f = fixture(), view = f.create();
+    const update = vi.fn(), dispose = vi.fn();
+    Reflect.set(view, 'bodyBatch', { update, dispose });
+    vi.mocked(f.assets.cachedEquipment).mockImplementation(id => f.gear(id).source);
+    const gear = { chest: 'mail_chest_2', hands: 'mail_hands_2', feet: 'mail_feet_2', legs: 'mail_legs_2' } as const;
+    view.setEquipment(gear);
+    expect(update).not.toHaveBeenCalled();
+    view.update(0);
+    const hidden = Object.values(gear).flatMap(item => wornModelRef(item, 'male')!.covers);
+    expect(update).toHaveBeenCalledExactlyOnceWith(new Set(hidden));
+    update.mockClear();
+    view.setEquipment({ hands: gear.hands });
+    view.setEquipment({ chest: gear.chest });
+    view.setEquipment({});
+    view.update(0);
+    view.update(.016);
+    expect(update).toHaveBeenCalledExactlyOnceWith(new Set());
+    view.setEquipment(gear);
+    view.dispose();
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(Reflect.get(view, 'pendingBodyLayers')).toBeUndefined();
+  });
+
   it('同款不同顺序到达共用合批几何体，卸下主片时恢复其他槽位，最后离场才释放', () => {
     const f = fixture();
     const chest = f.gear('plate_chest_1').source, hands = f.gear('plate_hands_1').source;

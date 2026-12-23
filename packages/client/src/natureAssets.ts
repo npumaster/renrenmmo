@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { SceneModelLoader } from './sceneModelLoader';
 import meadowFlowers from './meadowFlowers.json';
 
 export const NATURE_TREES = [
@@ -86,7 +86,7 @@ function variant(root: THREE.Object3D, mode: NormalizeMode): NatureVariant {
 }
 
 async function loadPack(file: string, names: readonly string[], mode: NormalizeMode): Promise<Map<string, NatureVariant>> {
-  const { scene } = await new GLTFLoader().loadAsync(`${import.meta.env.BASE_URL}models/nature/${file}.glb`);
+  const { scene } = await new SceneModelLoader().loadAsync(`${import.meta.env.BASE_URL}models/nature/${file}.glb`);
   const result = new Map<string, NatureVariant>();
   for (const name of names) {
     const root = scene.getObjectByName(name);

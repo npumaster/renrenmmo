@@ -1,6 +1,7 @@
-import { Camera, Group, MeshStandardMaterial, Scene, ShaderLib, Texture } from 'three';
+import { BoxGeometry, Camera, Group, MeshStandardMaterial, Scene, ShaderLib, SkinnedMesh, Texture } from 'three';
 import { expect, it, vi } from 'vitest';
 import { CreatureMaterials, packedCreatureShader } from '../src/creatureMaterials';
+import { queueCreatureTone } from '../src/creaturePrograms';
 import { WorldReflections } from '../src/daylight';
 import { ScenePrograms } from '../src/renderer';
 
@@ -37,6 +38,40 @@ it('远近景分帧预热，编译抛错也要恢复当前法线和距离切换�
   expect(copy.normalMap).toBeNull();
   materials.setScreenHeight(65);
   expect(copy.normalMap).toBe(source.normalMap);
+  programs.clear();
+});
+
+it('先到的普通动物只在预热时使用等级色副本，失败不污染原材质，离场一并释放', () => {
+  const source = skin(), materials = new CreatureMaterials(), model = new Group();
+  source.userData.creaturePackedSurface = 2;
+  const base = materials.clone(source);
+  const mesh = new SkinnedMesh(new BoxGeometry(), base);
+  model.add(mesh);
+  const releases = vi.fn();
+  const seen: (Texture | null)[] = [];
+  const programs = new ScenePrograms({
+    domElement: new EventTarget(), info: { programs: [] }, getContext: vi.fn(),
+    compile() {
+      expect(mesh.material).not.toBe(base);
+      expect(mesh.material.customProgramCacheKey()).toBe('creature-surface-1-1');
+      seen.push(mesh.material.normalMap);
+      mesh.material.addEventListener('dispose', releases);
+      if (seen.length === 2) throw Error('模拟失败');
+      return new Set();
+    },
+  });
+  queueCreatureTone(programs, model, { level: 2, scale: 1, tone: '#bc8253' });
+  const scene = new Scene(), camera = new Camera();
+  for (let i = 0; i < 20; i++) programs.update(scene, camera);
+  expect(mesh.material).toBe(base);
+  expect(() => programs.update(scene, camera)).toThrow('模拟失败');
+  expect(seen).toEqual([null, source.normalMap]);
+  expect(mesh.material).toBe(base);
+  expect(base.customProgramCacheKey()).toBe('creature-surface-1-0');
+  expect(base.normalMap).toBe(source.normalMap);
+  programs.cancel(model);
+  base.dispose();
+  expect(releases).toHaveBeenCalledTimes(2);
   programs.clear();
 });
 

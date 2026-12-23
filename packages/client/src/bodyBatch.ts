@@ -31,7 +31,7 @@ class BodyCache {
     }
   }
 
-  /** 首次看到同体型的其他玩家时预热。换装不等后台，迟到的结果只填缓存。 */
+  /** 地图上首次出现该体型时预热。换装不等后台，迟到的结果只填缓存。 */
   prepare(): void {
     if (this.requested || typeof Worker === 'undefined') return;
     this.requested = true;
@@ -113,7 +113,7 @@ function compatible(skin: Part, mesh: Part): boolean {
 }
 
 /** 只对共用全部顶点属性和绑定姿势的玩家皮肤合批。非标准模型沿用逐层绘制。 */
-export function bindPlayerBody(root: Object3D, remote: boolean) {
+export function bindPlayerBody(root: Object3D, remote: boolean, preloadSelf = false) {
   const meshes: Part[] = [];
   root.traverse(node => {
     const mesh = node as Part;
@@ -130,7 +130,7 @@ export function bindPlayerBody(root: Object3D, remote: boolean) {
     cache = new BodyCache(original, skin, parts);
     bodies.set(original, cache);
   }
-  if (remote) cache.prepare();
+  if (remote || preloadSelf) cache.prepare();
   // SkeletonUtils 会为每个网格单独克隆骨架。眼睛、眉毛与身体可共用本角色的骨骼纹理。
   for (const mesh of meshes) {
     if (!mesh.skeleton.boneTexture && sameBones(skin, mesh)) mesh.skeleton = skin.skeleton;

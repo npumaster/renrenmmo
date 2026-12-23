@@ -8,7 +8,7 @@ import { EnhancePanel } from './enhancePanel';
 import type { ForgePhase } from './enhancePanel';
 import * as THREE from 'three';
 import { clone as cloneSkeleton } from 'three/addons/utils/SkeletonUtils.js';
-import { buildPropBatches, disposePropBatch } from './propBatches';
+import { buildPropBatches, disposePropBatch, marketPrograms } from './propBatches';
 import type { Decoration } from './propBatches';
 import { PROP_PACKS, queueRemainingProps, takeSceneModel, type SceneModels } from './entryModels';
 import { WorldLabel } from './worldLabels';
@@ -37,6 +37,10 @@ import type { LocalPlayer } from './localPlayer';
 import type { RuneOffer } from './enhancePanel';
 import type { WorldReflections } from './daylight';
 import { itemIcon, uiText } from './ui';
+
+function spentPropBudget(start: number): boolean {
+  return typeof requestAnimationFrame !== 'undefined' && performance.now() - start >= 2;
+}
 
 const ERRORS: Record<InteractionError, string> = {
   invalid: '这个操作不可用',
@@ -104,6 +108,8 @@ export class InteractionView {
   private readonly decorations: Decoration[] = [];
   private supplies?: ReturnType<typeof isleSupplies>;
   private readonly batches: THREE.Mesh[] = [];
+  private propFrame?: Promise<void>;
+  private cancelPropFrame?: () => void;
   private readonly resources: THREE.Object3D[] = [];
   private selected: WorldObject | null = null;
   private selectedAt = 0;
@@ -156,6 +162,11 @@ export class InteractionView {
   ) {
     this.fragments = new HarvestFx(scene);
     this.effects = new CampEffects(scene, map.sites?.objects ?? [], undefined, map.obstacles.filter(o => o.kind === 'house'));
+    // 营火和壁灯都用同一种带贴图的精灵。只预热现有对象，不给导入的灯光代码加游戏依赖。
+    if (reflections.surfaces.programs) {
+      const sprite = scene.getObjectByProperty('isSprite', true);
+      if (sprite instanceof THREE.Sprite && sprite.material.map) reflections.surfaces.programs.queue('scene-sprite', sprite);
+    }
     this.forgePanel = new EnhancePanel(hud.itemTooltip);
     this.forgePanel.onClose = () => this.close();
     this.forgePanel.onEnhance = (index, item, target, mode) => this.enhance(index, item, target, mode);
@@ -295,6 +306,7 @@ export class InteractionView {
     const [log,bundle,nature]=await Promise.all([load('wood_log'),load('firewood'),
       this.nature?.trees.size ? this.nature : loadNatureAssets()]);
     if (this.disposed) return;
+    let start = performance.now();
     for (const t of sites) {
       const o=t.object;
       if (o.kind==='hearth') {
@@ -318,6 +330,12 @@ export class InteractionView {
         t.tree.update(performance.now(),this.states.get(o.id)?.phase==='cooldown');
         t.marker.position.y=2.2;
       }
+      // 每棵树都要按实际高度调整树干并重算边界。木材包迟到时不能一次处理整个林场。
+      if (spentPropBudget(start)) {
+        await this.nextPropFrame();
+        if (this.disposed) return;
+        start = performance.now();
+      }
     }
     const central=this.targets.find(t=>t.object.mine==='core');
     if (central && !this.supplies) {
@@ -338,6 +356,17 @@ export class InteractionView {
     return this.map.obstacles.filter(o => o.kind === 'stall').sort((a,b) => distance(a) - distance(b))[0];
   }
 
+  /** 林场和摊位可能同时装配，退出时要唤醒所有等待者。 */
+  private nextPropFrame(): Promise<void> {
+    return this.propFrame ??= new Promise<void>(resolve => {
+      const done = () => {
+        this.propFrame = this.cancelPropFrame = undefined;
+        resolve();
+      };
+      const frame = requestAnimationFrame(done);
+      this.cancelPropFrame = () => { cancelAnimationFrame(frame); done(); };
+    });
+  }
   private async loadProps(): Promise<void> {
     let changed = false;
     try {
@@ -347,7 +376,7 @@ export class InteractionView {
         const file = `props/${pack}.glb`;
         // 已解析的包可能同时就绪，避免在一个微任务队列里连续装配整个村庄。
         if (changed && this.sceneModels?.has(file)) {
-          await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+          await this.nextPropFrame();
           if (this.disposed) return;
         }
         const gltf = await takeSceneModel(file, this.sceneModels);
@@ -358,6 +387,20 @@ export class InteractionView {
         }
         this.reflections.lightItem(gltf.scene);
         this.reflections.surfaces.prepareScenery(gltf.scene);
+        const programs = this.reflections.surfaces.programs;
+        if (pack === 'market' && programs && typeof requestAnimationFrame !== 'undefined') {
+          const models = marketPrograms(gltf.scene);
+          const pending = [...models].map(([key, mesh]) => programs.queueBeforeShow('market-' + key, mesh));
+          // 已经进场时只推迟摊位的装配，不阻塞渲染。繁忙设备到期后按原流程出画。
+          const deadline = performance.now() + 350;
+          while (pending.some(waiting => waiting?.()) && performance.now() < deadline) {
+            await this.nextPropFrame();
+            if (this.disposed) {
+              for (const mesh of models.values()) programs.cancel(mesh);
+              return;
+            }
+          }
+        }
         const create = (
           name: string,
           height: number,
@@ -411,6 +454,7 @@ export class InteractionView {
             );
             t.root.add(model);
             if (t.object.kind === 'chest') {
+              if (t.object.model === 'Chest_Wood') programs?.queueWhenIdle('wooden-chest', t.root);
               t.mixer = new THREE.AnimationMixer(model);
               t.clips = gltf.animations.filter((a) => a.name.startsWith(t.object.model + ':'));
               this.animate(t, true);
@@ -429,7 +473,8 @@ export class InteractionView {
           const root = create(name, height, width, depth, diameter);
           root.position.set(x, 0, z);
           root.rotation.y = yaw;
-          this.scene.add(root);
+          // 首次加载先显示原件。补包时旧批次仍在显示，避免新铁匠铺与旧摊位重叠。
+          if (!this.batches.length) this.scene.add(root);
           // 以营火或村庄铁砧为中心，避免同一组摆件被网格边界拆开。
           const camp = pack === 'camp';
           const anchor = this.targets.find(({ object }) =>
@@ -440,8 +485,10 @@ export class InteractionView {
             (riverBank(this.map, x, z) === 'island' ? (z < 95 ? 'isleQuarry' : 'isleCamp') : Math.floor(x / 16) + ':' + Math.floor(z / 16));
           this.decorations.push({ root, x, z, area });
         };
-        if (pack === 'camp')
-          for (const prop of this.map.sites?.props ?? [])
+        if (pack === 'camp') {
+          // 营地和野外景点有一百多件摆设。创建原件也要让帧，不把整包克隆和合批挤在一起。
+          let start = performance.now();
+          for (const prop of this.map.sites?.props ?? []) {
             add(
               prop.model,
               prop.x,
@@ -452,6 +499,12 @@ export class InteractionView {
               Infinity,
               prop.model === 'Wagon' ? 2.8 : 0.95,
             );
+            if (!spentPropBudget(start)) continue;
+            await this.nextPropFrame();
+            if (this.disposed) return;
+            start = performance.now();
+          }
+        }
         if (pack === 'market') {
           let i = 0;
           const forges = this.targets.filter((t) => t.object.kind === 'forge');
@@ -494,11 +547,13 @@ export class InteractionView {
             const x = stall.x + stall.w / 2,
               z = stall.z + stall.d / 2;
             // 商铺层中对应摊位的整组物品隐藏，由铁匠摊位替换。
-            for (const d of this.decorations)
+            for (let i = this.decorations.length - 1; i >= 0; i--) {
+              const d = this.decorations[i];
               if (Math.hypot(d.x - x, d.z - z) < 1.8) {
                 d.root.removeFromParent();
-                d.root.visible = false;
+                this.decorations.splice(i, 1);
               }
+            }
             add('Stall_Blacksmith', x, z, 1.8, 0, stall.w - 0.1, stall.d - 0.1);
             [
               'Sign_Blacksmith',
@@ -519,26 +574,44 @@ export class InteractionView {
       }
     } finally {
       // 后续包下载失败时，已到达的摊位也应合批。重试成功会整体替换旧批次。
-      if (!this.disposed && this.decorations.length && changed) this.batchDecorations();
+      if (!this.disposed && this.decorations.length && changed) await this.batchDecorations();
     }
   }
-  private clearBatches(): void {
-    for (const root of this.batches) {
+  private clearBatches(batches = this.batches): void {
+    for (const root of batches) {
       this.reflections.surfaces.programs?.cancel(root);
       disposePropBatch(root);
     }
-    this.batches.length = 0;
+    batches.length = 0;
   }
-  private batchDecorations(): void {
-    const batches = buildPropBatches(this.decorations);
-    this.clearBatches();
-    for (const d of this.decorations) d.root.visible = false;
-    for (const root of batches) {
-      this.scene.add(root);
-      if (root.geometry.hasAttribute('propLayer') && !Array.isArray(root.material))
-        this.reflections.surfaces.programs?.queue(root.material.customProgramCacheKey(), root);
+  private async batchDecorations(): Promise<void> {
+    const batches: THREE.Mesh[] = [];
+    let start = performance.now();
+    try {
+      for (const root of buildPropBatches(this.decorations)) {
+        if (root) {
+          batches.push(root);
+          if (root.geometry.hasAttribute('propLayer') && !Array.isArray(root.material))
+            this.reflections.surfaces.programs?.queue(root.material.customProgramCacheKey(), root);
+        }
+        // 装饰包可能在玩家已跑动时才下完。给本帧留出走位和绘制时间，后台退出也能取消。
+        if (!spentPropBudget(start)) continue;
+        await this.nextPropFrame();
+        if (this.disposed) return;
+        start = performance.now();
+      }
+      this.clearBatches();
+      // invisible 仍会随地图更新整个子树的矩阵。移出场景，但保留有效摆件供补包后重建。
+      for (const d of this.decorations) {
+        d.root.visible = false;
+        d.root.removeFromParent();
+      }
+      for (const root of batches) this.scene.add(root);
+      this.batches.push(...batches);
+      batches.length = 0;
+    } finally {
+      this.clearBatches(batches);
     }
-    this.batches.push(...batches);
   }
   workSite(id:string) {
     const t = this.targets.find(t => t.object.id === id);
@@ -1101,6 +1174,7 @@ export class InteractionView {
   }
   dispose(): void {
     this.disposed = true;
+    this.cancelPropFrame?.();
     this.close();
     this.effects.dispose();
     if (this.supplies) for (const pile of Object.values(this.supplies)) {
@@ -1115,6 +1189,7 @@ export class InteractionView {
     this.prompt.replaceChildren();
     this.panel.remove();
     for (const t of this.targets) {
+      if (t.object.kind === 'chest') this.reflections.surfaces.programs?.cancel(t.root);
       t.tree?.dispose();
       t.mixer?.stopAllAction();
       const skeletons = new Set<THREE.Skeleton>();

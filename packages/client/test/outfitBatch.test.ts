@@ -61,6 +61,49 @@ describe('蒙皮服装合批', () => {
     }
   });
 
+  it('交错属性按各自起点和步长复制量化分量，不把填充字节混入顶点', () => {
+    const source = new THREE.MeshStandardMaterial();
+    const parts = [5, 8].map((stride, part) => {
+      const geometry = new THREE.PlaneGeometry();
+      const values = new Int16Array(stride * 4).fill(99);
+      const offset = 1 + part;
+      for (let i = 0; i < 4; i++) values.set([-32768, part * 4 + i, 32767], offset + i * stride);
+      const data = new THREE.InterleavedBuffer(values, stride);
+      geometry.setAttribute('normal', new THREE.InterleavedBufferAttribute(data, 3, offset, true));
+      geometry.setAttribute('skinIndex', new THREE.Uint8BufferAttribute(new Uint8Array(16), 4));
+      geometry.setAttribute('skinWeight', new THREE.Float32BufferAttribute(new Float32Array(16).fill(.25), 4));
+      const mesh = new THREE.SkinnedMesh(geometry, source.clone());
+      mesh.bind(new THREE.Skeleton([new THREE.Bone()]));
+      return outfitPart(mesh, source)!;
+    });
+    const restore = batchOutfit(parts)!;
+    const { normal } = parts[0].mesh.geometry.attributes;
+    expect(normal.normalized).toBe(true);
+    expect(normal.array).toEqual(new Int16Array(Array.from({ length: 8 }, (_, i) => [-32768, i, 32767]).flat()));
+    restore();
+    expect(parts[0].mesh.geometry.attributes.normal).toBeInstanceOf(THREE.InterleavedBufferAttribute);
+  });
+
+  it('顶点总数超过 65535 时保留完整索引，越界三角形保留独立网格', () => {
+    const source = new THREE.MeshStandardMaterial(), vertices = 32768;
+    const parts = [0, 1].map(() => {
+      const geometry = new THREE.BufferGeometry();
+      geometry.setIndex([0, 1, vertices - 1]);
+      geometry.setAttribute('position', new THREE.BufferAttribute(new Int16Array(vertices * 3), 3));
+      geometry.setAttribute('skinIndex', new THREE.BufferAttribute(new Uint8Array(vertices * 4), 4));
+      geometry.setAttribute('skinWeight', new THREE.BufferAttribute(new Float32Array(vertices * 4).fill(.25), 4));
+      const mesh = new THREE.SkinnedMesh(geometry, source.clone());
+      mesh.bind(new THREE.Skeleton([new THREE.Bone()]));
+      return outfitPart(mesh, source)!;
+    });
+    const restore = batchOutfit(parts)!;
+    expect(parts[0].mesh.geometry.index!.array).toEqual(new Uint32Array([0, 1, 32767, 32768, 32769, 65535]));
+    restore();
+    parts[1].mesh.geometry.index!.setX(2, vertices);
+    expect(batchOutfit(parts)).toBeUndefined();
+    expect(parts.every(part => part.mesh.visible)).toBe(true);
+  });
+
   it('关节编号跨过 255 时扩容，合批和拆分分别释放单件和合并后的骨骼纹理', () => {
     const source = new THREE.MeshStandardMaterial();
     const geometry = new THREE.PlaneGeometry();

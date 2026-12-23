@@ -1,5 +1,5 @@
 import { DayClock } from './dayClock';
-import { MonsterClock } from './interpolation';
+import { MonsterClock, SnapshotClock } from './interpolation';
 import { VALLEY_DAY_MS, CHAT_VERSION, CLOSE_CLIENT_TIMEOUT, CLOSE_MAP_MISMATCH, decodeServerPacket,
   decodeSnapshot, encode, GAME_PROTOCOL_VERSION, MAP_LAYOUT_VERSION, WS_PATH } from '@mmo/shared';
 import type { ClientMsg, ServerMsg } from '@mmo/shared';
@@ -33,6 +33,7 @@ export class Net {
   private ws: WebSocket | null = null;
   private offset = 0;
   private readonly sky = new DayClock();
+  private players = new SnapshotClock();
   private monsters = new MonsterClock();
   private samples: ClockSample[] = [];
   private pingTimer: ReturnType<typeof setTimeout> | undefined;
@@ -57,6 +58,7 @@ export class Net {
     let lastFrame = 0;
     let awaitingKeyframe = false;
     this.ws = ws;
+    this.players = new SnapshotClock();
     this.monsters = new MonsterClock();
     this.samples = [];
     this.pingsSent = 0;
@@ -85,7 +87,9 @@ export class Net {
         }
         lastFrame = frame.seq;
         awaitingKeyframe = false;
-        this.monsters.observe(frame.time, this.serverNow());
+        const serverNow = this.serverNow();
+        this.players.observe(frame.time, serverNow);
+        this.monsters.observe(frame.time, serverNow);
         this.onMessage({ t: 'snap', time: frame.time, entities: frame.entities });
         return;
       }
@@ -156,6 +160,11 @@ export class Net {
   /** 估算的当前服务器时间（毫秒，和快照里的 time 是同一个时钟）。 */
   serverNow(): number {
     return performance.now() + this.offset;
+  }
+
+  playerTime(): number {
+    const now = performance.now();
+    return this.players.sample(now, now + this.offset);
   }
 
   /** 怪物入场和逐帧插值共用。战斗和校时仍用 serverNow。 */

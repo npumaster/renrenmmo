@@ -1,9 +1,29 @@
 import * as THREE from 'three';
 import type { Appearance } from '@mmo/shared';
-import type { ScenePrograms } from './renderer';
+import type { GameRenderer, ScenePrograms } from './renderer';
 
 export const PACKED_OCCLUSION = 0.75;
 const RETRY_DELAYS_MS = [1000, 4000, 15000];
+
+/** r187 把各向异性计入纹理缓存键。独占的静态 2D 图只改采样参数，避免重新上传像素和生成 mipmap。 */
+function updateSampler(renderer: THREE.WebGLRenderer, texture: THREE.Texture, samples: number): boolean {
+  if (texture.constructor !== THREE.Texture || texture.isRenderTargetTexture ||
+      texture.type !== THREE.UnsignedByteType || texture.magFilter === THREE.NearestFilter ||
+      (texture.minFilter !== THREE.LinearMipmapLinearFilter && texture.minFilter !== THREE.NearestMipmapLinearFilter)) return false;
+  const current = renderer.properties.get(texture) as { __webglTexture?: WebGLTexture; __version?: number } | undefined;
+  // 从未出画、内容有更新或上下文刚恢复时仍由 Three.js 按最新参数上传。
+  if (!current?.__webglTexture || current.__version !== texture.version) return false;
+  const gl = renderer.getContext();
+  if (gl.isContextLost()) return false;
+  const ext = renderer.extensions.get('EXT_texture_filter_anisotropic') as EXT_texture_filter_anisotropic | null;
+  if (!ext) return false;
+  // 在场景提交之前执行，绑定状态必须和渲染器缓存保持一致。
+  renderer.state.activeTexture(gl.TEXTURE0);
+  renderer.state.bindTexture(gl.TEXTURE_2D, current.__webglTexture, gl.TEXTURE0);
+  gl.texParameterf(gl.TEXTURE_2D, ext.TEXTURE_MAX_ANISOTROPY_EXT, samples);
+  renderer.state.unbindTexture();
+  return true;
+}
 
 /** 只复用明确标为 ORM 的线性数据图。普通粗糙度贴图的红通道不保证有意义。 */
 export function usePackedOcclusion(geometry: THREE.BufferGeometry, material: THREE.MeshStandardMaterial): void {
@@ -25,30 +45,48 @@ interface Atlas {
   retryTimer?: ReturnType<typeof setTimeout>;
 }
 
+// WebGL 恢复时仅销毁旧显存记录。解码后的位图要留到整套替换、卸下或离场才关闭。
+const bitmaps = new WeakMap<THREE.Texture, ImageBitmap>();
+
+function releaseTexture(texture: THREE.Texture): void {
+  texture.dispose();
+  bitmaps.get(texture)?.close();
+  bitmaps.delete(texture);
+}
+
 /** 保留解码后的像素，防止远处角色回到视野时在同一帧解码整套大图。 */
 async function loadSurfaceTexture(url: string): Promise<THREE.Texture> {
-  const texture: THREE.Texture<HTMLImageElement | ImageBitmap> = await new THREE.TextureLoader().loadAsync(url);
-  if (typeof createImageBitmap !== 'function') return texture;
+  if (typeof createImageBitmap !== 'function') return new THREE.TextureLoader().loadAsync(url);
+  // 从 HTMLImageElement 创建位图会在 load 回调中同步解码。直接交给浏览器异步解码压缩数据。
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`加载增强贴图失败 ${response.status} ${url}`);
+  const blob = await response.blob();
   try {
     // 这些图和 glTF 一样不翻转 Y。色图由纹理的 SRGBColorSpace 处理，法线和 ORM 保留原值。
-    const bitmap = await createImageBitmap(texture.image, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
-    texture.image = bitmap;
-    const close = () => {
-      texture.removeEventListener('dispose', close);
-      bitmap.close();
-    };
-    texture.addEventListener('dispose', close);
+    const bitmap = await createImageBitmap(blob, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
+    const texture = new THREE.Texture(bitmap);
+    texture.needsUpdate = true;
+    bitmaps.set(texture, bitmap);
+    return texture;
   } catch {
-    // 部分浏览器无法按指定色彩选项创建位图，沿用已经加载的图片。
+    // 旧版 WebView 可能不支持颜色选项。复用已下载的文件，避免再次请求。
+    const local = URL.createObjectURL(blob);
+    try {
+      return await new THREE.TextureLoader().loadAsync(local);
+    } finally {
+      URL.revokeObjectURL(local);
+    }
   }
-  return texture;
 }
 
 /** 同一个渲染器里，同套服装共用三张图，同体型共用两张图。只改角色材质副本。 */
 export class SurfaceDetails {
   programs?: ScenePrograms;
+  uploader?: Pick<GameRenderer, 'initTexture'>;
   private readonly atlases = new Map<string, Atlas>();
+  private readonly uploads = new Map<Atlas, { key: string; attempt: number; textures: THREE.Texture[]; next: number }>();
   private readonly scenery = new Set<THREE.Texture>();
+  private readonly sources = new Map<THREE.Texture['source'], THREE.Texture | null>();
   private pendingFilters?: Iterator<THREE.Texture>;
   private high = false;
 
@@ -66,8 +104,39 @@ export class SurfaceDetails {
     }
   }
 
-  /** Three.js 改各向异性时会重传贴图。地图每帧只改一张，再次切档时按最新档位从头核对。 */
-  updateSceneryFilter(): void {
+  /** 上下文丢失后不能继续使用旧显存。已解码的整套和只上传一部分的图集均从首张重传。 */
+  resetUploads(): void {
+    for (const upload of this.uploads.values()) {
+      for (let i = 0; i < upload.next; i++) upload.textures[i].dispose();
+      upload.next = 0;
+    }
+    for (const [key, atlas] of this.atlases) {
+      const textures = this.detach(atlas);
+      if (!textures) continue;
+      for (const texture of textures) texture.dispose();
+      this.uploads.set(atlas, { key, attempt: 0, textures, next: 0 });
+    }
+  }
+
+  /** 地图每帧最多上传一张增强图或调整一张场景图。整套就绪后才同时替换所有使用者。 */
+  updateTextures(): void {
+    if (this.programs?.contextLost) return;
+    if (this.uploader) for (const [atlas, upload] of this.uploads) {
+      try {
+        this.uploader.initTexture(upload.textures[upload.next]);
+      } catch (error) {
+        // 增强图是可选资源。上传异常不能中断下一帧，也不能把只传了一部分的纹理交给材质。
+        console.warn('增强贴图上传失败，继续使用内嵌图。', error);
+        this.release(atlas);
+        this.retry(upload.key, atlas, upload.attempt);
+        return;
+      }
+      if (++upload.next === upload.textures.length) {
+        this.uploads.delete(atlas);
+        this.activate(atlas, upload.textures);
+      }
+      return;
+    }
     if (!this.pendingFilters) return;
     const next = this.pendingFilters.next();
     if (next.done) this.pendingFilters = undefined;
@@ -78,8 +147,10 @@ export class SurfaceDetails {
     if (!texture.generateMipmaps) return;
     const samples = Math.max(1, Math.min(this.maxAnisotropy, this.high ? 8 : 2));
     if (texture.anisotropy === samples) return;
+    const applied = this.sources.get(texture.source) === texture && this.uploader instanceof THREE.WebGLRenderer &&
+      updateSampler(this.uploader, texture, samples);
     texture.anisotropy = samples;
-    texture.needsUpdate = true;
+    if (!applied) texture.needsUpdate = true;
   }
 
   /** 房屋与场景装饰按地图独立加载，贴图由原资源包释放。 */
@@ -100,6 +171,8 @@ export class SurfaceDetails {
         for (const texture of [material.map, material.normalMap, material.roughnessMap]) {
           if (!texture || this.scenery.has(texture)) continue;
           this.scenery.add(texture);
+          // 同一 Source 的不同 Texture 可能共用显存，保留 Three.js 的分配和引用计数逻辑。
+          this.sources.set(texture.source, this.sources.has(texture.source) ? null : texture);
           this.filter(texture);
         }
       }
@@ -139,7 +212,7 @@ export class SurfaceDetails {
   }
 
   private request(key: string, atlas: Atlas, attempt = 0): void {
-    if (atlas.pending || atlas.textures || atlas.retryTimer !== undefined) return;
+    if (atlas.pending || atlas.textures || this.uploads.has(atlas) || atlas.retryTimer !== undefined) return;
     const channels = key.startsWith('skin_') ? ['Normal', 'ORM'] : ['Normal', 'ORM', 'BaseColor'];
     const pending = Promise.allSettled(channels.map(async channel => {
       const name = key + '_' + channel;
@@ -156,21 +229,29 @@ export class SurfaceDetails {
       const current = atlas.pending === pending;
       if (current) atlas.pending = undefined;
       if (!current || textures.length !== channels.length) {
-        for (const texture of textures) texture.dispose();
-        // 同一套图只有一个重试计时器。连续失败时保留内嵌图，后续新穿戴仍可重新请求。
-        const delay = RETRY_DELAYS_MS[attempt];
-        if (current && delay !== undefined) {
-          atlas.retryTimer = setTimeout(() => {
-            atlas.retryTimer = undefined;
-            this.request(key, atlas, attempt + 1);
-          }, delay);
-        }
+        for (const texture of textures) releaseTexture(texture);
+        if (current) this.retry(key, atlas, attempt);
         return;
       }
-      atlas.textures = textures;
-      for (const material of atlas.users.keys()) this.apply(material, textures);
+      if (this.uploader) this.uploads.set(atlas, { key, attempt, textures, next: 0 });
+      else this.activate(atlas, textures);
     });
     atlas.pending = pending;
+  }
+
+  // 同一套图只有一个重试计时器。连续失败时保留内嵌图，后续新穿戴仍可重新请求。
+  private retry(key: string, atlas: Atlas, attempt: number): void {
+    const delay = RETRY_DELAYS_MS[attempt];
+    if (delay === undefined) return;
+    atlas.retryTimer = setTimeout(() => {
+      atlas.retryTimer = undefined;
+      this.request(key, atlas, attempt + 1);
+    }, delay);
+  }
+
+  private activate(atlas: Atlas, textures: THREE.Texture[]): void {
+    atlas.textures = textures;
+    for (const material of atlas.users.keys()) this.apply(material, textures);
   }
 
   private apply(material: Material, [normal, orm, color]: THREE.Texture[]): void {
@@ -191,25 +272,38 @@ export class SurfaceDetails {
 
   private release(atlas: Atlas): void {
     atlas.pending = undefined;
+    const upload = this.uploads.get(atlas);
+    if (upload) {
+      this.uploads.delete(atlas);
+      for (const texture of upload.textures) releaseTexture(texture);
+    }
     if (atlas.retryTimer !== undefined) {
       clearTimeout(atlas.retryTimer);
       atlas.retryTimer = undefined;
     }
-    if (!atlas.textures) return;
+    const textures = this.detach(atlas);
+    if (textures) for (const texture of textures) releaseTexture(texture);
+  }
+
+  private detach(atlas: Atlas): THREE.Texture[] | undefined {
+    const textures = atlas.textures;
+    if (!textures) return;
     for (const [material, original] of atlas.users) {
       Object.assign(material, original);
       material.needsUpdate = true;
     }
-    for (const texture of atlas.textures) texture.dispose();
     atlas.textures = undefined;
+    return textures;
   }
 
   dispose(): void {
     this.programs?.clear();
     this.programs = undefined;
+    this.uploader = undefined;
     this.pendingFilters = undefined;
     for (const atlas of this.atlases.values()) this.release(atlas);
     this.atlases.clear();
     this.scenery.clear();
+    this.sources.clear();
   }
 }

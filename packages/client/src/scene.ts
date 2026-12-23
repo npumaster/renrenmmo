@@ -42,7 +42,15 @@ export class WorldScene {
     this.reflections = isWebGPU(renderer)
       ? new WorldReflections('webgpu', renderer.getMaxAnisotropy())
       : new WorldReflections(renderer.extensions, renderer.capabilities.getMaxAnisotropy());
-    if (!isWebGPU(renderer)) this.reflections.surfaces.programs = new ScenePrograms(renderer);
+    const surfaces = this.reflections.surfaces;
+    if (!isWebGPU(renderer)) surfaces.programs = new ScenePrograms(renderer, () => {
+      // 在旧上下文失效时解除阴影目标的释放监听。恢复后让 Three.js 按当前尺寸重新创建。
+      const shadow = this.light.sun.shadow;
+      shadow.map?.dispose();
+      shadow.map = null;
+      surfaces.resetUploads();
+    });
+    surfaces.uploader = renderer;
     const scene = this.scene;
     scene.background = this.light.horizon;
     scene.fog = this.fog;
@@ -92,7 +100,7 @@ export class WorldScene {
 
   update(camera: THREE.Camera, seconds: number, local: Point, dt: number,
     sites?: ReadonlyMap<THREE.Object3D, THREE.Box3>): void {
-    this.reflections.surfaces.updateSceneryFilter();
+    this.reflections.surfaces.updateTextures();
     this.followSun(local.x, local.z);
     this.landscape.update(camera, seconds, local, dt, this.light, sites);
   }

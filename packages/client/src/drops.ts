@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { WorldLabel } from './worldLabels';
 import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
 import { ITEMS, MILITARY_STEEL_COLOR, MILITARY_STEEL_TINT } from '@mmo/shared';
@@ -8,6 +7,7 @@ import { equipmentArt, equipmentTint, isOutfitSkinMaterial, itemModelRef } from 
 import { weaponEnchantment } from './enchantments';
 import { tintOutfitMaterial } from './outfitMaterials';
 import { loadModelSource } from './modelSources';
+import { SceneModelLoader } from './sceneModelLoader';
 import { ModelSubscriptions } from './modelSubscriptions';
 import { disposeSkeletons } from './skinnedEquipment';
 import type { WeaponEdge } from './meleeEffects';
@@ -125,7 +125,7 @@ export interface ItemModel {
 /** 加载成功的物品模型。缺了哪个，哪种物品就用小方块代替。 */
 export type ItemAssets = Partial<Record<ItemId, ItemModel>>;
 
-const loader = new GLTFLoader();
+const loader = new SceneModelLoader();
 const loads = new WeakMap<ItemAssets, Map<ItemId, Promise<ItemModel | null>>>();
 const wearers = new WeakMap<ItemAssets, ModelSubscriptions<ItemId, ItemModel>>();
 const fileLoads = new Map<string, Promise<THREE.Object3D>>();

@@ -169,8 +169,8 @@ export class SceneryResources {
   }
 }
 
-// 只收纳已烘焙的地形和静态实例。风和逐实例裁剪只改着色器或实例缓冲。
-class SceneryGroup extends THREE.Group {
+// 只收纳局部变换固定的物件。新地块和房屋装配完成后整组挂入，风、淡出和裁剪不改局部矩阵。
+export class SceneryGroup extends THREE.Group {
   private readonly world = new THREE.Matrix4();
   private dirty = true;
 
@@ -207,6 +207,7 @@ export class Scenery {
   private readonly natureBatches = new Map<string, { layer: NatureLayer; variant: NatureVariant; entries: NaturePlacement[] }>();
 
   private rock?: THREE.InstancedMesh;
+  private pebble?: THREE.InstancedMesh;
 
   constructor(private readonly nature: NatureAssets | null = null, private readonly programs?: ScenePrograms) {}
 
@@ -255,6 +256,10 @@ export class Scenery {
         mesh.setMatrixAt(index, transform.matrix);
         mesh.setColorAt(index, color.setHex(tone));
       });
+      if (shape === 'pebble' && this.programs && !this.pebble) {
+        this.pebble = mesh;
+        this.programs.queueWhenIdle('landscape-pebble', mesh);
+      }
       this.addBatch(mesh);
       yield;
     }
@@ -291,6 +296,7 @@ export class Scenery {
   }
 
   private addBatch(mesh: THREE.InstancedMesh): void {
+    this.programs?.prepareShadow(mesh);
     mesh.computeBoundingSphere();
     mesh.computeBoundingBox();
     const bounds = mesh.boundingBox!.clone().expandByScalar(clipMargin(mesh));
@@ -318,7 +324,9 @@ export class Scenery {
   dispose(): void {
     // 预取中途离开时，尚未生成网格的实例数据也需要释放。
     if (this.rock) this.programs?.cancel(this.rock);
+    if (this.pebble) this.programs?.cancel(this.pebble);
     this.rock = undefined;
+    this.pebble = undefined;
     this.parts.clear();
     this.natureBatches.clear();
     for (const { mesh } of this.batches) mesh.dispose();
@@ -358,8 +366,13 @@ class InstanceClip {
       if (!inView(frustum, this.bounds[i], sun)) continue;
       if (this.visible[count] !== i) {
         this.visible[count] = i;
-        mesh.instanceMatrix.array.set(this.transforms.subarray(16*i,16*i+16),16*count);
-        if (this.colors) mesh.instanceColor!.array.set(this.colors.subarray(3*i,3*i+3),3*count);
+        // 镜头移动时可同时换入很多实例，逐项复制避免每次都创建两个临时数组视图。
+        const matrix = mesh.instanceMatrix.array;
+        for (let j = 0; j < 16; j++) matrix[16*count+j] = this.transforms[16*i+j];
+        if (this.colors) {
+          const color = mesh.instanceColor!.array;
+          for (let j = 0; j < 3; j++) color[3*count+j] = this.colors[3*i+j];
+        }
         first = Math.min(first, count);
         end = count + 1;
       }

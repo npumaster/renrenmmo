@@ -15,6 +15,7 @@ export interface SkillActor {
 type VisualEffectId = 'chargedStrike' | 'guard' | 'battleFury' | 'armorBreak' | 'armorBroken' | 'repel';
 
 interface ActorState {
+  id: number;
   actor: SkillActor;
   effects: Map<VisualEffectId, number>;
 }
@@ -60,7 +61,9 @@ export class SkillEffects {
   private readonly freeBursts: Burst[] = [];
   private readonly freeParticles: Particle[] = [];
   private readonly batch: SkillParticles;
-  private enhanced = new Set<number>();
+  private readonly enhanced = new Set<number>();
+  private readonly owners = new Set<number>();
+  private readonly candidates: number[] = [];
   private selfId = 0;
   private selectedId = 0;
   private attackerId = 0;
@@ -78,7 +81,7 @@ export class SkillEffects {
   track(id: number, actor: SkillActor, effects: readonly ActiveEffect[], now: number): void {
     if (this.disposed) return;
     this.remove(id);
-    this.actors.set(id, { actor, effects: new Map() });
+    this.actors.set(id, { id, actor, effects: new Map() });
     this.set(id, effects, now, true);
   }
 
@@ -162,16 +165,23 @@ export class SkillEffects {
   update(now: number, camera: THREE.Camera, selfId: number, selectedId: number, attackerId: number, low: boolean): void {
     if (this.disposed) return;
     this.selfId = selfId; this.selectedId = selectedId; this.attackerId = attackerId; this.low = low;
-    const candidates: number[] = [];
-    for (const [id, entry] of this.actors) {
-      if (!entry.actor.alive || !entry.actor.root.parent) entry.effects.clear();
-      for (const [skill, until] of entry.effects) if (until <= now) entry.effects.delete(skill);
-      if (this.trails.has(id) || entry.effects.size || this.bursts.some(b => b.owner === id) || this.particles.some(p => p.owner === id))
-        candidates.push(id);
+    // 一次收集仍有爆闪或余烬的归属。保留角色登记顺序，避免每个角色重复扫描全部粒子。
+    const { owners, candidates } = this;
+    owners.clear();
+    candidates.length = 0;
+    for (const burst of this.bursts) owners.add(burst.owner);
+    for (const particle of this.particles) owners.add(particle.owner);
+    for (const { id, actor, effects } of this.actors.values()) {
+      if (effects.size) {
+        if (!actor.alive || !actor.root.parent) effects.clear();
+        else for (const [skill, until] of effects) if (until <= now) effects.delete(skill);
+      }
+      if (id === selfId || !(this.trails.has(id) || effects.size || owners.has(id))) continue;
+      if (this.priority(id) > 0 || this.distance(id) <= (low ? 24 : 36) ** 2) candidates.push(id);
     }
     candidates.sort((a, b) => this.compare(a, b));
-    this.enhanced = new Set(candidates.filter(id => id !== selfId &&
-      (this.priority(id) > 0 || this.distance(id) <= (low ? 24 : 36) ** 2)).slice(0, low ? 4 : 8));
+    this.enhanced.clear();
+    for (let i = 0; i < Math.min(candidates.length, low ? 4 : 8); i++) this.enhanced.add(candidates[i]);
     this.enhanced.add(selfId);
     this.bursts.sort((a, b) => this.compare(a.owner, b.owner) || b.at - a.at);
     while (this.bursts.length > (low ? 12 : MAX_BURSTS)) this.freeBursts.push(this.bursts.pop()!);
@@ -203,8 +213,10 @@ export class SkillEffects {
         this.batch.quad('circle_03', this.point, 1 + t * 2, 1 + t * 2, trail.color, (1 - t) * .7, 0, true);
       }
     }
-    for (const [id, entry] of this.actors) for (const [skill, until] of entry.effects)
-      this.aura(entry.actor, skill, until, now, this.enhanced.has(id));
+    for (const { id, actor, effects } of this.actors.values()) {
+      if (effects.size) for (const [skill, until] of effects)
+        this.aura(actor, skill, until, now, this.enhanced.has(id));
+    }
     for (let i = this.bursts.length - 1; i >= 0; i--) {
       const burst = this.bursts[i];
       const age = now - burst.at;
@@ -369,6 +381,8 @@ export class SkillEffects {
   dispose(): void {
     this.disposed = true;
     this.drawnParticles = 0;
+    this.owners.clear();
+    this.candidates.length = 0;
     this.trails.clear(); this.actors.clear(); this.enhanced.clear(); this.bursts.length = this.particles.length = 0;
     this.freeBursts.length = this.freeParticles.length = 0;
     this.batch.dispose();

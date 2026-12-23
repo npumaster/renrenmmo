@@ -72,6 +72,7 @@ import { HitSparks } from './meleeEffects';
 import { FirearmEffects } from './firearmEffects';
 import { SkillEffects } from './skillEffects';
 import { disposeRenderer, isWebGPU, renderWorld, type GameRenderer } from './renderer';
+import { beginModelFrames } from './sceneModelLoader';
 import { CharacterPortraits } from './portraits';
 import { monsterPortraitRequest } from './portraitQueue';
 import { EntityView } from './entities';
@@ -214,6 +215,7 @@ export class Game {
   private readonly duelSession = new DuelSession();
   private readonly viewport = new THREE.Vector2();
   private readonly portraits: CharacterPortraits;
+  private readonly modelFrames: ReturnType<typeof beginModelFrames>;
   private readonly labels: LabelRenderer;
   private readonly world: WorldScene;
   private readonly soundtrack: ValleyAudio;
@@ -569,6 +571,7 @@ export class Game {
     // 场景容器位于 HUD 下方。调试面板独立挂载，避免窄屏上的读数被头像和小地图盖住。
     profile?.attach(document.body);
     this.renderer.setAnimationLoop(this.frame);
+    this.modelFrames = beginModelFrames();
   }
 
   showNearbySpeech(from: string, text: string): void {
@@ -1060,6 +1063,7 @@ export class Game {
     this.cancelKeyboard();
     this.autoAttack.reset();
     this.renderer.setAnimationLoop(null);
+    this.modelFrames.dispose();
     this.profile?.dispose();
     window.removeEventListener('resize', this.resize);
     window.removeEventListener('keydown', this.onTabKeyDown, true);
@@ -1245,8 +1249,8 @@ export class Game {
     if (info.mageCast) this.setMageCast(info.id, info.mageCast, info.mageCast.id, true);
     this.applySkillPose(info.id, info.effects ?? []);
     if (info.motion) this.applyCombatMotion(info.id, info.motion, true);
-    // enter 没有采样时间。怪物从当前画面的位置衔接，避免用收包时刻挤掉首段快照。
-    const initialTime = info.kind === 'monster' ? this.net.monsterTime() : this.net.serverNow();
+    // enter 没有采样时间。从当前画面的位置衔接，避免用收包时刻挤掉首段快照。
+    const initialTime = info.kind === 'monster' ? this.net.monsterTime() : this.net.playerTime();
     remote.buffer.push(initialTime, info.x, info.z, info.state === STATE_MOVING);
   }
 
@@ -2902,8 +2906,8 @@ export class Game {
       this.selfView.update(dt, this.rig.screenUp, now);
     }
 
-    // 怪物按实际收包情况调整显示时刻，其他玩家仍使用固定延迟。
-    const renderTime = this.net.serverNow() - INTERP_DELAY_MS;
+    // 其他玩家保持固定插值目标。快照迟到时两种时钟都只沿已知位置播放。
+    const playerTime = this.net.playerTime();
     const monsterTime = this.net.monsterTime();
     if (now >= this.nextCrowdAt) {
       this.nextCrowdAt = now + 250;
@@ -2925,7 +2929,7 @@ export class Game {
         remote.view.setForeground(foreground);
         if (foreground && !remote.dead) this.nearbyPlayers.push(remote.view);
       }
-      if (remote.buffer.sample(remote.kind === 'monster' ? monsterTime : renderTime, this.sample)) {
+      if (remote.buffer.sample(remote.kind === 'monster' ? monsterTime : playerTime, this.sample)) {
         remote.view.setPose(this.sample.x, this.sample.z, this.sample.moving && !remote.dead, undefined,
           remote.kind === 'player' ? this.combatFacing(remote.combatTargetId ?? 0, this.sample.x, this.sample.z) : undefined);
         if (remote.restAt && !this.sample.moving && !remote.dead) {
@@ -2943,7 +2947,8 @@ export class Game {
       if (remote.kind === 'player') remote.view.updateShadow(this.world.crowdShadows);
     }
     this.world.crowdShadows.finish();
-    for (const drop of this.drops.values()) drop.update(dt, renderTime + INTERP_DELAY_MS, this.rig.screenUp);
+    const dropTime = this.net.serverNow();
+    for (const drop of this.drops.values()) drop.update(dt, dropTime, this.rig.screenUp);
     this.updateMerchant(dt);
     this.updateWarehouse(dt);
     this.relics.update(this.local, this.local.hasMovement, this.selfDead, this.net.serverNow());
@@ -3026,6 +3031,7 @@ export class Game {
       corrections: this.local.corrections,
       serverNow: this.net.serverNow(),
     });
+    this.modelFrames.update(now);
     this.profile?.finish(now, this.renderer, this.quality, this.remotes.size, this.drops.size);
   };
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MonsterClock, SnapshotBuffer } from '../src/interpolation';
+import { MonsterClock, SnapshotBuffer, SnapshotClock } from '../src/interpolation';
 import type { Sample } from '../src/interpolation';
 
 function sampleAt(buffer: SnapshotBuffer, time: number): Sample | null {
@@ -63,6 +63,47 @@ describe('SnapshotBuffer', () => {
     // 最早的已经被丢掉，取很早的时间会落在仍保留的第一个快照上。
     expect(sampleAt(buffer, 0)?.x).toBe(68);
     expect(sampleAt(buffer, 9850)?.x).toBe(98.5);
+  });
+});
+
+describe('远端角色插值', () => {
+  it.each([30, 60, 120])('%i FPS 下其他玩家在稳定链路保持 150ms 延迟，不能在两份快照间周期性减速', fps => {
+    for (const age of [0, 33, 45, 50]) {
+      const clock = new SnapshotClock();
+      let next = 0;
+      for (let frame = 0; frame < fps * 4; frame++) {
+        const now = frame * 1000 / fps;
+        while (next + age <= now) {
+          clock.observe(next, next + age);
+          next += 100;
+        }
+        expect(clock.sample(now, now)).toBeCloseTo(now - 150, 5);
+      }
+    }
+  });
+
+  it.each([
+    ['玩家', 505, SnapshotClock], ['怪物', 505, MonsterClock],
+    ['玩家', 699, SnapshotClock], ['怪物', 699, MonsterClock],
+    ['玩家', 858, SnapshotClock], ['怪物', 858, MonsterClock],
+  ] as const)('%s 断流 %i ms 后补发多份快照，不能回放、外推或同帧跳过整段位移', (_, gap, Clock) => {
+    const clock = new Clock();
+    let last = -Infinity, latest = 0, next = 0;
+    for (let now = 30; now <= 6000; now += 10) {
+      // 浏览器仍在正常绘制。按实测收包间隔模拟断流，在恢复后的首帧一次性投入积压的快照。
+      while (next + 30 <= now && (next <= 1000 || now >= 1030 + gap)) {
+        clock.observe(next, now);
+        latest = next;
+        next += 100;
+      }
+      const displayed = clock.sample(now, now);
+      expect(displayed).toBeGreaterThanOrEqual(last);
+      expect(displayed).toBeLessThanOrEqual(latest);
+      if (now > 100) expect(displayed - last).toBeLessThanOrEqual(13.501);
+      if (now === 1530) expect(displayed).toBe(1000);
+      last = displayed;
+    }
+    expect(6000 - last).toBeLessThan(250);
   });
 });
 

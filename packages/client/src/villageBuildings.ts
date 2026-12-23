@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { WindowLights } from './valleyLight';
+import { SceneryGroup } from './scenery';
 import type { SurfaceDetails } from './surfaceDetails';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { SceneModelLoader } from './sceneModelLoader';
 import { takeSceneModel, type SceneModels } from './entryModels';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { houseDoorCells, houseRoom } from '@mmo/shared';
@@ -10,6 +11,23 @@ import type { CellRect, HouseObstacle, HouseSide, Obstacle, Point } from '@mmo/s
 const SIDES: readonly HouseSide[] = ['north', 'east', 'south', 'west'];
 const INTERIOR_LOAD_DISTANCE = 20;
 const INTERIOR_SHOW_DISTANCE = 12;
+
+/** WebGL 的双面透明物件先画背面再画正面。分别缓存材质，避免每扇窗每帧两次使程序失效。 */
+function prepareWindowPasses(front: THREE.Material): void {
+  if (!(front instanceof THREE.MeshStandardMaterial) || front.name !== 'MI_WindowGlass' ||
+      !front.transparent || front.side !== THREE.DoubleSide || front.forceSinglePass) return;
+  const back = front.clone();
+  back.side = THREE.BackSide;
+  front.side = THREE.FrontSide;
+  front.shadowSide ??= THREE.DoubleSide;
+  // r187 此时已经设置模型视图矩阵。沿用当前透明队列的位置和同一份几何体，阴影仍只提交一次。
+  front.onBeforeRender = (renderer, scene, camera, geometry, object, group) => {
+    back.opacity = front.opacity;
+    back.emissiveIntensity = front.emissiveIntensity;
+    renderer.renderBufferDirect(camera, scene, geometry, back, object, group as unknown as THREE.GeometryGroup);
+  };
+  front.addEventListener('dispose', () => back.dispose());
+}
 
 interface Fadable {
   group: THREE.Object3D;
@@ -35,7 +53,7 @@ interface HouseView {
 
 /** 房屋阻挡来自 shared；外观按视野分帧装配，进屋后单独处理遮挡。 */
 export class VillageBuildings {
-  readonly group = new THREE.Group();
+  readonly group = new SceneryGroup();
   private readonly houses: HouseView[];
   private readonly windows = new WindowLights();
   private readonly exteriorModels = new Map<string, THREE.Object3D>();
@@ -132,7 +150,7 @@ export class VillageBuildings {
   private requestInterior(): void {
     if (this.interiorRequested) return;
     this.interiorRequested = true;
-    void new GLTFLoader().loadAsync(`${import.meta.env.BASE_URL}models/village/interiors.glb`).then(gltf => {
+    void new SceneModelLoader().loadAsync(`${import.meta.env.BASE_URL}models/village/interiors.glb`).then(gltf => {
       if (!this.disposed) this.surfaces?.prepareScenery(gltf.scene, 'village');
       for (const house of this.houses) {
         const model = gltf.scene.getObjectByName(house.obstacle.houseId);
@@ -203,6 +221,10 @@ export class VillageBuildings {
     this.batchStatic(wallExterior);
     house.wallExterior = wallExterior;
     this.windows.bind(wallExterior);
+    // 仅处理外窗独立副本，室内淡出和 WebGPU 仍由各自的渲染路径负责。
+    if (this.surfaces?.programs) wallExterior.traverse(node => {
+      if (node instanceof THREE.Mesh && !Array.isArray(node.material)) prepareWindowPasses(node.material);
+    });
     high.traverse(child => {
       if (child instanceof THREE.Mesh) { child.castShadow = child.name !== 'floor'; child.receiveShadow = true; }
     });

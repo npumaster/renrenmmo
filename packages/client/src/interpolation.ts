@@ -18,44 +18,65 @@ const MAX_DELAY_MS = INTERP_DELAY_MS + INTERVAL;
 // 两个方向分别有 2cm 取整误差，前后步长之差的模最多约 5.7cm。
 const STEP_TOLERANCE = .06;
 
-/** 每条连接共用一个怪物显示时钟。用整份快照对时，静止怪物可能很久没有增量。 */
-export class MonsterClock {
+/** 同一条连接的同类实体共用播放进度。只改变画面取样时间，战斗、选敌和校时仍读原数据。 */
+export class SnapshotClock {
   private latest?: number;
+  private nextAge = 0;
   private delay = INTERP_DELAY_MS;
   private lastFrame?: number;
   private displayed = -Infinity;
 
+  /** 其他玩家的目标延迟固定，按整份快照推进，静止时可以没有实体增量。 */
   observe(time: number, serverNow: number): void {
     if (this.latest !== undefined && time <= this.latest) return;
-    // 留出下一个快照周期和少量抖动余量。延迟升高时立即记住，恢复后每秒收回 10ms。
-    const elapsed = this.latest === undefined ? 0 : time - this.latest;
-    const needed = serverNow - time + INTERVAL + RESERVE_MS;
-    this.delay = Math.min(MAX_DELAY_MS, Math.max(INTERP_DELAY_MS, needed, this.delay - elapsed * .01));
+    const age = serverNow - time;
+    this.nextAge = age + INTERVAL;
+    this.delay = this.targetDelay(this.delay, this.latest === undefined ? 0 : time - this.latest, age);
     this.latest = time;
+  }
+
+  protected targetDelay(_previous: number, _elapsed: number, _age: number): number {
+    return INTERP_DELAY_MS;
   }
 
   sample(now: number, serverNow: number): number {
     const target = serverNow - this.delay;
-    if (this.latest === undefined) return target;
+    const latest = this.latest;
+    if (latest === undefined) return target;
     const dt = this.lastFrame === undefined ? Infinity : now - this.lastFrame;
     this.lastFrame = now;
     // 切回前台或长时间断流后丢弃过期进度。普通校时和缓冲调整都不能倒放或跳帧。
-    if (dt > 500 || this.latest - this.displayed > 500) {
-      this.displayed = Math.max(this.displayed, Math.min(this.latest, target));
+    if (dt > 500 || latest - this.displayed > 1000) {
+      this.displayed = Math.max(this.displayed, Math.min(latest, target));
     } else if (dt > 0) {
       // 用本地帧间隔推进，约 300ms 消化小幅偏差，限制减速和追赶幅度。
-      const error = target - (this.displayed + dt);
-      const step = dt * (1 + Math.max(-.1, Math.min(.08, error / 300)));
-      const left = this.latest - this.displayed;
+      const next = this.displayed + dt;
+      // 只在预计下份快照到达后才消耗末段。稳定链路即使接近 150ms 也不应每 100ms 减速一次。
+      const spare = Math.max(0, serverNow - next - this.nextAge);
+      const reserve = Math.min(RESERVE_MS, spare);
+      // 缓冲不足时慢慢收回余量。连续多份快照同帧到达时加快恢复，仍不能跳过整段路线。
+      const error = Math.min(target - next, Math.max(spare * .08, spare - RESERVE_MS));
+      const limit = Math.min(.35, .08 + Math.max(0, error - RESERVE_MS) / 400);
+      const step = dt * (1 + Math.max(-.1, Math.min(limit, error / 300)));
+      const left = latest - this.displayed;
       // 意外迟到时在最后一小段已知路线上减速。没有下一个位置时绝不向前猜测。
-      const normal = Math.min(step, Math.max(0, left - RESERVE_MS));
+      const normal = Math.min(step, Math.max(0, left - reserve));
       this.displayed += normal;
       if (step > normal) {
-        const tail = (left - normal) * Math.exp(-(step - normal) / RESERVE_MS);
-        this.displayed = this.latest - (tail < .5 ? 0 : tail);
+        const tail = reserve ? (left - normal) * Math.exp(-(step - normal) / reserve) : 0;
+        this.displayed = latest - (tail < .5 ? 0 : tail);
       }
     }
     return this.displayed;
+  }
+}
+
+/** 怪物额外根据收包时间调整缓冲目标。 */
+export class MonsterClock extends SnapshotClock {
+  protected override targetDelay(previous: number, elapsed: number, age: number): number {
+    // 留出下一个快照周期和少量抖动余量。延迟升高时立即记住，恢复后每秒收回 10ms。
+    const needed = age + INTERVAL + RESERVE_MS;
+    return Math.min(MAX_DELAY_MS, Math.max(INTERP_DELAY_MS, needed, previous - elapsed * .01));
   }
 }
 

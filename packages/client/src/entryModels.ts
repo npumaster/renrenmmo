@@ -1,4 +1,5 @@
-import { GLTFLoader, type GLTF } from 'three/addons/loaders/GLTFLoader.js';
+import type { GLTF } from 'three/addons/loaders/GLTFLoader.js';
+import { SceneModelLoader } from './sceneModelLoader';
 import { protectedVillage, storyClue, villagePositions, type CharacterInfo, type ServerMsg } from '@mmo/shared';
 import { creatureModel, type CharacterAssets } from './entities';
 import { loadItemModel, type ItemAssets } from './drops';
@@ -20,7 +21,7 @@ type EntryView = { self: CharacterInfo; monsters: CharacterInfo[] };
 type Job = () => Promise<unknown>;
 
 function download(file: string): Promise<GLTF> {
-  return new GLTFLoader().loadAsync(`${import.meta.env.BASE_URL}models/${file}`);
+  return new SceneModelLoader().loadAsync(`${import.meta.env.BASE_URL}models/${file}`);
 }
 
 async function queueModel(file: string, models: SceneModels): Promise<void> {

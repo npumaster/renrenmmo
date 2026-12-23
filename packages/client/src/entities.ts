@@ -5,7 +5,7 @@ import type { MilitaryBadge } from '@mmo/shared';
 import type { MageCast, MageSpell } from '@mmo/shared';
 import * as THREE from 'three';
 import cues from './assets/audio/cues.json';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import type { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { WorldLabel } from './worldLabels';
 import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
 import {
@@ -27,6 +27,7 @@ import { bestSetGlow, SetGlow } from './setVisuals';
 import { tintOutfitMaterial } from './outfitMaterials';
 import { batchOutfit, outfitPart, type OutfitPart } from './outfitBatch';
 import { loadModelSource } from './modelSources';
+import { SceneModelLoader } from './sceneModelLoader';
 import { ModelSubscriptions } from './modelSubscriptions';
 import { bindPlayerBody } from './bodyBatch';
 import { optimizeCharacterShader } from './characterShader';
@@ -45,6 +46,7 @@ import type { JumpLanding, Stamp } from './footprints';
 import { SpeechBubble } from './speechBubble';
 import { updateSkinTint } from './skinTint';
 import { CreatureMaterials } from './creatureMaterials';
+import { queueCreatureTone } from './creaturePrograms';
 import { creatureLook } from './creatureLooks';
 import { creatureMotionRatio, creatureRate, creatureWalking } from './creatureGait';
 import { weaponEnchantment } from './enchantments';
@@ -252,7 +254,7 @@ export function creatureModel(kind: MonsterKind, level?: number): string {
 
 /** 体型和发型独立缓存。一个发型可以在多个体型上共用几何体和贴图。 */
 export class CharacterAssets {
-  private readonly loader = new GLTFLoader();
+  private readonly loader = new SceneModelLoader();
   private readonly pending = new Map<string, Promise<CharacterModel | null>>();
   private readonly ready = new Map<string, CharacterModel>();
   private readonly watchedFiles = new ModelSubscriptions<string, CharacterModel>(file => this.loadFile(file));
@@ -505,6 +507,7 @@ export class EntityView {
   private runningTurn: -1 | 0 | 1 = 0;
   private runDirection: keyof typeof RUN_BEARING = 'forward';
   private bodyBatch?: ReturnType<typeof bindPlayerBody>;
+  private pendingBodyLayers?: ReadonlySet<BodyLayer>;
   private stridePose: StridePose | null = null;
   private strideTarget = 0;
   private strideAngle = 0;
@@ -827,6 +830,7 @@ export class EntityView {
         return copy;
       });
       mesh.material = Array.isArray(mesh.material) ? copies : copies[0];
+      this.reflections?.surfaces.programs?.prepareShadow(mesh);
       if (copies.some(material => material.userData.creatureSkin === 1)) {
         const center = new THREE.Vector3();
         mesh.onBeforeRender = (renderer, _scene, camera) => {
@@ -841,7 +845,10 @@ export class EntityView {
     this.root.add(model);
     this.model = model;
     const programs = this.reflections?.surfaces.programs;
-    if (programs) this.creatureMaterials.queuePrograms(programs, `monster-${this.monsterKind}-${+!!look.tone}`, model);
+    if (programs) {
+      if (!look.tone) queueCreatureTone(programs, model, creatureLook(this.monsterKind!, Infinity));
+      this.creatureMaterials.queuePrograms(programs, `monster-${this.monsterKind}-${+!!look.tone}`, model);
+    }
     const mixer = new THREE.AnimationMixer(model);
     this.mixer = mixer;
     const action = (name: string) => {
@@ -942,7 +949,8 @@ export class EntityView {
         if (skin?.map) skinMap = skin.map;
       });
       this.applyBodyMaterials(model, skinMap);
-      if (this.player) this.bodyBatch = bindPlayerBody(model, this.remotePlayer);
+      // 主场景本人也会在跑动时收到迟到的服装。头像和造型预览没有地图贴图上传器。
+      if (this.player) this.bodyBatch = bindPlayerBody(model, this.remotePlayer, !!this.reflections?.surfaces.uploader);
       this.root.add(model);
       this.model = model;
       this.shadowDirty = true;
@@ -960,7 +968,10 @@ export class EntityView {
       if (this.player) this.stridePose = StridePose.fromModel(model);
       this.bindPose = source.scene;
       this.attachRelicBag();
-      this.refreshBaseLayers();
+      this.refreshBaseLayers(true);
+      // 身体合批先确认原始投影条件，再给实际参与绘制的网格配置深度材质。
+      const programs = this.reflections?.surfaces.programs;
+      if (programs) model.traverse(child => programs.prepareShadow(child));
       if (this.npc) this.attachNpcOutfit();
       for (const slot of EQUIP_SLOTS) if (this.equipment[slot]) this.attachItem(slot);
 
@@ -1493,6 +1504,8 @@ export class EntityView {
       mesh.bindMode = original.bindMode;
       mesh.bind(skeleton, original.bindMatrix.clone());
       mesh.castShadow = true;
+      this.reflections?.surfaces.programs?.prepareShadow(mesh);
+      if (!item && this.npc) this.reflections?.surfaces.programs?.queuePlainOutfit(mesh);
       mesh.receiveShadow = true;
       mesh.boundingSphere = CULLING_SPHERE;
       group.add(mesh);
@@ -1541,7 +1554,7 @@ export class EntityView {
     material.dispose();
   }
 
-  private refreshBaseLayers(): void {
+  private refreshBaseLayers(initial = false): void {
     this.clearPlayerLod();
     const hidden = new Set([...this.worn.values()].flatMap(worn => worn.covers));
     for (const cover of this.npcOutfit?.covers ?? []) hidden.add(cover);
@@ -1550,7 +1563,9 @@ export class EntityView {
         material.visible = !hidden.has(material.name as BodyLayer);
       }
     }
-    this.bodyBatch?.update(hidden);
+    // 身体首次装配需要立即建立投影。换装仍立即更新遮盖标记，只在绘制前为最终组合重算接缝。
+    if (initial) this.bodyBatch?.update(hidden);
+    else if (this.bodyBatch) this.pendingBodyLayers = hidden;
     this.shadowDirty = true;
     if (this.hairAnchor) this.hairAnchor.visible = !this.worn.has('head');
   }
@@ -1899,6 +1914,10 @@ export class EntityView {
   }
 
   update(dt: number, screenUp = THREE.Object3D.DEFAULT_UP, frameTime = performance.now()): void {
+    if (this.pendingBodyLayers) {
+      this.bodyBatch?.update(this.pendingBodyLayers);
+      this.pendingBodyLayers = undefined;
+    }
     if (this.outfitDirty) {
       // 同一帧内多个部位到达只拼一次，固定槽位顺序使不同到达顺序的玩家共用缓存。
       this.unbatchOutfit();
@@ -2058,6 +2077,7 @@ export class EntityView {
     this.worn.clear();
     this.npcOutfit = null;
     this.bindPose = null;
+    this.pendingBodyLayers = undefined;
     this.bodyBatch?.dispose();
     this.bodyBatch = undefined;
     if (this.model) {

@@ -226,6 +226,27 @@ describe('玩家身体合批', () => {
 });
 
 describe('后台准备玩家身体索引', () => {
+  it('造型预览不启动后台任务，地图本人先到也能与同体型的其他玩家共用结果', async () => {
+    const source = await load(), preview = player(source), self = player(source), other = player(source);
+    const postMessage = vi.fn<(job: BodyJob) => void>();
+    const worker = { postMessage, terminate: vi.fn(), onmessage: (_event: { data: Map<string, Uint16Array> }) => {} };
+    vi.stubGlobal('Worker', class { constructor() { return worker; } });
+    const before = bindPlayerBody(preview.root, false)!;
+    expect(postMessage).not.toHaveBeenCalled();
+    before.dispose();
+    const local = bindPlayerBody(self.root, false, true)!;
+    expect(postMessage).toHaveBeenCalledOnce();
+    const results = prepareBodyIndices(structuredClone(postMessage.mock.calls[0][0]));
+    worker.onmessage({ data: results });
+    const remote = bindPlayerBody(other.root, true)!;
+    expect(postMessage).toHaveBeenCalledOnce();
+    for (const batch of [local, remote]) batch.update(new Set(['Shirt']));
+    expect(self.skin.geometry.index!.array).toBe(results.get('Shirt'));
+    expect(other.skin.geometry).toBe(self.skin.geometry);
+    local.dispose();
+    remote.dispose();
+  });
+
   it('同一体型只发一个任务，不等后台即可换装，迟到结果不能替换当前模型', async () => {
     const source = await load(), a = player(source), b = player(source);
     const postMessage = vi.fn<(job: BodyJob) => void>(), terminate = vi.fn();

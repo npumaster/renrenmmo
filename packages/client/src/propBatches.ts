@@ -38,6 +38,17 @@ function materialGroup(mesh: THREE.Mesh): string {
   return m.uuid;
 }
 
+/** 只挑一个带顶点色的摊位部件和一个木牌。无顶点色的常规材质已随基础交互包出画。 */
+export function marketPrograms(root: THREE.Object3D): Map<string, THREE.Mesh> {
+  const models = new Map<string, THREE.Mesh>();
+  root.traverse(child => {
+    if (!(child instanceof THREE.Mesh)) return;
+    const key = materialGroup(child);
+    if (key === 'sign' || (key === 'trim' && child.geometry.hasAttribute('color'))) models.set(key, child);
+  });
+  return models;
+}
+
 /** 每套贴图用三个采样器，最多 12 个，给环境反射和阴影留出 WebGL 2 纹理单元。 */
 function trimMaterial(used: THREE.MeshStandardMaterial[]): THREE.MeshStandardMaterial {
   // 村庄使用四层，野外通常只用两层。复用第一层填满未用的采样器，让两地的
@@ -87,12 +98,16 @@ function trimMaterial(used: THREE.MeshStandardMaterial[]): THREE.MeshStandardMat
   return material;
 }
 
-function bake(mesh: THREE.Mesh, layer?: number): THREE.BufferGeometry {
-  const geometry = mesh.geometry.clone();
+function decode(source: THREE.BufferGeometry): THREE.BufferGeometry {
+  const geometry = new THREE.BufferGeometry();
+  geometry.setIndex(source.index);
   // glTF 使用量化整数。先解码再烘焙世界矩阵，避免坐标被截断。
-  for (const [name, attribute] of Object.entries(geometry.attributes)) {
+  for (const [name, attribute] of Object.entries(source.attributes)) {
     // 装饰包的顶点色均为归一化的 8 位 RGBA，保留原精度和体积。
-    if (name === 'color') continue;
+    if (name === 'color') {
+      geometry.setAttribute(name, attribute);
+      continue;
+    }
     const values = new Float32Array(attribute.count * attribute.itemSize);
     for (let i = 0; i < attribute.count; i++)
       for (let c = 0; c < attribute.itemSize; c++)
@@ -101,6 +116,17 @@ function bake(mesh: THREE.Mesh, layer?: number): THREE.BufferGeometry {
   }
   // 将交错存储的颜色转为独立属性，与下面补白的颜色格式一致。
   deinterleaveGeometry(geometry);
+  return geometry;
+}
+
+function bake(mesh: THREE.Mesh, decoded: Map<THREE.BufferGeometry, THREE.BufferGeometry>, layer?: number): THREE.BufferGeometry {
+  // 同一件摆设常在多个营地重复出现。只解码一次，世界变换始终写入独立副本。
+  let source = decoded.get(mesh.geometry);
+  if (!source) {
+    source = decode(mesh.geometry);
+    decoded.set(mesh.geometry, source);
+  }
+  const geometry = source.clone();
   if (layer !== undefined) {
     const count = geometry.attributes.position.count;
     geometry.setAttribute('propLayer', new THREE.BufferAttribute(new Uint8Array(count).fill(layer), 1));
@@ -120,10 +146,11 @@ function instancesOf(meshes: THREE.Mesh[]): THREE.InstancedMesh {
   return instances;
 }
 
-export function buildPropBatches(decorations: readonly Decoration[]): THREE.Mesh[] {
+/** 每个部件和每次合并之间允许让出主线程。调用方持有产物，全部完成后再换下原模型。 */
+export function* buildPropBatches(decorations: readonly Decoration[]): Generator<THREE.Mesh | undefined> {
   const groups = new Map<string, THREE.Mesh[]>();
+  const decoded = new Map<THREE.BufferGeometry, THREE.BufferGeometry>();
   for (const d of decorations) {
-    if (!d.root.parent) continue;
     d.root.updateMatrixWorld(true);
     d.root.traverse(o => {
       if (!(o instanceof THREE.Mesh)) return;
@@ -132,34 +159,39 @@ export function buildPropBatches(decorations: readonly Decoration[]): THREE.Mesh
       if (group) group.push(o);
       else groups.set(key, [o]);
     });
+    yield;
   }
-  const batches: THREE.Mesh[] = [];
   for (const meshes of groups.values()) {
     const first = meshes[0];
     if (meshes.every(m => m.geometry === first.geometry && m.material === first.material)) {
-      batches.push(instancesOf(meshes));
+      yield instancesOf(meshes);
       continue;
     }
     const layers = new Map<string, THREE.MeshStandardMaterial>();
-    const parts = meshes.map(mesh => {
+    const parts: THREE.BufferGeometry[] = [];
+    for (const mesh of meshes) {
       const key = trimKey(mesh.material);
-      if (!key || !(mesh.material instanceof THREE.MeshStandardMaterial)) return bake(mesh);
-      if (!layers.has(key)) layers.set(key, mesh.material);
-      return bake(mesh, [...layers.keys()].indexOf(key));
-    });
+      let layer: number | undefined;
+      if (key && mesh.material instanceof THREE.MeshStandardMaterial) {
+        if (!layers.has(key)) layers.set(key, mesh.material);
+        layer = [...layers.keys()].indexOf(key);
+      }
+      parts.push(bake(mesh, decoded, layer));
+      yield;
+    }
     const merged = mergeGeometries(parts);
     for (const part of parts) part.dispose();
     if (!merged) {
       // 新素材顶点格式不兼容时保留各自的原模型。
-      for (const mesh of meshes) batches.push(instancesOf([mesh]));
+      for (const mesh of meshes) yield instancesOf([mesh]);
       continue;
     }
+    yield;
     merged.computeBoundingSphere();
     const root = new THREE.Mesh(merged, layers.size ? trimMaterial([...layers.values()]) : first.material);
     root.receiveShadow = true;
-    batches.push(root);
+    yield root;
   }
-  return batches;
 }
 
 export function disposePropBatch(root: THREE.Mesh): void {

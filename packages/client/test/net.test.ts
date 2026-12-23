@@ -176,7 +176,7 @@ it('缺少首个基线时只请求一次关键帧，关键帧之后独立恢复�
   net.close();
 });
 
-it('怪物显示时钟只使用有效快照，空增量也能对时，重连后不沿用旧延迟', () => {
+it('玩家和怪物显示时钟只使用有效快照，空增量也能对时，重连后不沿用旧延迟', () => {
   class Socket {
     static OPEN = 1;
     static current: Socket;
@@ -197,15 +197,18 @@ it('怪物显示时钟只使用有效快照，空增量也能对时，重连后�
     const old = Socket.current;
     old.frame(1, 0, 1000);
     expect(net.monsterTime()).toBe(860);
+    expect(net.playerTime()).toBe(930);
     expect(net.serverNow()).toBe(1080);
     now.mockReturnValue(1300);
     old.frame(3, 2, 1200);
     expect(net.monsterTime()).toBeLessThanOrEqual(1000);
+    expect(net.playerTime()).toBeLessThanOrEqual(1000);
     net.connect('重连');
     expect(old.close).toHaveBeenCalledOnce();
     old.frame(4, 0, 1300);
     Socket.current.frame(1, 0, 1295);
     expect(net.monsterTime()).toBe(1150);
+    expect(net.playerTime()).toBe(1150);
   } finally { net.close(); now.mockRestore(); }
 });
 

@@ -30,8 +30,9 @@ describe('角色与场景的精细材质', () => {
     const queue = [...images];
     const decode = vi.fn(async () => queue.shift()!);
     vi.stubGlobal('createImageBitmap', decode);
-    const source = { width: 1024, height: 1024 } as HTMLImageElement;
-    vi.spyOn(THREE.TextureLoader.prototype, 'loadAsync').mockImplementation(async () => new THREE.Texture(source));
+    const source = new Blob(['增强图'], { type: 'image/webp' });
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, blob: async () => source })));
+    const imageLoader = vi.spyOn(THREE.TextureLoader.prototype, 'loadAsync');
     const surfaces = new SurfaceDetails(8);
     const material = knight(), original = material.map;
     surfaces.outfit(material, geometry);
@@ -39,8 +40,10 @@ describe('角色与场景的精细材质', () => {
     expect(material.map).toBe(original);
     await flush();
     expect(decode).toHaveBeenCalledTimes(3);
+    expect(imageLoader).not.toHaveBeenCalled();
     expect(decode).toHaveBeenCalledWith(source, { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
     expect(material.normalMap?.image).toBe(images[0]);
+    expect(material.normalMap?.version).toBeGreaterThan(0);
     expect(material.roughnessMap?.image).toBe(images[1]);
     expect(material.map?.image).toBe(images[2]);
     const loaded = material.map;
@@ -56,17 +59,149 @@ describe('角色与场景的精细材质', () => {
   it.each([undefined, vi.fn().mockRejectedValue(new Error('不支持颜色选项'))])(
     '位图接口不可用或失败时继续使用原图片', async decode => {
       vi.stubGlobal('createImageBitmap', decode);
+      const fetchImage = vi.fn(async () => ({ ok: true, blob: async () => new Blob() }));
+      vi.stubGlobal('fetch', fetchImage);
+      const revoke = vi.spyOn(URL, 'revokeObjectURL');
       const source = { width: 1024, height: 1024 } as HTMLImageElement;
-      vi.spyOn(THREE.TextureLoader.prototype, 'loadAsync').mockImplementation(async () => new THREE.Texture(source));
+      const loader = vi.spyOn(THREE.TextureLoader.prototype, 'loadAsync').mockImplementation(async () => new THREE.Texture(source));
       const surfaces = new SurfaceDetails(8);
       const material = knight();
       surfaces.outfit(material, geometry);
       surfaces.setHigh(true);
       await flush();
+      expect(fetchImage).toHaveBeenCalledTimes(decode ? 3 : 0);
+      expect(loader).toHaveBeenCalledTimes(3);
+      expect(revoke).toHaveBeenCalledTimes(decode ? 3 : 0);
       expect(material.map).toMatchObject({ image: source, flipY: false, colorSpace: THREE.SRGBColorSpace });
       expect(material.normalMap).toMatchObject({ image: source, flipY: false, colorSpace: THREE.NoColorSpace });
       surfaces.dispose();
     });
+
+  it('地图每帧只上传一张图，整套传完才替换，中途加入的同套装备也只请求一次', async () => {
+    const load = vi.fn(async (_: string) => new THREE.Texture());
+    const initTexture = vi.fn();
+    const surfaces = new SurfaceDetails(8, load);
+    surfaces.uploader = { initTexture };
+    const a = knight(), b = knight(), original = a.normalMap;
+    const skin = new THREE.MeshStandardMaterial({ map: texture('skin') });
+    surfaces.setHigh(true);
+    surfaces.outfit(a, geometry);
+    surfaces.skin(skin, { model: 'male', body: 'regular', hair: 'simple-parted' }, geometry);
+    await flush();
+    for (let i = 1; i <= 5; i++) {
+      surfaces.updateTextures();
+      if (i === 1) surfaces.outfit(b, geometry);
+      expect(initTexture).toHaveBeenCalledTimes(i);
+      if (i < 3) expect(a.normalMap).toBe(original);
+      else {
+        expect(a.normalMap).toBe(initTexture.mock.calls[0][0]);
+        expect(a.map).toBe(b.map);
+      }
+      if (i < 5) expect(skin.normalMap).toBeNull();
+    }
+    expect(skin.normalMap).not.toBeNull();
+    expect(load).toHaveBeenCalledTimes(5);
+    surfaces.dispose();
+  });
+
+  it.each(['恢复', '降档', '离场'])('上下文丢失后暂停整套和部分上传的贴图，%s时保留正确的位图生命周期', async action => {
+    const images = Array.from({ length: 5 }, () => ({ close: vi.fn() }));
+    const queue = [...images];
+    const decode = vi.fn(async () => queue.shift()!);
+    vi.stubGlobal('createImageBitmap', decode);
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, blob: async () => new Blob() })));
+    const initTexture = vi.fn(), domElement = new EventTarget();
+    const surfaces = new SurfaceDetails(8);
+    surfaces.uploader = { initTexture };
+    surfaces.programs = new ScenePrograms({
+      domElement, compile: vi.fn(), getContext: vi.fn(), info: { programs: [] },
+    }, () => surfaces.resetUploads());
+    const armor = knight(), original = armor.map;
+    const skin = new THREE.MeshStandardMaterial({ map: texture('skin') });
+    surfaces.setHigh(true);
+    surfaces.outfit(armor, geometry);
+    surfaces.skin(skin, { model: 'male', body: 'regular', hair: 'simple-parted' }, geometry);
+    await flush();
+    for (let i = 0; i < 4; i++) surfaces.updateTextures();
+    const enhanced = armor.map;
+    expect(enhanced).not.toBe(original);
+    expect(skin.normalMap).toBeNull();
+    const drop = vi.fn();
+    for (const [texture] of initTexture.mock.calls) texture.addEventListener('dispose', drop);
+    domElement.dispatchEvent(new Event('webglcontextlost'));
+    for (let i = 0; i < 8; i++) surfaces.updateTextures();
+    expect(initTexture).toHaveBeenCalledTimes(4);
+    expect(drop).toHaveBeenCalledTimes(4);
+    expect(armor.map).toBe(original);
+    for (const image of images) expect(image.close).not.toHaveBeenCalled();
+    if (action === '降档') surfaces.setHigh(false);
+    if (action === '离场') surfaces.dispose();
+    domElement.dispatchEvent(new Event('webglcontextrestored'));
+    for (let i = 1; i <= 5; i++) {
+      surfaces.updateTextures();
+      const resume = action === '恢复';
+      expect(initTexture).toHaveBeenCalledTimes(resume ? 4 + i : 4);
+      expect(armor.map).toBe(resume && i === 5 ? enhanced : original);
+      if (resume && i >= 2) expect(skin.normalMap?.image).toBe(images[3]);
+      else expect(skin.normalMap).toBeNull();
+    }
+    surfaces.dispose();
+    await flush();
+    expect(decode).toHaveBeenCalledTimes(5);
+    for (const image of images) expect(image.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('中途上传失败时继续用内嵌图，释放全部通道并限次重试', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const released = vi.fn(), load = vi.fn(async () => {
+      const result = new THREE.Texture();
+      result.addEventListener('dispose', released);
+      return result;
+    });
+    const surfaces = new SurfaceDetails(8, load);
+    const initTexture = vi.fn().mockImplementationOnce(() => {}).mockImplementationOnce(() => { throw new Error('GPU'); });
+    surfaces.uploader = { initTexture };
+    const material = knight(), original = material.map;
+    surfaces.setHigh(true);
+    surfaces.outfit(material, geometry);
+    await vi.advanceTimersByTimeAsync(0);
+    surfaces.updateTextures();
+    surfaces.updateTextures();
+    surfaces.updateTextures();
+    expect(initTexture).toHaveBeenCalledTimes(2);
+    expect(material.map).toBe(original);
+    expect(released).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(load).toHaveBeenCalledTimes(6);
+    for (let i = 0; i < 3; i++) surfaces.updateTextures();
+    expect(material.map).not.toBe(original);
+    surfaces.dispose();
+    expect(released).toHaveBeenCalledTimes(6);
+  });
+
+  it.each(['降档', '卸下', '离场'])('%s时取消尚未传完的整套图并释放所有通道', async action => {
+    const released = vi.fn(), initTexture = vi.fn();
+    const surfaces = new SurfaceDetails(8, async () => {
+      const result = new THREE.Texture();
+      result.addEventListener('dispose', released);
+      return result;
+    });
+    surfaces.uploader = { initTexture };
+    const material = knight(), base = material.map;
+    surfaces.setHigh(true);
+    surfaces.outfit(material, geometry);
+    await flush();
+    surfaces.updateTextures();
+    if (action === '降档') surfaces.setHigh(false);
+    else if (action === '卸下') material.dispose();
+    else surfaces.dispose();
+    surfaces.updateTextures();
+    surfaces.dispose();
+    expect(initTexture).toHaveBeenCalledOnce();
+    expect(material.map).toBe(base);
+    expect(released).toHaveBeenCalledTimes(3);
+  });
 
   it('四套服装和六种体型的增强图可独立发布，尺寸、摘要和总预算符合清单', () => {
     const root = new URL('../public/models/surfaces-v1/', import.meta.url);
@@ -142,6 +277,44 @@ describe('角色与场景的精细材质', () => {
     surfaces.dispose();
   });
 
+  it('WebGL 切档只改已上传的独占场景图采样，未上传、内容更新、共用源和上下文丢失时保留正常上传', () => {
+    const surfaces = new SurfaceDetails(8);
+    const active = texture('wall'), pending = texture('pending'), changed = texture('changed');
+    const shared = texture('shared'), copy = shared.clone();
+    const root = new THREE.Group();
+    for (const map of [active, pending, changed, shared, copy])
+      root.add(new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ map })));
+    const gl = { TEXTURE0: 1, TEXTURE_2D: 2, isContextLost: vi.fn(() => false), texParameterf: vi.fn() };
+    const state = { activeTexture: vi.fn(), bindTexture: vi.fn(), unbindTexture: vi.fn() };
+    const records = new Map<THREE.Texture, { __version: number; __webglTexture: object }>();
+    surfaces.uploader = Object.assign(Object.create(THREE.WebGLRenderer.prototype), {
+      getContext: () => gl, state, properties: records,
+      extensions: { get: () => ({ TEXTURE_MAX_ANISOTROPY_EXT: 3 }) },
+    });
+    surfaces.prepareScenery(root);
+    for (const t of [active, changed, shared, copy])
+      records.set(t, { __version: t.version, __webglTexture: {} });
+    changed.needsUpdate = true;
+    const version = active.version;
+    const other = [pending, changed, shared, copy].map(t => t.version);
+    surfaces.setHigh(true, true);
+    for (let i = 0; i < 6; i++) surfaces.updateTextures();
+    expect(active.version).toBe(version);
+    expect(active.anisotropy).toBe(8);
+    expect(state.activeTexture).toHaveBeenCalledWith(1);
+    expect(state.bindTexture).toHaveBeenCalledWith(2, records.get(active)!.__webglTexture, 1);
+    expect(gl.texParameterf).toHaveBeenCalledExactlyOnceWith(2, 3, 8);
+    expect(state.unbindTexture).toHaveBeenCalledOnce();
+    expect([pending, changed, shared, copy].map(t => t.version)).toEqual(other.map(n => n + 1));
+    gl.isContextLost.mockReturnValue(true);
+    surfaces.setHigh(false, true);
+    surfaces.updateTextures();
+    expect(active.version).toBe(version + 1);
+    expect(active.anisotropy).toBe(2);
+    expect(gl.texParameterf).toHaveBeenCalledOnce();
+    surfaces.dispose();
+  });
+
   it('地图切档分帧调整场景贴图，连续切换只应用最新档位，销毁取消剩余更新', () => {
     const surfaces = new SurfaceDetails(16);
     const material = knight();
@@ -151,17 +324,17 @@ describe('角色与场景的精细材质', () => {
     surfaces.prepareScenery(root);
     surfaces.setHigh(true, true);
     expect(samples()).toEqual([2, 2, 2]);
-    surfaces.updateSceneryFilter();
+    surfaces.updateTextures();
     expect(samples()).toEqual([8, 2, 2]);
     surfaces.setHigh(false, true);
-    surfaces.updateSceneryFilter();
+    surfaces.updateTextures();
     expect(samples()).toEqual([2, 2, 2]);
     surfaces.setHigh(true, true);
-    for (let i = 0; i < 4; i++) surfaces.updateSceneryFilter();
+    for (let i = 0; i < 4; i++) surfaces.updateTextures();
     expect(samples()).toEqual([8, 8, 8]);
     surfaces.setHigh(false, true);
     surfaces.dispose();
-    surfaces.updateSceneryFilter();
+    surfaces.updateTextures();
     expect(samples()).toEqual([8, 8, 8]);
   });
 
