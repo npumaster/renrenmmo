@@ -12,6 +12,7 @@ function setup() {
     tabIndex = -1;
     type = '';
     focused = false;
+    scrollIntoView = vi.fn();
     readonly dataset: Record<string, string> = {};
     readonly attributes = new Map<string, string>();
     onclick: (() => void) | null = null;
@@ -83,6 +84,7 @@ it('方向键切换并聚焦相邻卡片，禁用时不能更改选择', () => {
   expect(right.defaultPrevented).toBe(true);
   expect(control.value).toBe('knight');
   expect(card('knight').focused).toBe(true);
+  expect(card('knight').scrollIntoView).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest' });
   expect(control.onChange).toHaveBeenLastCalledWith('knight');
   key('knight', 'ArrowLeft');
   expect(control.value).toBe('adventurer');

@@ -37,7 +37,9 @@ export class SkinPicker {
         event.preventDefault();
         const selected = SKIN_TONE_IDS[next];
         this.choose(selected);
-        this.buttons.get(selected)?.focus({ preventScroll: true });
+        const target = this.buttons.get(selected);
+        target?.focus({ preventScroll: true });
+        target?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
       };
       this.buttons.set(id, button);
       grid.append(button);

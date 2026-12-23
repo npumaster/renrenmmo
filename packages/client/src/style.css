@@ -1471,12 +1471,23 @@ button.bag-cell { cursor: pointer; }
 
 #login-fields { display: grid; gap: 12px; }
 
-#overlay.creating .login-shell { width: min(100%, 660px); margin: auto; }
-#overlay.creating .auth-brand { margin-bottom: 12px; }
+#overlay.creating .login-shell {
+  display: flex; flex-direction: column; align-items: stretch; margin: auto;
+  width: min(100%, 820px); height: min(100%, 760px); min-width: 0;
+}
+#overlay.creating .auth-brand { flex: none; margin-bottom: 12px; }
 #overlay.creating .auth-emblem, #overlay.creating .auth-genre, #overlay.creating .auth-ornament { display: none; }
 #overlay.creating h1 { font-size: clamp(29px, 6vw, 42px); }
+#overlay.creating #auth-form {
+  display: flex; flex-direction: column; flex: 1; min-height: 0; overflow-y: auto;
+}
+#overlay.creating .auth-actions, #overlay.creating #overlay-message { flex: none; }
+#character-creation:not([hidden]) {
+  display: flex; flex-direction: column; flex: 1; min-height: 136px; gap: 12px;
+}
+.avatar-heading { display: flex; align-items: center; gap: 14px; }
 #character-creation h2 {
-  margin: 0 0 12px;
+  flex: none; margin: 0;
   color: #f4d69a;
   font: 700 23px var(--font-display);
 }
@@ -1535,7 +1546,18 @@ button.bag-cell { cursor: pointer; }
 }
 
 .avatar-fields .game-select { width: 100%; min-height: 40px; padding: 6px 10px; }
-#character-creation .avatar-fields { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+/* 阵营卡和造型选项共用一处滚动区，以免短屏被固定的阵营行占满。 */
+#character-creation .avatar-options {
+  flex: 1; min-height: 0; grid-template-columns: minmax(0, .85fr) minmax(0, 1.15fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+#character-creation .avatar-preview { min-height: 0; }
+#character-creation .avatar-fields {
+  container: creation-fields / inline-size;
+  min-height: 0; grid-template-columns: minmax(0, 1fr); gap: 12px;
+  overflow-y: auto; overscroll-behavior: contain; padding: 4px; scroll-padding: 4px;
+  scrollbar-width: thin; scrollbar-color: #7f6c4a #121713;
+}
 .avatar-identity-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); gap: 8px; min-width: 0; }
 .choice-cards { min-width: 0; margin: 0; padding: 0; border: 0; }
 .choice-cards legend { padding: 0 0 6px; color: #efe0bd; font-size: 12px; font-weight: 600; line-height: 1.4; }
@@ -1639,7 +1661,7 @@ button.bag-cell { cursor: pointer; }
 .hair-cards .choice-card { padding: 6px 3px; text-align: center; }
 .hair-cards .choice-card-label { font-size: 12px; line-height: 1.3; }
 @media (pointer: coarse) { .choice-card { min-width: 44px; } }
-.avatar-note { margin: 9px 0 14px; color: var(--muted); font-size: 12px; line-height: 1.55; }
+.avatar-note { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.55; }
 .avatar-preview {
   position: relative;
   min-height: 264px;
@@ -1884,30 +1906,56 @@ button.bag-cell { cursor: pointer; }
   #auth-form { gap: 9px; padding: 8px 12px; }
   #login-fields { gap: 7px; }
   #controls-guide { padding-top: 3px; }
-  #overlay.creating .login-shell { display: block; width: min(100%, 780px); }
-  #overlay.creating .auth-brand { display: none; }
   .avatar-options { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .avatar-preview { min-height: 185px; }
   .avatar-fields { gap: 6px; grid-template-columns: 1fr; }
-  #character-creation h2 { margin-bottom: 7px; }
   .quest-tracker { --quest-max-height: 140px; width: min(var(--quest-width), calc(100vw - var(--hud-left) - var(--hud-right))); padding: 4px 5px; font-size: 11px; }
 }
 
-@media (orientation: landscape) and (max-height: 520px) and (min-width: 670px) {
-  #character-creation { display: grid; grid-template-columns: minmax(0, 0.72fr) minmax(0, 1.38fr); gap: 6px 14px; }
-  #character-creation h2 { margin-bottom: 0; }
-  .avatar-note { margin: 0; }
-  .avatar-options { grid-area: 1 / 2 / 4 / 3; gap: 8px; }
-  .avatar-factions button { padding: 8px; gap: 5px; }
-  .avatar-factions .faction-crest { width: 27px; }
-  .faction-identity strong { font-size: 16px; }
+@media (max-width: 560px), (max-height: 620px) {
+  #overlay.creating {
+    padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right))
+      max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+  }
+  #overlay.creating .auth-brand { display: none; }
+  #overlay.creating #auth-form { padding: 7px; gap: 8px; }
+  #character-creation:not([hidden]), #character-creation .avatar-options, #character-creation .avatar-fields { gap: 8px; }
+  .avatar-heading { gap: 8px; padding-right: 32px; }
+  #character-creation h2 { font-size: 18px; }
 }
-@media (orientation: landscape) and (max-height: 520px) and (max-width: 760px) {
-  #character-creation .avatar-identity-row { grid-template-columns: minmax(0, 1fr); }
+@media (max-width: 560px) and (orientation: portrait), (max-width: 450px) {
+  .avatar-heading { display: grid; gap: 3px; }
+  #character-creation .avatar-options {
+    grid-template-columns: minmax(0, 1fr); grid-template-rows: min(28dvh, 40%) minmax(0, 1fr);
+  }
 }
-@media (orientation: landscape) and (max-height: 520px), (max-width: 360px) {
+@container creation-fields (max-width: 345px) {
+  .avatar-identity-row { grid-template-columns: minmax(0, 1fr); }
+  .avatar-factions { gap: 6px; }
+  .avatar-factions button { padding: 7px; gap: 5px; }
+  .avatar-factions .faction-crest { width: 26px; }
+  .faction-identity strong { font-size: 15px; }
+  .faction-oath { font-size: 12px; line-height: 1.5; }
   .profession-cards .choice-card { gap: 5px; padding: 6px 7px; }
   .profession-cards .choice-card-glyph { width: 24px; height: 24px; font-size: 13px; }
+}
+/* 矮横屏把三个阵营选项放在同一行，首屏就能看到职业卡片。 */
+@media (orientation: landscape) and (max-height: 520px) {
+  .avatar-factions { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  .avatar-factions button[data-faction] { grid-column: auto; padding: 6px; gap: 4px; }
+  .avatar-factions .faction-crest { width: 26px; }
+  .faction-random-mark { width: 26px; height: 26px; font-size: 15px; }
+  .faction-identity strong { font-size: 15px; }
+  .faction-oath { font-size: 12px; line-height: 1.4; }
+  @container creation-fields (max-width: 375px) {
+    .avatar-factions button[data-faction] {
+      display: flex; flex-direction: column; justify-content: center; align-items: center;
+      text-align: center; padding: 5px 1px; gap: 3px;
+    }
+    .avatar-factions .faction-oath, .avatar-factions .faction-random-mark { display: none; }
+    .avatar-factions .faction-identity strong { font-size: 14px; }
+    .avatar-factions .faction-village { font-size: 11px; line-height: 1.2; }
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -3016,16 +3064,8 @@ button.chat-name { text-decoration: underline; text-decoration-color: #fae2b878;
 .appearance-status, .appearance-actions { flex: none; }
 @media (max-width: 560px) and (orientation: portrait) {
   .appearance-editor .avatar-fields { align-content: start; }
-  #overlay.creating .auth-brand { display: none; }
-}
-@media (max-width: 560px) and (orientation: portrait), (orientation: landscape) and (max-height: 520px) {
-  #overlay.creating #auth-form { display: flex; flex-direction: column; max-height: calc(100dvh - 40px); overflow: hidden; }
-  #character-creation { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
-  #overlay.creating .auth-actions { flex: none; }
 }
 @media (orientation: landscape) and (max-height: 520px) {
-  #character-creation .avatar-options { min-height: 0; grid-template-columns: minmax(0, .85fr) minmax(230px, 1.15fr); grid-template-rows: minmax(0, 1fr); }
-  #character-creation .avatar-fields { gap: 6px; max-height: calc(100dvh - 128px); overflow-y: auto; padding-right: 4px; }
   .appearance-editor .avatar-fields { display: block; min-height: 0; overflow-y: auto; padding-right: 5px; align-self: stretch; }
   .appearance-editor .auth-field { margin-bottom: 7px; }
   .appearance-editor .avatar-preview { min-height: 180px; }
@@ -4553,8 +4593,7 @@ button.chat-name { text-decoration: underline; text-decoration-color: #fae2b878;
 .profession-line { padding: 4px 0; border-top: 1px solid #ba996633; }
 .profession-card details { max-height: 148px; overflow-y: auto; }
 .profession-card summary { color: #b1dbc7; cursor: pointer; padding: 4px 0; }
-#character-creation.reshaping .avatar-factions,
-#character-creation.reshaping .avatar-fields > :nth-child(n+3) { display: none; }
+#character-creation.reshaping :is(.avatar-factions, .avatar-identity-row, .hair-cards, .skin-picker) { display: none; }
 
 /* 只有中间的图示区可滚动，窄屏和横屏均保留确认入口。 */
 .game-panel.control-intro {
@@ -4718,30 +4757,6 @@ button.chat-name { text-decoration: underline; text-decoration-color: #fae2b878;
   float: right;
   margin: 0 0 4px 6px;
   font-weight: 500; padding: 3px 8px; color: #f9dfab; background: #60492f; border: 1px solid #b3955c; cursor: pointer;
-}
-@media (min-width: 561px) and (min-height: 521px) {
-  #overlay.creating #auth-form { display: flex; flex-direction: column; max-height: calc(100dvh - 132px); overflow: hidden; }
-  #character-creation:not([hidden]) { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow: hidden; }
-  #character-creation h2, #character-creation > .avatar-factions, #character-creation > .avatar-note { flex: none; }
-  #character-creation .avatar-options {
-    flex: 1 1 auto; min-height: 0; grid-template-columns: minmax(0, .86fr) minmax(0, 1.14fr);
-    grid-template-rows: minmax(0, 1fr); gap: 14px;
-  }
-  #character-creation .avatar-preview { min-height: 0; max-height: none; }
-  #character-creation .avatar-fields {
-    display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px;
-    min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-right: 4px;
-    scrollbar-width: thin; scrollbar-color: #7f6c4a #121713;
-  }
-  #overlay.creating .login-shell { width: min(100%, 800px); }
-  #overlay.creating .auth-actions { flex: none; }
-}
-
-@media (orientation: landscape) and (max-height: 520px) and (min-width: 670px) {
-  #character-creation.reshaping { grid-template-columns: minmax(0, .77fr) minmax(0, 1.25fr); }
-  #character-creation.reshaping .avatar-options { display: contents; }
-  #character-creation.reshaping .avatar-preview { grid-area: 3 / 1; min-height: 168px; }
-  #character-creation.reshaping .avatar-fields { grid-area: 1 / 2 / 4 / 3; }
 }
 
 /* 军衔与军需 */

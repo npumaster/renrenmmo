@@ -34,7 +34,9 @@ export class CharacterEditor {
   private readonly hair = new CardPicker('发型', 'hair-cards');
   private readonly skin = new SkinPicker();
   private readonly preview = new CharacterPreview();
+  private readonly fields = element('div', 'avatar-fields');
   private faction: CreationFactionChoice = 'random';
+  private confirmedFaction?: Faction;
   private appearance = defaultCreationAppearance();
   private name = '';
   private readonly info = element('section', 'profession-card');
@@ -48,7 +50,13 @@ export class CharacterEditor {
   requestChoice(submit: (selection: CharacterProfile) => void): void {
     const dialog = this.confirmation;
     if (this.root.hidden || dialog.open || this.profession.disabled) return;
-    const selection = this.selection;
+    // 保存失败时仍提交第一次确认的阵营。重新选阵营或打开新一轮创建页才重新抽取。
+    this.confirmedFaction ??= resolveCreationFaction(this.faction);
+    const selection: CharacterProfile = {
+      classId: this.profession.value as CharacterClass,
+      faction: this.confirmedFaction,
+      appearance: { ...this.appearance },
+    };
     const offer = this.offer;
     if (!offer) { submit(selection); return; }
     const role = selection.classId!;
@@ -150,25 +158,22 @@ export class CharacterEditor {
     };
 
     const options = element('div', 'avatar-options');
-    const fields = element('div', 'avatar-fields');
+    const header = element('div', 'avatar-heading');
     const note = element('p', 'avatar-note');
     const identity = element('div', 'avatar-identity-row');
 
     this.profession.onChange = () => this.updatePreview();
     identity.append(this.model.element, this.body.element);
-    fields.append(this.profession.element, this.info, identity, this.hair.element, this.skin.element);
-    options.append(this.preview.surface, fields);
-    this.root.append(heading, factions, note, options);
-  }
-
-  get selection(): CharacterProfile {
-    return { classId: this.profession.value as CharacterClass,
-      faction: resolveCreationFaction(this.faction), appearance: { ...this.appearance } };
+    header.append(heading, note);
+    this.fields.append(factions, this.profession.element, this.info, identity, this.hair.element, this.skin.element);
+    options.append(this.preview.surface, this.fields);
+    this.root.append(header, options);
   }
 
   open(name: string, offer?: ReshapeOffer): void {
     this.dismissConfirmation();
     this.offer = offer;
+    this.confirmedFaction = undefined;
     this.root.classList.toggle('reshaping', !!offer);
     this.root.querySelector('.avatar-note')!.textContent = offer
       ? '升级后可重新选择一次职业。保留等级、阵营、造型和进度。确认前请核对装备变化，试穿仅供预览。'
@@ -189,6 +194,7 @@ export class CharacterEditor {
     this.root.hidden = false;
     this.selectFaction(this.faction);
     this.selectModel(this.appearance.model);
+    this.fields.scrollTop = 0;
   }
 
   close(): void {
@@ -205,6 +211,7 @@ export class CharacterEditor {
   }
 
   private selectFaction(faction: CreationFactionChoice): void {
+    if (this.faction !== faction) this.confirmedFaction = undefined;
     this.faction = faction;
     for (const [id, button] of this.factionButtons) button.setAttribute('aria-pressed', String(id === faction));
   }

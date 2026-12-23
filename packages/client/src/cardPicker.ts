@@ -84,6 +84,7 @@ export class CardPicker {
   focus(): void {
     const button = this.buttons.get(this.selected) ?? this.buttons.values().next().value;
     button?.focus({ preventScroll: true });
+    button?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }
 
   private render(): void {
@@ -98,11 +99,12 @@ export class CardPicker {
 
   private choose(value: string, focus: boolean): void {
     if (this.element.disabled || !this.options.some(option => option.value === value)) return;
-    if (focus) this.buttons.get(value)?.focus({ preventScroll: true });
-    if (value === this.selected) return;
-    this.selected = value;
-    this.render();
-    this.onChange?.(value);
+    if (value !== this.selected) {
+      this.selected = value;
+      this.render();
+      this.onChange?.(value);
+    }
+    if (focus) this.focus();
   }
 
   private keyDown(event: KeyboardEvent, value: string): void {
