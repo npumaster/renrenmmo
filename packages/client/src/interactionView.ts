@@ -18,6 +18,7 @@ import { bagTotals, CLIENT_WORK_STANCE_RANGE, MINES, riverBank, MINING_MS, CLIEN
 import type {
   CampAction, Pickaxe, SmithAction,
   Affix,
+  AffixMap,
   Bag,
   ChestState,
   ClientMsg,
@@ -25,6 +26,7 @@ import type {
   Equipment,
   EnhanceMap,
   GameMap,
+  GemId,
   InteractionError,
   InteractionState,
   ItemId,
@@ -182,6 +184,10 @@ export class InteractionView {
         if (!this.forgeEligible || this.selected?.kind !== 'forge') return;
         this.showForge();
       });
+    };
+    this.forgePanel.onUnequip = (slot, item) => {
+      if (!this.forgeEligible || this.attempt || this.state || this.pending || this.smithPending || this.runePending) return;
+      this.send({ t: 'unequip', slot, item });
     };
     this.bulletin.className = 'interaction-notice world-bulletin';
     this.bulletin.hidden = true;
@@ -878,7 +884,8 @@ export class InteractionView {
     this.notice.hidden = false;
     this.noticeUntil = performance.now() + 5000;
   }
-  inventory(bag: Bag, lostInPvp = false, equipment: Equipment = {}, enhances: EnhanceMap = {}): boolean {
+  inventory(bag: Bag, lostInPvp = false, equipment: Equipment = {}, enhances: EnhanceMap = {},
+    weaponGem?: GemId, affixes: AffixMap = {}): boolean {
     if (lostInPvp && this.attempt) {
       this.attempt = null;
       this.forgePhase = 'idle';
@@ -886,7 +893,7 @@ export class InteractionView {
       this.forgePanel.feedback('PvP 战败，装备与强化等级已保留；请核对金币与补给。', false);
     }
     this.bag = bag;
-    this.forgePanel.inventory(bag, equipment, enhances);
+    this.forgePanel.inventory(bag, equipment, enhances, weaponGem, affixes);
     this.syncForge();
     return false;
   }

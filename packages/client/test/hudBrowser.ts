@@ -4,6 +4,8 @@ import { Input } from '../src/input';
 import { VirtualJoystick } from '../src/virtualJoystick';
 
 export { Hud };
+export { VillagePanel } from '../src/villagePanel';
+export { EnhancePanel } from '../src/enhancePanel';
 
 /** 在真实画布和 HUD 上分发触点，仅替换世界与网络出口。 */
 export function mountTouch(hud: Hud) {
