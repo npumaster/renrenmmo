@@ -1,6 +1,6 @@
 import { CharacterPreview } from './characterPreview';
 import {
-  CHARACTER_CLASSES, CLASS_NAMES, CLASS_INFO, CLASS_SKILLS, CLASS_SERIES, ARMOR_SERIES, ITEMS, PASSIVES, SKILLS, SKILL_DESCRIPTIONS, STARTING_ITEMS, availableHairstyles, AVATAR_HAIRSTYLES, AVATAR_MODELS, BODY_TYPES, BODY_TYPE_NAMES, bodyAvailable,
+  CHARACTER_CLASSES, CLASS_NAMES, CLASS_INFO, CLASS_SKILLS, ITEMS, PASSIVES, SKILLS, SKILL_DESCRIPTIONS, availableHairstyles, AVATAR_HAIRSTYLES, AVATAR_MODELS, BODY_TYPES, BODY_TYPE_NAMES, bodyAvailable,
   BASE_ATTRIBUTES, FACTIONS, FACTION_NAMES, MODEL_NAMES, VILLAGE_NAMES,
   skinToneFor, matchingHairstyle,
 } from '@mmo/shared';
@@ -8,8 +8,9 @@ import type { ReshapeOffer, AvatarModel, CharacterProfile, Faction, CharacterCla
 import type { CharacterAssets } from './entities';
 import { factionCrest, uiText } from './ui';
 import { SkinPicker } from './skinPicker';
-import { GameSelect } from './gameSelect';
-import { DEFAULT_CREATION_SKIN_TONE, defaultCreationAppearance } from './characterCreationDefaults';
+import { CardPicker } from './cardPicker';
+import { creationPreviewEquipment, DEFAULT_CREATION_SKIN_TONE, defaultCreationAppearance, resolveCreationFaction } from './characterCreationDefaults';
+import type { CreationFactionChoice } from './characterCreationDefaults';
 
 const RESHAPE_CONFIRM_DELAY_MS = 500;
 
@@ -24,25 +25,16 @@ function element<K extends keyof HTMLElementTagNameMap>(tag: K, className?: stri
   return node;
 }
 
-function labeled(text: string, select: GameSelect): HTMLElement {
-  const label = element('label', 'auth-field');
-  const caption = element('span');
-  caption.textContent = text;
-  label.htmlFor = select.element.id;
-  label.append(caption, select.element);
-  return label;
-}
-
 /** 选角和游戏共用同一个模型缓存，预览只绘制当前选择。 */
 export class CharacterEditor {
-  private readonly factionButtons = new Map<Faction, HTMLButtonElement>();
-  private readonly profession = new GameSelect('职业');
-  private readonly model = new GameSelect('人物模型');
-  private readonly body = new GameSelect('体型');
-  private readonly hair = new GameSelect('发型');
+  private readonly factionButtons = new Map<CreationFactionChoice, HTMLButtonElement>();
+  private readonly profession = new CardPicker('职业', 'profession-cards');
+  private readonly model = new CardPicker('人物模型', 'model-cards');
+  private readonly body = new CardPicker('体型', 'body-cards');
+  private readonly hair = new CardPicker('发型', 'hair-cards');
   private readonly skin = new SkinPicker();
   private readonly preview = new CharacterPreview();
-  private faction: Faction = 'stonewatch';
+  private faction: CreationFactionChoice = 'random';
   private appearance = defaultCreationAppearance();
   private name = '';
   private readonly info = element('section', 'profession-card');
@@ -61,7 +53,6 @@ export class CharacterEditor {
     if (!offer) { submit(selection); return; }
     const role = selection.classId!;
     const result = offer.roles[role];
-    this.profession.close();
     dialog.querySelector('.reshape-emblem')!.replaceChildren(factionCrest(offer.profile.faction));
     dialog.querySelector('#reshape-identity')!.textContent = `${this.name} · ${FACTION_NAMES[offer.profile.faction]}`;
     dialog.querySelector('#reshape-title span')!.textContent = CLASS_NAMES[role];
@@ -107,29 +98,41 @@ export class CharacterEditor {
     const factions = element('div', 'avatar-factions');
     factions.setAttribute('role', 'group');
     factions.setAttribute('aria-label', '阵营');
-    for (const faction of FACTIONS) {
+    const factionChoices: CreationFactionChoice[] = ['random', ...FACTIONS];
+    for (const faction of factionChoices) {
       const button = element('button');
       button.type = 'button';
       button.dataset.faction = faction;
       const title = element('strong');
-      title.textContent = FACTION_NAMES[faction];
       const identity = element('span', 'faction-identity');
-      identity.append(title, uiText('faction-village', VILLAGE_NAMES[faction]));
-      button.append(factionCrest(faction), identity, uiText('faction-oath', OATHS[faction]));
+      if (faction === 'random') {
+        title.textContent = '随机';
+        identity.append(title, uiText('faction-village', '进入游戏时随机选择阵营'));
+        const mark = element('span', 'faction-random-mark');
+        mark.setAttribute('aria-hidden', 'true');
+        mark.textContent = '?';
+        button.append(mark, identity);
+      } else {
+        title.textContent = FACTION_NAMES[faction];
+        identity.append(title, uiText('faction-village', VILLAGE_NAMES[faction]));
+        button.append(factionCrest(faction), identity, uiText('faction-oath', OATHS[faction]));
+      }
       button.addEventListener('click', () => this.selectFaction(faction));
       this.factionButtons.set(faction, button);
       factions.append(button);
     }
-    this.profession.setOptions(CHARACTER_CLASSES.map(value => ({ value, label: CLASS_NAMES[value] })));
+    this.profession.setOptions(CHARACTER_CLASSES.map(value => ({
+      value, label: CLASS_NAMES[value], note: CLASS_INFO[value].role, glyph: CLASS_INFO[value].symbol,
+    })));
     this.profession.value = 'adventurer';
     this.model.setOptions(AVATAR_MODELS.filter(model => BODY_TYPES.some(body => bodyAvailable(model, body)))
-      .map(value => ({ value, label: MODEL_NAMES[value] })));
-    this.model.onChange = () => {
-      const model = AVATAR_MODELS.find((id) => id === this.model.value);
+      .map(value => ({ value, label: MODEL_NAMES[value], glyph: MODEL_NAMES[value].slice(0, 1) })));
+    this.model.onChange = (value) => {
+      const model = AVATAR_MODELS.find((id) => id === value);
       if (model) this.selectModel(model);
     };
-    this.body.onChange = () => {
-      const body = BODY_TYPES.find((type) => type === this.body.value);
+    this.body.onChange = (value) => {
+      const body = BODY_TYPES.find((type) => type === value);
       if (body) {
         this.appearance.body = body;
         this.appearance.hair = matchingHairstyle(this.appearance.model, body, this.appearance.hair);
@@ -137,8 +140,8 @@ export class CharacterEditor {
       }
       this.updatePreview();
     };
-    this.hair.onChange = () => {
-      this.appearance.hair = this.hair.value;
+    this.hair.onChange = (value) => {
+      this.appearance.hair = value;
       this.updatePreview();
     };
     this.skin.onChange = skinTone => {
@@ -149,15 +152,18 @@ export class CharacterEditor {
     const options = element('div', 'avatar-options');
     const fields = element('div', 'avatar-fields');
     const note = element('p', 'avatar-note');
+    const identity = element('div', 'avatar-identity-row');
 
     this.profession.onChange = () => this.updatePreview();
-    fields.append(labeled('职业', this.profession), this.info, labeled('人物模型', this.model), labeled('体型', this.body), labeled('发型', this.hair), this.skin.element);
+    identity.append(this.model.element, this.body.element);
+    fields.append(this.profession.element, this.info, identity, this.hair.element, this.skin.element);
     options.append(this.preview.surface, fields);
     this.root.append(heading, factions, note, options);
   }
 
   get selection(): CharacterProfile {
-    return { classId: this.profession.value as CharacterClass, faction: this.faction, appearance: { ...this.appearance } };
+    return { classId: this.profession.value as CharacterClass,
+      faction: resolveCreationFaction(this.faction), appearance: { ...this.appearance } };
   }
 
   open(name: string, offer?: ReshapeOffer): void {
@@ -166,13 +172,14 @@ export class CharacterEditor {
     this.root.classList.toggle('reshaping', !!offer);
     this.root.querySelector('.avatar-note')!.textContent = offer
       ? '升级后可重新选择一次职业。保留等级、阵营、造型和进度。确认前请核对装备变化，试穿仅供预览。'
-      : '确认后职业固定，造型可回本村修改。试穿仅供预览，首次向导师接令可领取入门武器。';
+      : '确认后职业固定，造型可回本村修改。预览仅作展示，首次向导师接令可领取入门武器。';
     this.root.querySelector('h2')!.textContent = offer ? '角色重塑 · 选择职业' : '创建角色';
     if (offer) {
       this.faction = offer.profile.faction;
       this.appearance = { ...offer.profile.appearance, skinTone: skinToneFor(name, offer.profile.appearance) };
       this.profession.value = offer.profile.classId ?? 'adventurer';
     } else {
+      this.faction = 'random';
       this.profession.value = 'adventurer';
     }
     this.setBusy(false);
@@ -186,7 +193,6 @@ export class CharacterEditor {
 
   close(): void {
     this.dismissConfirmation();
-    for (const control of [this.profession, this.model, this.body, this.hair]) control.close();
     this.root.hidden = true;
     this.preview.hide();
   }
@@ -198,7 +204,7 @@ export class CharacterEditor {
     this.skin.setBusy(busy || this.reshaping);
   }
 
-  private selectFaction(faction: Faction): void {
+  private selectFaction(faction: CreationFactionChoice): void {
     this.faction = faction;
     for (const [id, button] of this.factionButtons) button.setAttribute('aria-pressed', String(id === faction));
   }
@@ -209,7 +215,7 @@ export class CharacterEditor {
     this.appearance = { ...this.appearance, model, body };
     this.appearance.hair = matchingHairstyle(model, body, this.appearance.hair);
     this.model.value = model;
-    this.body.setOptions(choices.map(value => ({ value, label: BODY_TYPE_NAMES[value] })));
+    this.body.setOptions(choices.map(value => ({ value, label: BODY_TYPE_NAMES[value], figure: true })));
     this.body.value = body;
     this.updateHairChoices();
     this.updatePreview();
@@ -223,7 +229,7 @@ export class CharacterEditor {
   }
 
   private updatePreview(): void {
-    const id = this.selection.classId!;
+    const id = this.profession.value as CharacterClass;
     const role = CLASS_INFO[id];
     const base = BASE_ATTRIBUTES[id];
     const hint = '力量增加生命上限，敏捷提高对怪普攻命中率' + (id === 'mage' ? '，智慧增加法力上限' : '');
@@ -255,8 +261,7 @@ export class CharacterEditor {
     demo.onclick = () => this.preview.demonstrate(CLASS_SKILLS[id][0]);
     this.info.prepend(demo);
     this.info.append(detail);
-    const [mainHand, offHand] = STARTING_ITEMS[id];
-    this.preview.setEquipment({ ...ARMOR_SERIES[CLASS_SERIES[id][0]].items, mainHand, offHand });
+    this.preview.setEquipment(creationPreviewEquipment(id, !!this.offer));
     this.preview.show(this.name, { ...this.appearance }, this.assets, {}, id);
   }
 }

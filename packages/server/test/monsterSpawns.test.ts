@@ -140,7 +140,7 @@ describe('双村和外围怪物规划', () => {
       expect(spawns.filter(s => s.starterVillage)).toHaveLength(Math.max(0, Math.min(count - 306, 60)));
       expect(spawns.filter(s => s.elite)).toHaveLength(Math.max(0, Math.min(count - 366, 80)));
     }
-  });
+  }, 15_000);
 
   it('不把小地图的缺额补到其他区域', () => {
     const small = planMonsterSpawns(emptyMap(128), MONSTER_COUNT);

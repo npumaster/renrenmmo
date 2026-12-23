@@ -1507,6 +1507,14 @@ button.bag-cell { cursor: pointer; }
   cursor: pointer;
 }
 .avatar-factions button[data-faction='tidebound'] { --faction-rim: #bde4eb; --faction-field: #254857; }
+.avatar-factions button[data-faction='random'] { grid-column: 1 / -1; --faction-rim: #e8d29c; --faction-field: #3d4234; padding-block: 8px; }
+.faction-random-mark {
+  display: grid; place-items: center; width: 38px; height: 38px; margin: 0;
+  border: 1px solid #b59a67; border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #5b533b, #1c231d);
+  color: #ffe3a3; font: 700 20px/1 var(--font-display); text-shadow: 0 1px 2px #0008;
+  box-shadow: 0 1px 3px #0008;
+}
 .avatar-factions .faction-crest { width: 38px; height: auto; margin: 0; filter: drop-shadow(0 2px 2px #080c0c); }
 .faction-identity { display: grid; gap: 2px; }
 .faction-identity strong { font: 700 19px/1.2 var(--font-display); color: var(--faction-rim); }
@@ -1527,6 +1535,110 @@ button.bag-cell { cursor: pointer; }
 }
 
 .avatar-fields .game-select { width: 100%; min-height: 40px; padding: 6px 10px; }
+#character-creation .avatar-fields { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.avatar-identity-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); gap: 8px; min-width: 0; }
+.choice-cards { min-width: 0; margin: 0; padding: 0; border: 0; }
+.choice-cards legend { padding: 0 0 6px; color: #efe0bd; font-size: 12px; font-weight: 600; line-height: 1.4; }
+.choice-cards-grid { display: grid; gap: 6px; }
+.profession-cards .choice-cards-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.model-cards .choice-cards-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.body-cards .choice-cards-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.hair-cards .choice-cards-grid { grid-template-columns: repeat(auto-fill, minmax(58px, 1fr)); }
+.choice-card {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-width: 0;
+  min-height: 44px;
+  padding: 6px 8px;
+  border: 1px solid #655b43;
+  border-radius: 5px;
+  background: linear-gradient(145deg, #222e27, #121a15);
+  color: #e6dfc8;
+  box-shadow: inset 0 1px #ffffff0d;
+  text-align: left;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: border-color .16s, background .16s, box-shadow .16s, color .16s;
+}
+.choice-card:hover:not(:disabled) { border-color: #c5a66b; background: linear-gradient(145deg, #2d3b31, #17241d); }
+.choice-card[aria-checked='true'] {
+  border-color: #ecc36e;
+  background: linear-gradient(145deg, #4d4329, #252d20);
+  color: #ffe6ae;
+  box-shadow: inset 0 0 0 1px #ecc36e, 0 0 14px #e9b95424;
+}
+.choice-card[aria-checked='true']::after {
+  content: '';
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #ffe29d;
+  box-shadow: 0 0 6px #ffd173;
+}
+.choice-card:focus-visible { outline: 2px solid #f7e1aa; outline-offset: 2px; }
+.choice-card:disabled, .choice-cards:disabled .choice-card { opacity: .6; cursor: default; }
+.choice-card-glyph {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border: 1px solid #8d754d;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #4b4a36, #18211a);
+  color: #f4d995;
+  font-size: 15px;
+  line-height: 1;
+}
+.choice-card[aria-checked='true'] .choice-card-glyph {
+  border-color: #efc873;
+  background: radial-gradient(circle at 35% 30%, #6d5a2e, #2a2b1d);
+  color: #fff0bf;
+}
+.choice-card-content { display: grid; gap: 1px; min-width: 0; }
+.choice-card-label { font-size: 13px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
+.choice-card-note { color: #bbb79e; font-size: 10.5px; font-weight: 400; line-height: 1.35; }
+.choice-card[aria-checked='true'] .choice-card-note { color: #e7d4a6; }
+.profession-cards .choice-card { justify-content: flex-start; min-height: 50px; padding: 7px 9px; }
+.profession-cards .choice-card-label { font: 700 15px/1.25 var(--font-display); letter-spacing: .04em; }
+.model-cards .choice-card, .body-cards .choice-card { flex-direction: column; gap: 4px; padding: 6px 4px; text-align: center; }
+.model-cards .choice-card-glyph { width: 26px; height: 26px; font: 700 12px/1 var(--font-display); }
+.model-cards .choice-card-label, .body-cards .choice-card-label { font-size: 12.5px; line-height: 1.25; }
+.body-figure { position: relative; display: block; width: 22px; height: 22px; color: currentColor; opacity: .88; }
+.body-figure::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 50%;
+  width: 7px;
+  height: 7px;
+  margin-left: -3.5px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.body-figure::after {
+  content: '';
+  position: absolute;
+  bottom: 0;
+  left: 50%;
+  width: var(--figure-width, 14px);
+  height: 12px;
+  margin-left: calc(var(--figure-width, 14px) / -2);
+  border-radius: 7px 7px 4px 4px;
+  background: currentColor;
+}
+.body-cards .choice-card[data-value='superhero'] .body-figure { --figure-width: 20px; height: 24px; }
+.body-cards .choice-card[data-value='regular'] .body-figure { --figure-width: 15px; }
+.body-cards .choice-card[data-value='teen'] .body-figure { --figure-width: 11px; height: 19px; }
+.hair-cards .choice-card { padding: 6px 3px; text-align: center; }
+.hair-cards .choice-card-label { font-size: 12px; line-height: 1.3; }
+@media (pointer: coarse) { .choice-card { min-width: 44px; } }
 .avatar-note { margin: 9px 0 14px; color: var(--muted); font-size: 12px; line-height: 1.55; }
 .avatar-preview {
   position: relative;
@@ -1710,6 +1822,7 @@ button.bag-cell { cursor: pointer; }
   .avatar-fields label:last-of-type { grid-column: 1 / -1; }
   .avatar-factions button { column-gap: 7px; padding: 9px 8px; }
   .avatar-factions .faction-crest { width: 26px; }
+  .faction-random-mark { width: 26px; height: 26px; font-size: 15px; }
   .faction-identity strong { font-size: 16px; }
 }
 
@@ -1781,7 +1894,7 @@ button.bag-cell { cursor: pointer; }
 }
 
 @media (orientation: landscape) and (max-height: 520px) and (min-width: 670px) {
-  #character-creation { display: grid; grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.15fr); gap: 6px 14px; }
+  #character-creation { display: grid; grid-template-columns: minmax(0, 0.72fr) minmax(0, 1.38fr); gap: 6px 14px; }
   #character-creation h2 { margin-bottom: 0; }
   .avatar-note { margin: 0; }
   .avatar-options { grid-area: 1 / 2 / 4 / 3; gap: 8px; }
@@ -1789,9 +1902,16 @@ button.bag-cell { cursor: pointer; }
   .avatar-factions .faction-crest { width: 27px; }
   .faction-identity strong { font-size: 16px; }
 }
+@media (orientation: landscape) and (max-height: 520px) and (max-width: 760px) {
+  #character-creation .avatar-identity-row { grid-template-columns: minmax(0, 1fr); }
+}
+@media (orientation: landscape) and (max-height: 520px), (max-width: 360px) {
+  .profession-cards .choice-card { gap: 5px; padding: 6px 7px; }
+  .profession-cards .choice-card-glyph { width: 24px; height: 24px; font-size: 13px; }
+}
 
 @media (prefers-reduced-motion: reduce) {
-  .hud-button, .hp-fill, .unit-health-fill, .target-threat-fill, .party-panel .party-health span { transition: none; }
+  .hud-button, .hp-fill, .unit-health-fill, .target-threat-fill, .party-panel .party-health span, .choice-card { transition: none; }
 }
 
 /* 人物装备窗口：带包边的绿呢陈列台、铜制装备座和独立滚动的行囊。 */
@@ -2904,8 +3024,8 @@ button.chat-name { text-decoration: underline; text-decoration-color: #fae2b878;
   #overlay.creating .auth-actions { flex: none; }
 }
 @media (orientation: landscape) and (max-height: 520px) {
-  #character-creation .avatar-options { min-height: 0; grid-template-columns: minmax(0, 1fr) minmax(188px, 1fr); grid-template-rows: minmax(0, 1fr); }
-  #character-creation .avatar-fields { max-height: calc(100dvh - 128px); overflow-y: auto; padding-right: 4px; }
+  #character-creation .avatar-options { min-height: 0; grid-template-columns: minmax(0, .85fr) minmax(230px, 1.15fr); grid-template-rows: minmax(0, 1fr); }
+  #character-creation .avatar-fields { gap: 6px; max-height: calc(100dvh - 128px); overflow-y: auto; padding-right: 4px; }
   .appearance-editor .avatar-fields { display: block; min-height: 0; overflow-y: auto; padding-right: 5px; align-self: stretch; }
   .appearance-editor .auth-field { margin-bottom: 7px; }
   .appearance-editor .avatar-preview { min-height: 180px; }
@@ -4601,14 +4721,19 @@ button.chat-name { text-decoration: underline; text-decoration-color: #fae2b878;
 }
 @media (min-width: 561px) and (min-height: 521px) {
   #overlay.creating #auth-form { display: flex; flex-direction: column; max-height: calc(100dvh - 132px); overflow: hidden; }
-  #character-creation { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
-  #character-creation .avatar-options { grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); }
-  #character-creation .avatar-fields { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 6px; }
-  #character-creation .avatar-fields > :first-child, #character-creation .avatar-fields > :last-child { grid-column: 1 / -1; }
-  #character-creation .avatar-preview { min-height: 260px; max-height: 320px; }
+  #character-creation:not([hidden]) { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow: hidden; }
+  #character-creation h2, #character-creation > .avatar-factions, #character-creation > .avatar-note { flex: none; }
+  #character-creation .avatar-options {
+    flex: 1 1 auto; min-height: 0; grid-template-columns: minmax(0, .86fr) minmax(0, 1.14fr);
+    grid-template-rows: minmax(0, 1fr); gap: 14px;
+  }
+  #character-creation .avatar-preview { min-height: 0; max-height: none; }
+  #character-creation .avatar-fields {
+    display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px;
+    min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-right: 4px;
+    scrollbar-width: thin; scrollbar-color: #7f6c4a #121713;
+  }
   #overlay.creating .login-shell { width: min(100%, 800px); }
-  #character-creation .avatar-fields { grid-template-columns: repeat(3,minmax(0,1fr)); }
-  #character-creation .avatar-options { grid-template-columns: minmax(0, .86fr) minmax(0, 1.14fr); }
   #overlay.creating .auth-actions { flex: none; }
 }
 
